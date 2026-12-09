@@ -68,6 +68,11 @@
         <version>${bouncycastle.version}</version>
       </dependency>
       <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcpkix-jdk18on</artifactId>
+        <version>${bouncycastle.version}</version>
+      </dependency>
+      <dependency>
         <!-- Java Card simulator (Java Card 3.0.5 API, includes javacard.* classes) -->
         <groupId>com.klinec</groupId>
         <artifactId>jcardsim</artifactId>

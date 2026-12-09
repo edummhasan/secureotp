@@ -1,0 +1,43 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Install SoftHSM2 and create a lab token
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q softhsm2
+          mkdir -p "$HOME/softhsm/tokens"
+          echo "directories.tokendir = $HOME/softhsm/tokens" > "$HOME/softhsm/softhsm2.conf"
+          echo "SOFTHSM2_CONF=$HOME/softhsm/softhsm2.conf" >> "$GITHUB_ENV"
+          SOFTHSM2_CONF=$HOME/softhsm/softhsm2.conf softhsm2-util --init-token --free --label sotp --pin 1234 --so-pin 5678
+          echo "SOFTHSM2_LIB=/usr/lib/softhsm/libsofthsm2.so" >> "$GITHUB_ENV"
+      - name: Build and test (all modules, SoftHSM2 included)
+        run: mvn -B install
+      - name: Build the lab CAP file
+        run: |
+          cd sotp-applet
+          mkdir -p lib
+          curl -sSL -o lib/ant-javacard.jar https://github.com/martinpaljak/ant-javacard/releases/latest/download/ant-javacard.jar
+          git clone -q --depth 1 https://github.com/martinpaljak/oracle_javacard_sdks sdks
+          ant lab-cap
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SecureOtpLab.cap
+          path: sotp-applet/build/SecureOtpLab.cap
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-reports
+          path: '**/target/surefire-reports/*.txt'

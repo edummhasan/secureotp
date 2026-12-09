@@ -24,5 +24,11 @@
       <groupId>org.jsmpp</groupId>
       <artifactId>jsmpp</artifactId>
     </dependency>
+    <dependency>
+      <!-- test only: a self-signed certificate so SunPKCS11 lists the root key -->
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcpkix-jdk18on</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 </project>
