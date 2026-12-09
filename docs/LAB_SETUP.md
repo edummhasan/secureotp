@@ -50,7 +50,8 @@ pkcs11-tool --module /usr/lib/softhsm/libsofthsm2.so --login --pin 1234 --keypai
 SunPKCS11 needs a certificate next to the key to list it in a KeyStore: create a self-signed one with
 `keytool -genkeypair -keystore NONE -storetype PKCS11 ...` (or `openssl req` with the pkcs11 engine). Then
 `new Pkcs11Hsm("/usr/lib/softhsm/libsofthsm2.so", 0, "1234", "root")` replaces `SoftHsm` in `LabNetwork`.
-Not yet run in CI: SoftHSM2 was not installable in the build container.
+`Pkcs11HsmTest` does exactly this against SoftHSM2 on every push (GitHub Actions, `.github/workflows/build.yml`);
+locally it runs when `SOFTHSM2_LIB` points at `libsofthsm2.so` and a token `sotp` with PIN 1234 exists, and is skipped otherwise.
 
 ## Tier 3: private 2G network
 
