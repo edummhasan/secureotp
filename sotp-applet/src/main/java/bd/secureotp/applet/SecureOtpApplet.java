@@ -60,6 +60,7 @@ public class SecureOtpApplet extends Applet {
     // ---------------------------------------------------------------- lab APDU interface
     static final byte INS_PERSONALISE = 0x20, INS_STATE = 0x30, INS_ENVELOPE = (byte) 0xC2, INS_FETCH = 0x12,
             INS_TERMINAL_RESPONSE = 0x14;
+    static final short SW_PROACTIVE = (short) 0x9100;     // 91 xx: proactive command of xx bytes pending
     static final byte P_SIM_ID = 1, P_ROOT_PUB = 2, P_SHORT_CODE = 3, P_CARD_SECRET = 4, P_CATALOG = 5, P_LOCK = 6;
 
     // ---------------------------------------------------------------- persistent state
@@ -161,7 +162,7 @@ public class SecureOtpApplet extends Applet {
                 ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
         }
         short next = ui.nextLength();
-        if (next > 0) ISOException.throwIt((short) (0x9100 | (next & 0xFF)));    // 91 xx: proactive command pending
+        if (next > 0) ISOException.throwIt((short) (SW_PROACTIVE | (short) (next & 0xFF)));    // 91 xx: proactive command pending
     }
 
     private void personalise(byte p1, byte p2, byte[] buf, short off, short len) {
@@ -227,7 +228,7 @@ public class SecureOtpApplet extends Applet {
             if (tv < 0) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
             short h = bcd(buf[tv]);
             if (h > 9) h = 9;                                        // short arithmetic; codes live 10 minutes at most
-            short secs = (short) (h * 3600 + bcd(buf[(short) (tv + 1)]) * 60 + bcd(buf[(short) (tv + 2)]));
+            short secs = (short) ((short) ((short) (h * 3600) + (short) (bcd(buf[(short) (tv + 1)]) * 60)) + bcd(buf[(short) (tv + 2)]));
             onTimer(secs);
         } else {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
@@ -235,14 +236,14 @@ public class SecureOtpApplet extends Applet {
     }
 
     private static short bcd(byte b) {
-        return (short) ((b & 0x0F) * 10 + ((b >> 4) & 0x0F));
+        return (short) ((short) ((short) (b & 0x0F) * 10) + (short) ((short) (b >> 4) & 0x0F));
     }
 
     /** Parses SMS-DELIVER, joins concatenated parts, unwraps the lab command packet (SPI 00 00) for TAR "SOT". */
     private void smsPpDownload(byte[] t, short off, short len) {
         short first = (short) (t[off] & 0xFF);
         short p = (short) (off + 1);
-        p += (short) (2 + ((t[p] & 0xFF) + 1) / 2);                  // originating address
+        p = (short) (p + 2 + (short) ((short) ((short) (t[p] & 0xFF) + 1) / 2));     // originating address
         byte pid = t[p], dcs = t[(short) (p + 1)];
         if (pid != (byte) 0x7F || dcs != (byte) 0xF6) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         p += 9;                                                      // PID, DCS, SCTS
@@ -294,6 +295,18 @@ public class SecureOtpApplet extends Applet {
     // =====================================================================================================
     // Events
     // =====================================================================================================
+    /** Entry for the toolkit shell: the secured data of an SMS-PP for TAR "SOT", already unwrapped by the card OS. */
+    void onSecuredData(byte[] src, short off, short len) {
+        if (len > msg.length) return;
+        Util.arrayCopyNonAtomic(src, off, msg, (short) 0, len);
+        onSecuredData(len);
+    }
+
+    /** True while a code is held on the card (the toolkit shell keeps a timer running only then). */
+    boolean holdsCodes() {
+        return heldCodes() > 0;
+    }
+
     /** One SOP message in msg[0..len]. */
     void onSecuredData(short len) {
         if (len < HEADER_LEN || msg[0] != VERSION) return;          // version-1 and unknown messages: ignored
@@ -906,7 +919,7 @@ public class SecureOtpApplet extends Applet {
         short count = Util.getShort(catalog, (short) 0);
         if (nameIdx < 0 || nameIdx >= count) return -1;
         short p = 2;
-        for (short i = 0; i < nameIdx; i++) p = (short) (p + 1 + (catalog[p] & 0xFF) + 16);
+        for (short i = 0; i < nameIdx; i++) p = (short) ((short) (p + 17) + (short) (catalog[p] & 0xFF));
         return p;
     }
 
@@ -933,8 +946,8 @@ public class SecureOtpApplet extends Applet {
         short half = (short) ((n == 6 || n == 8) ? n / 2 : 0);
         for (short i = 0; i < n; i++) {
             if (half > 0 && i == half) ui.ch((byte) ' ');
-            short vv = (short) (pend[(short) (bo + 1 + i / 2)] & 0xFF);
-            ui.ch((byte) ('0' + ((i & 1) == 0 ? (vv >> 4) & 0x0F : vv & 0x0F)));
+            short vv = (short) (pend[(short) ((short) (bo + 1) + (short) (i / 2))] & 0xFF);
+            ui.ch((byte) ('0' + (short) ((short) (i & 1) == 0 ? (short) ((short) (vv >> 4) & 0x0F) : (short) (vv & 0x0F))));
         }
     }
 
@@ -952,7 +965,7 @@ public class SecureOtpApplet extends Applet {
         do {
             short rem = 0;
             for (short i = 0; i < 4; i++) {
-                short cur = (short) ((rem << 8) | (w[(short) (W_TMP + i)] & 0xFF));
+                short cur = (short) ((short) (rem << 8) | (short) (w[(short) (W_TMP + i)] & 0xFF));
                 w[(short) (W_TMP + i)] = (byte) (cur / 10);
                 rem = (short) (cur % 10);
             }
@@ -965,7 +978,7 @@ public class SecureOtpApplet extends Applet {
         for (short i = (short) (nd - 1); i >= 2; i--) {
             ui.ch((byte) ('0' + w[(short) (dig + i)]));
             short left = (short) (i - 2);
-            if (left > 0 && left % 3 == 0) ui.ch((byte) ',');
+            if (left > 0 && (short) (left % 3) == 0) ui.ch((byte) ',');
         }
         if (taka == 0) ui.ch((byte) '0');
         ui.ch((byte) '.');
@@ -986,7 +999,7 @@ public class SecureOtpApplet extends Applet {
 
     /** Sends mo[0..len] to the SecureOTP short code as SMS-SUBMIT TPDU(s), 8-bit data, concatenated if needed. */
     private void sendMo(short len) {
-        short addrLen = (short) (2 + ((shortCode[0] & 0xFF) + 1) / 2);
+        short addrLen = (short) (2 + (short) ((short) ((short) (shortCode[0] & 0xFF) + 1) / 2));
         // build each TPDU in w (the SOP message is in mo)
         if (len <= 140) {
             short p = submitHead((byte) 0x01, addrLen, len);
@@ -994,9 +1007,9 @@ public class SecureOtpApplet extends Applet {
             ui.sendSms(w, (short) 0, p);
         } else {
             smsRef++;
-            short room = 134, total = (short) ((len + room - 1) / room);
+            short room = 134, total = (short) ((short) ((short) (len + room) - 1) / room);
             for (short seq = 1; seq <= total; seq++) {
-                short from = (short) ((seq - 1) * room);
+                short from = (short) ((short) (seq - 1) * room);
                 short n = (short) (len - from);
                 if (n > room) n = room;
                 short p = submitHead((byte) 0x41, addrLen, (short) (n + 6));

@@ -1,0 +1,97 @@
+package bd.secureotp.lab;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+
+import bd.secureotp.mockbank.DemoBank;
+import bd.secureotp.platform.Hsm;
+import bd.secureotp.platform.Platform;
+import bd.secureotp.platform.SmppGateway;
+import bd.secureotp.platform.SoftHsm;
+import bd.secureotp.protocol.Sop;
+import bd.secureotp.smppsim.Handset;
+import bd.secureotp.smppsim.HandsetUser;
+import bd.secureotp.smppsim.Smsc;
+import bd.secureotp.smppsim.SmppSmscServer;
+
+/**
+ * Tier 1 lab on one machine: platform -> SMPP -> lab SMSC -> virtual handset -> applet in jCardSim, and back.
+ * Every component talks the real interface it will talk in the field (SMPP 3.4, SMS-DELIVER TPDUs, ENVELOPE,
+ * proactive commands), so each can be swapped for the real thing: OsmoMSC for the SMSC, a PC/SC test SIM for
+ * jCardSim, SoftHSM2 (Pkcs11Hsm) for the SoftHsm.
+ */
+public final class LabNetwork implements AutoCloseable {
+    public static final String SHORT_CODE = "16999";
+
+    public final MutableClock clock = new MutableClock();
+    public final Smsc smsc = new Smsc(SHORT_CODE);
+    public final SmppSmscServer smscServer;
+    public final SmppGateway gateway;
+    public final Platform platform;
+    private final List<Handset> handsets = new ArrayList<>();
+
+    public LabNetwork() throws Exception {
+        this(new SoftHsm());
+    }
+
+    public LabNetwork(Hsm hsm) throws Exception {
+        int port;
+        try (ServerSocket s = new ServerSocket(0)) {
+            port = s.getLocalPort();
+        }
+        smscServer = new SmppSmscServer(smsc, port, "sotp", "labpass");
+        gateway = new SmppGateway("127.0.0.1", port, "sotp", "labpass");
+        platform = new Platform(hsm, gateway, clock, SHORT_CODE);
+    }
+
+    public DemoBank addBank(String senderId, String name, long serviceId) {
+        DemoBank b = new DemoBank(senderId, name, serviceId, clock);
+        b.join(platform);
+        return b;
+    }
+
+    /** A new subscriber: a personalised SIM in a phone, attached to the network and known to the platform. */
+    public Subscriber addSubscriber(String msisdn, String iccid, HandsetUser user) {
+        byte[] simId = Sop.simIdFromIccid(iccid);
+        byte[][] cat = platform.signedCatalog();
+        SimCard card = new SimCard(simId, platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
+        Handset h = new Handset(msisdn, card, user);
+        smsc.attach(h);
+        platform.provisionSim(msisdn, simId);
+        handsets.add(h);
+        return new Subscriber(msisdn, card, h);
+    }
+
+    public record Subscriber(String msisdn, SimCard card, Handset handset) {}
+
+    /** Time passes for everyone: platform and bank clocks, and every phone's SIM timer. */
+    public void advance(int seconds) {
+        clock.advanceSeconds(seconds);
+        for (Handset h : handsets) smsc.drainThen(() -> h.advance(seconds));
+        smsc.drain();
+    }
+
+    /** Waits (up to 10 s) until the condition holds; the network is asynchronous like a real one. */
+    public static void await(String what, BooleanSupplier condition) {
+        long end = System.currentTimeMillis() + 10_000;
+        while (!condition.getAsBoolean()) {
+            if (System.currentTimeMillis() > end) throw new AssertionError("timed out waiting for: " + what);
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        }
+    }
+
+    @Override
+    public void close() throws IOException {
+        gateway.close();
+        smscServer.close();
+        smsc.close();
+    }
+}

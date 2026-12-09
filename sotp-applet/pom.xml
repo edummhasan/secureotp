@@ -13,7 +13,8 @@
   <description>
     The SIM applet. src/main/java is plain Java Card 3.0.5 Classic code (no int, no String, no long) and runs in
     jCardSim for the tests. src/toolkit/java is the ETSI uicc.toolkit shell, built only into the CAP file by build.xml
-    with the SIM vendor's toolkit export files.
+    with the SIM vendor's toolkit export files. Its tests live in sotp-tests (AppletTest), so this project stays
+    pure Java 8 / Java Card and imports into Eclipse without mixed compliance levels.
   </description>
 
   <properties>
@@ -28,17 +29,6 @@
       <artifactId>jcardsim</artifactId>
       <scope>provided</scope>
     </dependency>
-    <dependency>
-      <groupId>bd.secureotp</groupId>
-      <artifactId>sotp-protocol</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <!-- the virtual handset that drives the applet in tests -->
-      <groupId>bd.secureotp</groupId>
-      <artifactId>sotp-smpp-sim</artifactId>
-      <scope>test</scope>
-    </dependency>
 
   </dependencies>
 
@@ -51,8 +41,6 @@
           <compilerArgs>
             <arg>-Xlint:-options</arg>
           </compilerArgs>
-          <!-- sotp-protocol (tests only) is Java 17 -->
-          <testRelease>17</testRelease>
         </configuration>
       </plugin>
     </plugins>

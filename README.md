@@ -1,0 +1,38 @@
+# SecureOTP
+
+**Confidential until the patent application is filed. Keep this repository private.**
+
+One-time codes delivered to the SIM card, not the SMS inbox. Protocol 2.0 (design v0.5.1, System Design v1.3):
+
+- **Keys on the SIM only.** The card secret, each bank's signing and receiving keys, and the PIN never leave the SIM.
+  The platform and the bank hold public keys only.
+- **OTP only.** The bank confirms payments itself.
+- **One SecureOTP PIN** for every code from every bank.
+- **Codes arrive by SIM data download** (TP-PID 7F, class 2), never in the Messages inbox, and are wiped from
+  the SIM 5 minutes after arrival (10 by choice).
+- **Bank-led setup** with a 6-digit setup code that only the bank and the customer see.
+- **No phone app.**
+
+## Modules
+
+| Module | What |
+|---|---|
+| `sotp-protocol` | SOP messages, crypto, SMS / OTA / ENVELOPE codecs |
+| `sotp-applet` | The SIM applet (Java Card 3.0.5) and `build.xml` for CAP files |
+| `sotp-platform` | The SecureOTP platform, HSM interface, SMPP client |
+| `sotp-mockbank` | A fictional bank |
+| `sotp-smpp-sim` | Lab SMSC (SMPP server) and virtual handsets |
+| `sotp-tests` | Applet tests in jCardSim, end-to-end tests, `LabDemo` |
+| `reference-python` | The v0.5.1 Python reference implementation and its 95 tests |
+| `testvectors` | Shared test vectors (test keys only) |
+
+## Quick start
+
+```
+mvn install                                   # build and run all 34 tests (JDK 17+)
+mvn -q -pl sotp-tests exec:java               # the demo
+```
+
+Eclipse: [docs/ECLIPSE_SETUP.md](docs/ECLIPSE_SETUP.md). Real cards and networks: [docs/LAB_SETUP.md](docs/LAB_SETUP.md).
+What is next: [docs/ROADMAP.md](docs/ROADMAP.md). Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+Decisions and gates: [docs/OPEN_ISSUES.md](docs/OPEN_ISSUES.md).

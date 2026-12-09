@@ -142,11 +142,11 @@ final class Kit {
             byte b = in[(short) (inOff + byteI)];
             for (short bit = 7; bit >= 0; bit--) {
                 // r = (r << 1) | bit
-                short carry = (short) ((b >> bit) & 1);
+                short carry = (short) ((short) (b >> bit) & 1);
                 for (short k = 32; k >= 0; k--) {
-                    short v = (short) (((t[(short) (R + k)] & 0xFF) << 1) | carry);
+                    short v = (short) ((short) ((short) (t[(short) (R + k)] & 0xFF) << 1) | carry);
                     t[(short) (R + k)] = (byte) v;
-                    carry = (short) ((v >> 8) & 1);
+                    carry = (short) ((short) (v >> 8) & 1);
                 }
                 if (ucmp(t, R, t, M, (short) 33) >= 0) usub(t, R, t, M, (short) 33);
             }
@@ -154,9 +154,9 @@ final class Kit {
         // + 1
         short c = 1;
         for (short k = 32; k >= 0 && c != 0; k--) {
-            short v = (short) ((t[(short) (R + k)] & 0xFF) + c);
+            short v = (short) ((short) (t[(short) (R + k)] & 0xFF) + c);
             t[(short) (R + k)] = (byte) v;
-            c = (short) ((v >> 8) & 1);
+            c = (short) ((short) (v >> 8) & 1);
         }
         Util.arrayCopyNonAtomic(t, (short) (R + 1), out, outOff, (short) 32);
         Util.arrayFillNonAtomic(t, (short) 0, (short) 66, (byte) 0);
@@ -175,7 +175,7 @@ final class Kit {
     static void usub(byte[] a, short aOff, byte[] b, short bOff, short len) {
         short borrow = 0;
         for (short i = (short) (len - 1); i >= 0; i--) {
-            short v = (short) ((a[(short) (aOff + i)] & 0xFF) - (b[(short) (bOff + i)] & 0xFF) - borrow);
+            short v = (short) ((short) ((short) (a[(short) (aOff + i)] & 0xFF) - (short) (b[(short) (bOff + i)] & 0xFF)) - borrow);
             borrow = (short) (v < 0 ? 1 : 0);
             a[(short) (aOff + i)] = (byte) v;
         }
@@ -306,7 +306,7 @@ final class Kit {
         ecb.init(tmpKey, Cipher.MODE_ENCRYPT);
         // CTR: A_i = 01 || nonce || i(2); S_0 masks the tag, S_1.. the payload.
         for (short i = 0; i < pLen; i += 16) {
-            ctrBlock(nonce, nOff, (short) (i / 16 + 1));
+            ctrBlock(nonce, nOff, (short) ((short) (i / 16) + 1));
             short n = (short) (pLen - i);
             if (n > 16) n = 16;
             for (short j = 0; j < n; j++) {
@@ -329,7 +329,7 @@ final class Kit {
         ctrBlock(nonce, nOff, (short) 0);                           // S_0 at t[16..32]
         short diff = 0;
         for (short j = 0; j < 8; j++) {
-            diff |= (short) ((mac[j] ^ t[(short) (16 + j)] ^ ct[(short) (ctOff + pLen + j)]) & 0xFF);
+            diff |= (short) ((byte) ((byte) (mac[j] ^ t[(short) (16 + j)]) ^ ct[(short) (ctOff + pLen + j)]) & 0xFF);
         }
         tmpKey.clearKey();
         if (diff != 0) {

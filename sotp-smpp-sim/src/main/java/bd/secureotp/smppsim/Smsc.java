@@ -85,6 +85,15 @@ public final class Smsc implements AutoCloseable {
         return new ArrayList<>(seen);
     }
 
+    /** Runs an action on the radio thread after everything queued so far, and waits for it. */
+    public void drainThen(Runnable action) {
+        try {
+            radio.submit(action).get(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** Waits until every queued delivery has run. */
     public void drain() {
         try {

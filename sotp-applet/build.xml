@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Builds CAP files with ant-javacard (https://github.com/martinpaljak/ant-javacard). Not part of the Maven build.
+  See docs/LAB_SETUP.md, "Building a CAP file".
+
+  Setup (once):
+    lib/ant-javacard.jar     https://github.com/martinpaljak/ant-javacard/releases/latest/download/ant-javacard.jar
+    sdks/                    git clone https://github.com/martinpaljak/oracle_javacard_sdks sdks
+    exports/                 uicc.toolkit export files + uicc_toolkit.jar from your SIM vendor (or ETSI TS 102 241)
+
+  Tested 9 Dec 2026: ant-javacard v26.11.25, JDK 21, SDK jc320v26.1_kit targeting jc305u4_kit -> lab-cap builds.
+  (The 3.0.5u4 kit on its own runs only on JDK 8, 11 or 17; the 3.2 kit with targetsdk works on JDK 21.)
+
+  ant lab-cap  -> build/SecureOtpLab.cap   plain applet with the lab APDU interface, any Java Card 3.0.5 card
+                                           with P-256 (tier 2a: test with a PC/SC reader, no toolkit needed)
+  ant cap      -> build/SecureOtpSim.cap   SIM applet with the uicc.toolkit shell (tier 2b / 3)
+  AIDs are placeholders under the proprietary F0 range: register a RID before any operator trial.
+-->
+<project name="secureotp-applet" default="lab-cap">
+  <property name="jckit" value="sdks/jc320v26.1_kit"/>
+  <property name="targetsdk" value="sdks/jc305u4_kit"/>
+  <taskdef name="javacard" classname="pro.javacard.ant.JavaCard" classpath="lib/ant-javacard.jar"/>
+
+  <target name="lab-cap">
+    <mkdir dir="build"/>
+    <javacard jckit="${jckit}">
+      <cap targetsdk="${targetsdk}" aid="F0534F5450" package="bd.secureotp.applet" version="0.6" output="build/SecureOtpLab.cap"
+           sources="src/main/java">
+        <applet class="bd.secureotp.applet.SecureOtpApplet" aid="F0534F545001"/>
+      </cap>
+    </javacard>
+  </target>
+
+  <target name="cap">
+    <mkdir dir="build/toolkit-src"/>
+    <copy todir="build/toolkit-src">
+      <fileset dir="src/main/java"/>
+      <fileset dir="src/toolkit/java"/>
+    </copy>
+    <javacard jckit="${jckit}">
+      <cap targetsdk="${targetsdk}" aid="F0534F5450" package="bd.secureotp.applet" version="0.6" output="build/SecureOtpSim.cap"
+           sources="build/toolkit-src">
+        <applet class="bd.secureotp.applet.SecureOtpToolkitApplet" aid="F0534F545002"/>
+        <import exps="exports" jar="exports/uicc_toolkit.jar"/>
+      </cap>
+    </javacard>
+  </target>
+
+  <target name="clean"><delete dir="build"/></target>
+</project>

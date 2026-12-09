@@ -30,6 +30,15 @@ public final class ScriptedUser implements HandsetUser {
         return this;
     }
 
+    /**
+     * Next GET INPUT answer, known only later (the setup code the bank shows in its own channel). Waits up to
+     * 10 seconds for the supplier to return non-null, like a person reading the code off another screen.
+     */
+    public synchronized ScriptedUser typeWhenKnown(java.util.function.Supplier<String> digits) {
+        answers.add(digits);
+        return this;
+    }
+
     /** Next SELECT ITEM answer, by the item's visible text (prefix match). */
     public synchronized ScriptedUser choose(String itemText) {
         answers.add(new Choice(itemText));
@@ -71,6 +80,19 @@ public final class ScriptedUser implements HandsetUser {
     public synchronized String getInput(String prompt, boolean hidden, int min, int max) {
         record(prompt);
         Object a = answers.poll();
+        if (a instanceof java.util.function.Supplier<?> sup) {
+            long end = System.currentTimeMillis() + 10_000;
+            Object v;
+            while ((v = sup.get()) == null && System.currentTimeMillis() < end) {
+                try {
+                    wait(20);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            }
+            a = v;
+        }
         if (a instanceof String s) {
             if (echo) System.out.println("  [customer types] " + (hidden ? "*".repeat(s.length()) : s));
             return s;

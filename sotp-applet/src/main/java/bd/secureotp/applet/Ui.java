@@ -115,7 +115,7 @@ final class Ui {
 
     Ui num(short v) {
         if (v >= 10) num((short) (v / 10));
-        return ch((byte) ('0' + v % 10));
+        return ch((byte) ('0' + (short) (v % 10)));
     }
 
     // ------------------------------------------------------------------ command builder
