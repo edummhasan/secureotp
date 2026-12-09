@@ -1,0 +1,81 @@
+REGISTRATION: one choice to start, then the same private setup screen
+
+== R1  Bank's own USSD menu: Enable SecureOTP (feature phone)
+      USSD  Demo Bank | 1 Balance | 2 Send money | 3 Mobile recharge | 7 Enable SecureOTP | 0 Exit
+      USSD  Enable SecureOTP for: | 1 Account ending 4821 | 2 Account ending 0193
+      USSD  Your setup code: 836 828 | A SecureOTP screen opens now. Enter this code there. It is not your PIN.
+      SIM   Set up SecureOTP for Demo Bank account ending 4821. Enter the setup code from Demo Bank. It is not your PIN.: 836828
+      SIM   Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      SIM   Enter the same PIN again: ****
+      SIM   Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      SIM   Demo Bank is ready. Codes from Demo Bank will now come here.
+
+== R2  Shared SecureOTP short code: choose the bank, then the bank's own USSD
+      USSD  SecureOTP | Choose your bank or wallet: | 1 Demo Bank | 2 Demo Wallet
+      USSD  Demo Bank: enter your Demo Bank USSD PIN to continue
+      USSD  SecureOTP will show Demo Bank codes for account ending 1188 privately on this phone. | 1 Continue | 2 Cancel
+      USSD  Your setup code: 490 030 | A SecureOTP screen opens now. Enter this code there. It is not your PIN.
+      SIM   Set up SecureOTP for Demo Bank account ending 1188. Enter the setup code from Demo Bank. It is not your PIN.: 490030
+      SIM   Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      SIM   Enter the same PIN again: ****
+      SIM   Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      SIM   Demo Bank is ready. Codes from Demo Bank will now come here.
+
+== R3  Branch, agent, ATM slip or letter: the code is given in person; straight to the SIM screen
+      SIM   Set up SecureOTP for Demo Bank account ending 3344. Enter the setup code from Demo Bank. It is not your PIN.: 30227228
+      SIM   Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      SIM   Enter the same PIN again: ****
+      SIM   Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      SIM   Demo Bank is ready. Codes from Demo Bank will now come here.
+
+== R5  SIM menu: SecureOTP > Add a bank or service (no USSD needed)
+      SIM   SecureOTP ['Pending requests', 'Add a bank or service', 'Settings'] -> Add a bank or service
+      SIM   Choose your bank or service ['Demo Bank', 'Demo Wallet', 'NID Service (test)'] -> Demo Wallet
+      SIM   Request sent to Demo Wallet. Demo Wallet will give you a setup code in its app, by a call to your registered number, or at a branch.
+      SIM   [Demo Wallet app / call] Your SecureOTP setup code is 53938624
+      SIM   Add Demo Wallet account ending 7788 to SecureOTP. Enter the setup code from Demo Wallet.: 53938624
+      SIM   Setup sent. Waiting for Demo Wallet to confirm. You can close this screen.
+      SIM   Demo Wallet is ready. Codes from Demo Wallet will now come here.
+
+== R6  SMS keyword: text SECUREOTP NIDSERVICETEST to 16999
+      SIM   [NID Service (test) app / call] Your SecureOTP setup code is 51838281
+      SIM   Add NID Service (test) account ending 6677 to SecureOTP. Enter the setup code from NID Service (test).: 51838281
+      SIM   Setup sent. Waiting for NID Service (test) to confirm. You can close this screen.
+      SIM   NID Service (test) is ready. Codes from NID Service (test) will now come here.
+
+SEEING A CODE: the customer chooses under SecureOTP > Settings
+
+== D1  Ask first (default): discreet alert, one choice, one PIN
+      SIM   SecureOTP: Demo Bank request ['Show code', 'Later', "I didn't request this"] -> Show code
+      SIM   Demo Bank sign-in. Enter your SecureOTP PIN to see your code.: ****
+      SIM   482 615 | Enter this code on the Demo Bank screen. Never tell anyone this code.
+
+== D2  Straight to the PIN screen: one PIN, nothing else
+      SIM   Demo Bank sign-in. Enter your SecureOTP PIN to see your code.: ****
+      SIM   482 615 | Enter this code on the Demo Bank screen. Never tell anyone this code.
+
+== D3  Details on the alert (bank, amount, payee)
+      SIM   SecureOTP: Demo Bank, pay Tk 1,250.75 to ABC Store ['Show code', 'Later', "I didn't request this"] -> Show code
+      SIM   Demo Bank: pay Tk 1,250.75 to ABC Store. Enter your SecureOTP PIN to see your code.: ****
+      SIM   482 615 | For Tk 1,250.75 to ABC Store at Demo Bank. Never tell anyone this code.
+
+== D4  Silently: no pop-up, the request waits in Pending requests
+      SIM   [idle screen] SecureOTP: 1 waiting
+      SIM   SecureOTP: Demo Bank request ['Show code', 'Later', "I didn't request this"] -> Show code
+      SIM   Demo Bank sign-in. Enter your SecureOTP PIN to see your code.: ****
+      SIM   482 615 | Enter this code on the Demo Bank screen. Never tell anyone this code.
+
+== C1  Code clears itself after 30 seconds, written without the space
+      SIM   SecureOTP: Demo Bank request ['Show code', 'Later', "I didn't request this"] -> Show code
+      SIM   Demo Bank sign-in. Enter your SecureOTP PIN to see your code.: ****
+      SIM   482615 | Enter this code on the Demo Bank screen. Never tell anyone this code. [clears after 30 s]
+
+== L1  Bangla, chosen in Settings
+      SIM   SecureOTP: Demo Bank অনুরোধ ['কোড দেখুন', 'পরে', 'আমি চাইনি'] -> কোড দেখুন
+      SIM   Demo Bank সাইন-ইন। কোড দেখতে আপনার SecureOTP পিন দিন।: ****
+      SIM   482 615 | Demo Bank-এর স্ক্রিনে এই কোডটি লিখুন। এই কোড কাউকে বলবেন না।
+
+== K1  Codes are wiped from the SIM 5 minutes after they arrive; 10 minutes if the customer chooses
+    codes on the card: 1
+    5 minutes later: 0
+    customer C now keeps codes for 10 minutes

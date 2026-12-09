@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>bd.secureotp</groupId>
+    <artifactId>secureotp-parent</artifactId>
+    <version>0.6.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>sotp-smpp-sim</artifactId>
+  <name>SecureOTP lab network: SMPP SMSC simulator and virtual handset</name>
+  <description>
+    An SMSC that speaks SMPP 3.4 to the platform (like an operator SMSC or aggregator would), and virtual handsets
+    that turn SMS-PP data download into ENVELOPE APDUs and run SIM Toolkit dialogs, against jCardSim or a real
+    test SIM in a PC/SC reader.
+  </description>
+
+  <dependencies>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-protocol</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.jsmpp</groupId>
+      <artifactId>jsmpp</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-simple</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+  </dependencies>
+</project>

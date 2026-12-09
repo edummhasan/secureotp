@@ -1,0 +1,68 @@
+
+[1] Rahima: feature phone, SecureOTP applet on her SIM
+      📱 +8801711000011 | Set up SecureOTP for Demo Bank account ending 3301. Enter the setup code from Demo Bank. It is not your PIN.: 27739566
+      📱 +8801711000011 | Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      📱 +8801711000011 | Enter the same PIN again: ****
+      📱 +8801711000011 | Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      📱 +8801711000011 | Demo Bank is ready. Codes from Demo Bank will now come here.
+      📱 +8801711000011 | SecureOTP: Demo Bank payment code ['Show code', 'Later', "I didn't request this"] -> Show code
+      📱 +8801711000011 | Demo Bank: pay Tk 2,500.00 to ABC Store. Enter your SecureOTP PIN to see your code.: ****
+      📱 +8801711000011 | 869 946 | For Tk 2,500.00 to ABC Store at Demo Bank. Never tell anyone this code.
+
+[2] Karim: smartphone, same SIM applet and same screens (SIM Toolkit)
+      📱 +8801711000012 | Set up SecureOTP for Demo Bank account ending 4402. Enter the setup code from Demo Bank. It is not your PIN.: 88703599
+      📱 +8801711000012 | Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      📱 +8801711000012 | Enter the same PIN again: ****
+      📱 +8801711000012 | Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      📱 +8801711000012 | Demo Bank is ready. Codes from Demo Bank will now come here.
+      📱 +8801711000012 | SecureOTP: Demo Bank payment code ['Show code', 'Later', "I didn't request this"] -> Show code
+      📱 +8801711000012 | Demo Bank: pay Tk 2,500.00 to ABC Store. Enter your SecureOTP PIN to see your code.: ****
+      📱 +8801711000012 | 971 358 | For Tk 2,500.00 to ABC Store at Demo Bank. Never tell anyone this code.
+
+[3] Tanvir moves his bank to a new SIM and number; the old SIM approves the move
+      📱 +8801711000014 | Set up SecureOTP for Demo Bank account ending 6604. Enter the setup code from Demo Bank. It is not your PIN.: 05042612
+      📱 +8801711000014 | Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      📱 +8801711000014 | Enter the same PIN again: ****
+      📱 +8801711000014 | Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      📱 +8801711000014 | Demo Bank is ready. Codes from Demo Bank will now come here.
+      📱 +8801811000014 | Set up SecureOTP for Demo Bank account ending 6604. Enter the setup code from Demo Bank. It is not your PIN.: 23669130
+      📱 +8801811000014 | Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      📱 +8801811000014 | Enter the same PIN again: ****
+      📱 +8801811000014 | Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      📱 +8801811000014 | Approve this change on your old phone. If you no longer have it, contact Demo Bank.
+      📱 +8801711000014 | Demo Bank: move SecureOTP to a new SIM? ['Approve move', "I didn't request this"] -> Approve move
+      📱 +8801711000014 | Approve moving Demo Bank to a new SIM. Enter your SecureOTP PIN.: ****
+      📱 +8801711000014 | Approved. Waiting for Demo Bank to confirm the move.
+      📱 +8801811000014 | Demo Bank is ready. Codes from Demo Bank will now come here.
+      📱 +8801711000014 | Demo Bank has moved to your new phone. This phone no longer gets Demo Bank codes.
+      📱 +8801811000014 | SecureOTP: Demo Bank payment code ['Show code', 'Later', "I didn't request this"] -> Show code
+      📱 +8801811000014 | Demo Bank: pay Tk 2,500.00 to ABC Store. Enter your SecureOTP PIN to see your code.: ****
+      📱 +8801811000014 | 099 173 | For Tk 2,500.00 to ABC Store at Demo Bank. Never tell anyone this code.
+
+[4] Fraud: someone with their own SIM tries to take over Rahima's bank
+      📱 +8801911000666 | Set up SecureOTP for Demo Bank account ending 3301. Enter the setup code from Demo Bank. It is not your PIN.: 26944757
+      📱 +8801911000666 | Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      📱 +8801911000666 | Enter the same PIN again: ****
+      📱 +8801911000666 | Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      📱 +8801911000666 | Approve this change on your old phone. If you no longer have it, contact Demo Bank.
+      📱 +8801711000011 | Demo Bank: move SecureOTP to a new SIM? ['Approve move', "I didn't request this"] -> I didn't request this
+      📱 +8801711000011 | Blocked. Demo Bank has been told this was not you.
+      📱 +8801911000666 | Demo Bank was not added to this phone. If this was you, contact Demo Bank.
+    thief's slot: blocked | bank's trusted key for Rahima is still her SIM: True
+
+[5] SIM swap at the operator: the old SIM is gone, so 48 hours of the bank's own extra checks
+      📱 +8801711000012 | Set up SecureOTP for Demo Bank account ending 4402. Enter the setup code from Demo Bank. It is not your PIN.: 59982200
+      📱 +8801711000012 | Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      📱 +8801711000012 | Enter the same PIN again: ****
+      📱 +8801711000012 | Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      📱 +8801711000012 | Demo Bank is ready. Because your SIM or phone changed, Demo Bank may ask for extra checks for 48 hours.
+    status: cooling
+
+[6] Bangla screens on a feature phone (same flow, same protocol)
+      📱 +8801711000011 | SecureOTP: Demo Bank পেমেন্ট কোড ['কোড দেখুন', 'পরে', 'আমি চাইনি'] -> কোড দেখুন
+      📱 +8801711000011 | Demo Bank: ABC Store-কে ১,২৫০.৭৫ টাকা। কোড দেখতে আপনার SecureOTP পিন দিন।: ****
+      📱 +8801711000011 | 336 399 | Demo Bank-এ ABC Store-কে ১,২৫০.৭৫ টাকা-এর জন্য। এই কোড কাউকে বলবেন না।
+
+[7] What the network saw
+    SMS centre: 41 SMS, OTPs visible: none
+    Customer keys held by the platform HSM: 0

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>bd.secureotp</groupId>
+    <artifactId>secureotp-parent</artifactId>
+    <version>0.6.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>sotp-platform</artifactId>
+  <name>SecureOTP platform (KGES) with HSM interface</name>
+  <description>
+    Registration, slot directory, sealing to the SIM's public key (simple mode) or forwarding bank-sealed messages
+    (end-to-end mode), SMPP client, MO handling. Holds no customer secret; its HSM holds only the root key.
+  </description>
+
+  <dependencies>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-protocol</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.jsmpp</groupId>
+      <artifactId>jsmpp</artifactId>
+    </dependency>
+  </dependencies>
+</project>

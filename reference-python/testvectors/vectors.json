@@ -1,0 +1,114 @@
+{
+  "_note": "TEST KEYS ONLY. Protocol v1. Hex strings, big-endian.",
+  "inputs": {
+    "platform_eph_priv": "111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0001",
+    "sim_eph_priv": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "card_secret": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "activation_code": "48213977",
+    "sim_id": "a1b2c3d4e5f60718",
+    "service_id": 1001,
+    "key_version": 1,
+    "slot": 3
+  },
+  "keys": {
+    "platform_eph_pub": "04406369581223d3721d5b9023e3ad6fc410dc21e8c0be788dab6147e5c013f383245b4db5e7b5f3db4704e78c9ed2b39b9c25cb97fe8abaaf0e417ace6b842e0f",
+    "sim_eph_pub": "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354",
+    "ecdh_z": "824718353ba56832509f0f4c73bb9bd9a03b9e8fdd566cad2aa24b04728d05c8",
+    "master": "621e535ffeb5baf59d78e90f362944af63483ab1b288de39894e43e4105cd57f",
+    "k_enc": "db1d22c5b4139557981aaf70a21a2240",
+    "k_proof": "51b4c22fb6b1d9af37383971fe63d50453a956bda902d5e1f7182cae16b68b73",
+    "storage_key": "822b0dadd6d1adf8d467d2f35015e3e6",
+    "sign_scalar_from_card_secret": "ebf211c1254063a825d1d7f4acd441d05547428cb8b0049df552b793c6d0bfbe",
+    "sign_pub": "0432325119fefda8ec0db6b28849954717bd552b4c76b34afb4d483c6bfc7a6dae3348096410bbaf0386caa7fe4233962ceeed45e85cfc4db2db236d61f27a62ad",
+    "enroll_proof": "e3fbb062db2881aad761b0868be0fc636580ec4dbe21456fd9718b723ed403bb"
+  },
+  "otp_deliver": {
+    "otp": "004817",
+    "ttl_s": 180,
+    "amount_poisha": 500000,
+    "payee": "ABC Store",
+    "reference": 7001,
+    "counter": 42,
+    "timestamp": 1796540400,
+    "nonce": "00030000002a03000000000000",
+    "body": "06004817ff00b40007a1200100094142432053746f726500001b59",
+    "header": "0103030000002a6b1507f0",
+    "message": "0103030000002a6b1507f08b635c2e7c4c52119c3c60a9e34835be1b2223018be2393c5e6915b293344c65d0e30b"
+  },
+  "otp_body_utf16": {
+    "payee": "ঢাকা",
+    "body": "049021ffff00780000000001010809a209be099509be00000001"
+  },
+  "ota": {
+    "command_packet": "003c0d00000000534f540000000007000103030000002a6b1507f08b635c2e7c4c52119c3c60a9e34835be1b2223018be2393c5e6915b293344c65d0e30b",
+    "tpdus": [
+      "4405816199f97ff66221609000000041027000003c0d00000000534f540000000007000103030000002a6b1507f08b635c2e7c4c52119c3c60a9e34835be1b2223018be2393c5e6915b293344c65d0e30b"
+    ],
+    "envelopes": [
+      "80c2000063d16182028381860891881007000000f08b514405816199f97ff66221609000000041027000003c0d00000000534f540000000007000103030000002a6b1507f08b635c2e7c4c52119c3c60a9e34835be1b2223018be2393c5e6915b293344c65d0e30b"
+    ],
+    "note": "concatenation reference byte comes from a counter; compare segments after the UDH"
+  },
+  "approval": {
+    "body": "012c0012d6440102000b58595a205472616465727300002329",
+    "signing_message": "534f54502d415050524f5645a1b2c3d4e5f60718000003e9010000002b000023290012d64401000b58595a205472616465727301",
+    "decision": 1,
+    "counter": 43
+  },
+  "handover": {
+    "request_body": "020102030405060708d43ab3326c07e1ba6832a871ab05aa1f0009616e206950686f6e65",
+    "signing_message": "534f54502d48414e444f564552a1b2c3d4e5f60718000003e9010000002c020102030405060708d43ab3326c07e1ba6832a871ab05aa1f01"
+  },
+  "activation": {
+    "signing_message": "534f54502d4143544956415445a1b2c3d4e5f60718000003e901000003"
+  },
+  "v12_additions": {
+    "enroll_context": "000034383231",
+    "enroll_signing_message_with_context": "534f54502d454e524f4c4c000000000000000004406369581223d3721d5b9023e3ad6fc410dc21e8c0be788dab6147e5c013f383245b4db5e7b5f3db4704e78c9ed2b39b9c25cb97fe8abaaf0e417ace6b842e0f000034383231",
+    "activate_hint_suffix": "34383231",
+    "slot_status_ready": {
+      "counter": 45,
+      "timestamp": 1796540460,
+      "message": "0110030000002d6b15082ce53611dee602afa1b9"
+    },
+    "approval_result_confirmed": {
+      "counter": 46,
+      "timestamp": 1796540520,
+      "body": "0100002329",
+      "message": "0111030000002e6b150868c7e892a1ea641c7b63d40681b4"
+    }
+  },
+  "v13_additions": {
+    "register_request_sim_menu": "010b000001",
+    "activate_policy_default": "06",
+    "policy_bits": {
+      "no_pin_signin": 1,
+      "biometric": 2,
+      "details_on_alert": 4
+    }
+  },
+  "v20_sim_only": {
+    "note": "Protocol 2.0: no master, no shared keys. Box key and sign key both from the card secret.",
+    "activate_policy_default": "04",
+    "box_scalar_from_card_secret": "c5843eb041fe330270f77d7a4685191f44becaf0bcd9822d8f1001ed289a4e1e",
+    "box_pub": "04ec83b26d403feb08a1155754c2ad6040517773f93db51ed5a7b568eda5ff3ce33512a4fa340c807bb1324fc0761f527644a80b260c767cdbec78f78c9541ad65",
+    "sign_pub": "0432325119fefda8ec0db6b28849954717bd552b4c76b34afb4d483c6bfc7a6dae3348096410bbaf0386caa7fe4233962ceeed45e85cfc4db2db236d61f27a62ad",
+    "otp_deliver": {
+      "mt_eph_priv": "0f0e0d0c0b0a090807060504030201001f1e1d1c1b1a19181716151413121110",
+      "header": "0203030000002a6b1507f0",
+      "message": "0203030000002a6b1507f004869f9a03b3e85b4a9fb7b90682802fa17c3bc59fefc9b1458cd8f5ed1fa3ccde4b10f75e3e7b6836d9a79b4a71baf33709877787d278faac29e42cd23abd0a978eca4f067ee3462ad3f62623940fbbdda4d3f2372196bbfea5106f5c7d61ffb739b129",
+      "length": 111
+    },
+    "activation_signing_message": "534f54502d41435449564154452d32a1b2c3d4e5f60718000003e9010000033438323104",
+    "slot_proof": {
+      "institution_priv": "22223333444455556666777788889999aaaabbbbccccddddeeeeffff11112222",
+      "institution_pub": "04ef02c896cbecf055589e4ddcf4f514f8c474c102e79a1a9bd6b77425ff965cc30bb6a0bc88c38f1ea1dd088641f2a3fd7706edb32b61c353791313042fe9a159",
+      "setup_code": "48213977",
+      "key": "de055eb8fbcb608c8d5f6a0990254c908eb5f01b040ebc36c971c3ce6586f8f6",
+      "message": "534f54502d534c4f542d32a1b2c3d4e5f60718000003e9010432325119fefda8ec0db6b28849954717bd552b4c76b34afb4d483c6bfc7a6dae3348096410bbaf0386caa7fe4233962ceeed45e85cfc4db2db236d61f27a62ad04ec83b26d403feb08a1155754c2ad6040517773f93db51ed5a7b568eda5ff3ce33512a4fa340c807bb1324fc0761f527644a80b260c767cdbec78f78c9541ad65",
+      "tag": "8a922d374a2ca4c40f34daeae0c745c7"
+    },
+    "unlock_signing_message": "534f54502d554e4c4f434b2d32a1b2c3d4e5f60718030000002f",
+    "fraud_report_signing_message": "534f54502d4d4f2d32a1b2c3d4e5f60718000003e9010206030000002a000000000100001b59"
+  }
+}

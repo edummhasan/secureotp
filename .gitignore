@@ -1,0 +1,15 @@
+target/
+bin/
+.classpath
+.project
+.settings/
+.idea/
+*.iml
+.DS_Store
+# Java Card build outputs and third-party kits (downloaded locally, never committed)
+sotp-applet/build/
+sotp-applet/lib/
+sotp-applet/sdks/
+sotp-applet/exports/
+__pycache__/
+.pytest_cache/

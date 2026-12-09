@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>bd.secureotp</groupId>
+    <artifactId>secureotp-parent</artifactId>
+    <version>0.6.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>sotp-tests</artifactId>
+  <name>SecureOTP lab: end-to-end tests and demo</name>
+  <description>
+    Wires everything together on one laptop: mock bank, platform, SMPP SMSC simulator, virtual handsets with the
+    real applet running in jCardSim. Run LabDemo for the story, or the JUnit tests.
+  </description>
+
+  <dependencies>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-protocol</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-applet</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-platform</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-mockbank</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-smpp-sim</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.klinec</groupId>
+      <artifactId>jcardsim</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-simple</artifactId>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <configuration>
+          <mainClass>bd.secureotp.lab.LabDemo</mainClass>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

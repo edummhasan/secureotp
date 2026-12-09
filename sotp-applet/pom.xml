@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>bd.secureotp</groupId>
+    <artifactId>secureotp-parent</artifactId>
+    <version>0.6.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>sotp-applet</artifactId>
+  <name>SecureOTP SIM applet (Java Card)</name>
+  <description>
+    The SIM applet. src/main/java is plain Java Card 3.0.5 Classic code (no int, no String, no long) and runs in
+    jCardSim for the tests. src/toolkit/java is the ETSI uicc.toolkit shell, built only into the CAP file by build.xml
+    with the SIM vendor's toolkit export files.
+  </description>
+
+  <properties>
+    <!-- Java Card converters read Java 8 class files at most. -->
+    <maven.compiler.release>8</maven.compiler.release>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <!-- Supplies javacard.framework / javacard.security for compiling; the card provides them at run time. -->
+      <groupId>com.klinec</groupId>
+      <artifactId>jcardsim</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-protocol</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <!-- the virtual handset that drives the applet in tests -->
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-smpp-sim</artifactId>
+      <scope>test</scope>
+    </dependency>
+
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <compilerArgs>
+            <arg>-Xlint:-options</arg>
+          </compilerArgs>
+          <!-- sotp-protocol (tests only) is Java 17 -->
+          <testRelease>17</testRelease>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

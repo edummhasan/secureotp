@@ -1,0 +1,2 @@
+cryptography>=50  # tested with 50.0.1; uses its built-in HPKE module
+pytest>=8

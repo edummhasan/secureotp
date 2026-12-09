@@ -1,0 +1,73 @@
+
+[1] Enable SecureOTP from Demo Bank's own USSD menu (first service: keys made on the SIM, PIN chosen)
+      ☎ USSD | Demo Bank | 1 Balance | 2 Send money | 3 Mobile recharge | 7 Enable SecureOTP | 0 Exit
+      ☎ USSD | Enable SecureOTP for: | 1 Account ending 4821 | 2 Account ending 0193
+      ☎ USSD | Your setup code: 405 090 | A SecureOTP screen opens now. Enter this code there. It is not your PIN.
+      📱 +8801711000001 | Set up SecureOTP for Demo Bank account ending 4821. Enter the setup code from Demo Bank. It is not your PIN.: 405090
+      📱 +8801711000001 | Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      📱 +8801711000001 | Enter the same PIN again: ****
+      📱 +8801711000001 | Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      📱 +8801711000001 | Demo Bank is ready. Codes from Demo Bank will now come here.
+    KGES slot status: active
+
+[2] Add Demo Wallet from its app (setup code only, same SecureOTP PIN)
+      📱 +8801711000001 | Add Demo Wallet account ending 7788 to SecureOTP. Enter the setup code from Demo Wallet.: 44689392
+      📱 +8801711000001 | Setup sent. Waiting for Demo Wallet to confirm. You can close this screen.
+      📱 +8801711000001 | Demo Wallet is ready. Codes from Demo Wallet will now come here.
+
+[3] Add NID Service at a branch / agent (institution channel)
+      📱 +8801711000001 | Add NID Service (test) account ending 4567 to SecureOTP. Enter the setup code from NID Service (test).: 30816206
+      📱 +8801711000001 | Setup sent. Waiting for NID Service (test) to confirm. You can close this screen.
+      📱 +8801711000001 | NID Service (test) is ready. Codes from NID Service (test) will now come here.
+
+[4] Demo Bank makes its own OTP and seals it to the SIM's public key; the platform only forwards it
+      📱 +8801711000001 | SecureOTP: Demo Bank payment code ['Show code', 'Later', "I didn't request this"] -> Show code
+      📱 +8801711000001 | Demo Bank: pay Tk 1,250.75 to ABC Store. Enter your SecureOTP PIN to see your code.: ****
+      📱 +8801711000001 | 538 179 | For Tk 1,250.75 to ABC Store at Demo Bank. Never tell anyone this code.
+    OTP anywhere on the platform: False | customer keys in the platform HSM: 0
+    user types 538179 into the bank's page -> bank verifies: True
+    Messages inbox: the code never went there; the bank's plain receipt did -> ['Demo Bank: code used for Tk 1,250.75 to ABC Store at 13:00. Not you? Call your bank.']
+
+[5] Demo Wallet OTP: a call interrupts, user chooses Later, then SIM Toolkit > SecureOTP > Pending requests
+      📱 +8801711000001 | SecureOTP: Demo Wallet payment code ['Show code', 'Later', "I didn't request this"] -> Later
+      📱 +8801711000001 | [idle screen] SecureOTP: 1 waiting
+    idle screen: SecureOTP: 1 waiting
+      📱 +8801711000001 | SecureOTP: pending requests ['Demo Wallet payment Tk 1,200.00: waiting for you', 'Demo Bank payment Tk 1,250.75: code shown'] -> Demo Wallet payment Tk 1,200.00: waiting for you
+      📱 +8801711000001 | SecureOTP: Demo Wallet payment code ['Show code', 'Later', "I didn't request this"] -> Show code
+      📱 +8801711000001 | Demo Wallet: pay Tk 1,200.00 to Mobile recharge. Enter your SecureOTP PIN to see your code.: ****
+      📱 +8801711000001 | 282 175 | For Tk 1,200.00 to Mobile recharge at Demo Wallet. Never tell anyone this code.
+
+[6] Codes are wiped from the SIM 5 minutes after they arrive (customer can choose 10)
+    codes on the card now: 2
+    5 minutes later: 0
+
+[7] Fraud attempt: OTP the user did not ask for -> "I didn't request this" (no PIN needed)
+      📱 +8801711000001 | SecureOTP: Demo Bank payment code ['Show code', 'Later', "I didn't request this"] -> I didn't request this
+      📱 +8801711000001 | Reported to Demo Bank. Do not share any code.
+    bank receives: [{'event': 'fraud.reported', 'msisdn': '+8801711000001', 'reference': 7002}]
+
+[8] What the operator / aggregator saw
+    19 SMS carried; OTP digits found in traffic: none
+
+[9] Attacks
+    replayed step-4 OTP SMS -> applet: replay: dropped | user saw anything: False
+    replayed setup SMS -> applet: ACTIVATE replay
+    Demo Wallet tries to send into Demo Bank's service -> sender not authorised for this service
+
+[10] SIM swap: fraudster gets a new SIM for the same number and re-registers the bank account
+      📱 +8801711000001 | Set up SecureOTP for Demo Bank account ending 4821. Enter the setup code from Demo Bank. It is not your PIN.: 18112856
+      📱 +8801711000001 | Choose a 4-6 digit SecureOTP PIN. Keep it secret.: ****
+      📱 +8801711000001 | Enter the same PIN again: ****
+      📱 +8801711000001 | Setup sent. Waiting for Demo Bank to confirm. You can close this screen.
+      📱 +8801711000001 | Demo Bank is ready. Because your SIM or phone changed, Demo Bank may ask for extra checks for 48 hours.
+    new SIM slot status: cooling
+    bank's view: {'status': 'cooling', 'channel': 'sim', 'platform': 'sim'} | bank applies its own extra checks until 1796713500
+
+[11] Bank-side OTP checks: expiry, single use
+    code typed 181 s after it was issued -> bank accepts: False
+    fresh code -> bank accepts: True | same code again -> False
+
+[12] SIM memory for 256 service records
+    256 x 28 bytes = 7,168 bytes (+ 48 bytes: card secret and PIN; slot keys are derived when needed)
+
+Audit log: 23 hash-chained entries; last hash 335c17b80bc6fa87...

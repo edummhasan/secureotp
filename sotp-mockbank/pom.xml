@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>bd.secureotp</groupId>
+    <artifactId>secureotp-parent</artifactId>
+    <version>0.6.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>sotp-mockbank</artifactId>
+  <name>SecureOTP mock bank</name>
+  <description>
+    A fictional bank: verifies its customer, issues the 6-digit setup code, signs activations, checks the SIM's
+    setup proof, seals OTPs end to end to the SIM's public key, and checks entered codes (TTL, single use, 3 tries).
+  </description>
+
+  <dependencies>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-protocol</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-platform</artifactId>
+    </dependency>
+  </dependencies>
+</project>
