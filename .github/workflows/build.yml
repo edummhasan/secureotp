@@ -25,6 +25,16 @@ jobs:
           echo "SOFTHSM2_LIB=/usr/lib/softhsm/libsofthsm2.so" >> "$GITHUB_ENV"
       - name: Build and test (all modules, SoftHSM2 included)
         run: mvn -B install
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python reference tests and vector check
+        run: |
+          cd reference-python
+          pip install -q -r requirements.txt pytest
+          python -m pytest -q
+          python -m testvectors.generate --check
+          cmp testvectors/vectors.json ../testvectors/vectors.json
       - name: Build the lab CAP file
         run: |
           cd sotp-applet
