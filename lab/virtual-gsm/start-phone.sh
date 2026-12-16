@@ -17,7 +17,9 @@ mkdir -p "$D/.osmocom/bb"
 PUBLIC_IP="${PUBLIC_IP:-127.0.0.1}"     # where the phone's VTY listens; 0.0.0.0 in the Docker image
 sed -e "s|@BIND@|$PUBLIC_IP|g" -e "s|@N@|$N|g" -e "s|@IMSI@|$IMSI|g" -e "s|@RUN@|$RUN|g" -e "s|@VTYPORT@|$VTYPORT|g" \
   "$HERE/config/mobile.cfg.in" > "$D/mobile.cfg"
-nohup "$VIRTPHY" -s "$RUN/l2_$N" -D lo > "$D/virtphy.log" 2>&1 & echo $! > "$RUN/virtphy_$N.pid"
+# Odd phones on cell 6969 (default groups, port 4729), even phones on cell 6970 (own groups, port 4731).
+if [ $((N % 2)) -eq 1 ]; then CELL=(-x 4729 -z 239.193.23.1 -y 239.193.23.2); else CELL=(-x 4731 -z 239.193.23.3 -y 239.193.23.4); fi
+nohup "$VIRTPHY" -s "$RUN/l2_$N" -D lo "${CELL[@]}" > "$D/virtphy.log" 2>&1 & echo $! > "$RUN/virtphy_$N.pid"
 sleep 1
 (cd "$D" && HOME="$D" nohup "$MOBILE" -c "$D/mobile.cfg" > "$D/mobile.log" 2>&1 & echo $! > "$RUN/mobile_$N.pid")
 echo "phone $N started: IMSI $IMSI, VTY $PUBLIC_IP:$VTYPORT, logs in $D"

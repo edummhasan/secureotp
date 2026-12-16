@@ -6,6 +6,7 @@ You have no operator network, so the work climbs these tiers. Each keeps the pre
 |---|---|---|---|---|
 | 0 | Python reference (`reference-python/`) | laptop | done (v0.6.0, protocol 2.1, 109 tests) | `pytest` |
 | 1 | Java applet in jCardSim, platform, bank, SMPP SMSC sim | laptop | **done** (34 tests) | `mvn install` |
+| 1b | Same journeys over a real GSM core: OsmoMSC, OsmoBSC, virtual BTS, OsmocomBB phones (docs/FIELD_LAB.md) | laptop or Docker | **done** (2 journeys) | `VirtualGsmTest` |
 | 2a | Lab CAP on a Java Card over a USB reader | Java Card 3.0.5 with P-256 + reader | next | applet tests pass on the card |
 | 2b | SIM CAP (toolkit shell) on a programmable USIM | test USIM + reader | after 2a | ENVELOPE / FETCH flow on the card |
 | 3 | Private 2G network in a shielded box | SDR or small BTS, RF shield box, phones | needs BTRC permission | real SMS-PP to a phone, STK screens |
@@ -19,9 +20,11 @@ You have no operator network, so the work climbs these tiers. Each keeps the pre
 2. **Install**: [GlobalPlatformPro](https://github.com/martinpaljak/GlobalPlatformPro) (`gp.jar`).
 3. **Build and load**: in `sotp-applet/`, `ant lab-cap`, then
    `java -jar gp.jar --install build/SecureOtpLab.cap` (add `--key` if the card's keys are not the default).
-4. **Run**: `PcscChannel` (in `sotp-smpp-sim`) talks to the card with the same APDUs as jCardSim.
-   Swap `LabCard`'s `CardSimulator` for `new PcscChannel(null, Hex.decode("F0534F545001"))` and run `AppletTest`.
-5. **Measure** open issue #18: time to open a sealed code (target under 1 s) on each card model.
+4. **Check the card first**: load `SotpProbe.cap` (`ant probe-cap`) and run `CardProbe` (docs/FIELD_LAB.md part B):
+   algorithms, P-256 correctness (#19), memory and timing.
+5. **Run**: add `-Dsotp.card=pcsc` to any journey test or demo; the first SIM is then the real card
+   (docs/FIELD_LAB.md part C).
+6. **Measure** open issue #18 with `CardBenchmark -Dsotp.card=pcsc` (target under 1 s) on each card model.
 
 ## Tier 2b: the SIM toolkit version
 
@@ -55,8 +58,9 @@ locally it runs when `SOFTHSM2_LIB` points at `libsofthsm2.so` and a token `sotp
 
 ## Tier 3: private 2G network
 
-Osmocom (OsmoBTS/OsmoBSC/OsmoMSC/OsmoHLR) with an SDR or small BTS. OsmoMSC has an SMPP port: point
-`SmppGateway` at it instead of `SmppSmscServer`, nothing else changes.
+Osmocom (OsmoBTS/OsmoBSC/OsmoMSC/OsmoHLR) with an SDR or small BTS. The same core already runs without radio in
+tier 1b (lab/virtual-gsm): for tier 3 replace osmo-bts-virtual with a real BTS and the OsmocomBB phones with real
+phones; the platform side does not change.
 
 **Radio law:** transmitting on mobile bands in Bangladesh needs BTRC permission. Until then use an RF shield box at
 the lowest power, or a cabled setup with attenuators, and get written approval before any over-the-air test.

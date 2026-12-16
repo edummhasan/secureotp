@@ -41,13 +41,45 @@ jobs:
           mkdir -p lib
           curl -sSL -o lib/ant-javacard.jar https://github.com/martinpaljak/ant-javacard/releases/latest/download/ant-javacard.jar
           git clone -q --depth 1 https://github.com/martinpaljak/oracle_javacard_sdks sdks
-          ant lab-cap
+          ant lab-cap probe-cap
       - uses: actions/upload-artifact@v4
         with:
           name: SecureOtpLab.cap
           path: sotp-applet/build/SecureOtpLab.cap
       - uses: actions/upload-artifact@v4
+        with:
+          name: SotpProbe.cap
+          path: sotp-applet/build/SotpProbe.cap
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: test-reports
           path: '**/target/surefire-reports/*.txt'
+
+  # The journeys over a real GSM core: OsmoMSC (SMPP), OsmoBSC, a virtual BTS and OsmocomBB phones, no radio.
+  # See docs/FIELD_LAB.md.
+  virtual-gsm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Install the virtual GSM network (Osmocom, lab patches)
+        run: sudo PREFIX=/opt/osmocom lab/virtual-gsm/build-osmocom.sh
+      - name: Start the network with 2 phones
+        run: lab/virtual-gsm/run-lab.sh 2
+      - name: Journeys over the network
+        run: SOTP_VGSM=1 mvn -B install -Dtest=VirtualGsmTest -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Network logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: virtual-gsm-logs
+          path: /tmp/vgsm/**/*.log
+      - name: Docker image builds (for Windows / Docker Desktop users)
+        run: |
+          lab/virtual-gsm/stop.sh
+          docker build -q -t secureotp/virtual-gsm:lab lab/virtual-gsm

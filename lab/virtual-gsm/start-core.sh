@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts the virtual GSM network on this machine: STP, HLR, 2 MGWs, MSC (SMPP on 127.0.0.1:2775), BSC and a
-# virtual BTS. No radio: the BTS and the virtual phones exchange GSMTAP frames over UDP multicast on loopback.
+# Starts the virtual GSM network on this machine: STP, HLR, 2 MGWs, MSC (SMPP on 127.0.0.1:2775), BSC and two
+# virtual BTS (cells 6969 and 6970; odd phones use the first, even phones the second). No radio: the BTS and the virtual phones exchange GSMTAP frames over UDP multicast on loopback.
 # Logs and databases go to $RUN (default /tmp/vgsm). Stop with stop.sh.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -31,8 +31,9 @@ sleep 2
 start bsc     osmo-bsc -c "$C/osmo-bsc.cfg"
 sleep 2
 start bts     osmo-bts-virtual -c "$C/osmo-bts-virtual.cfg"
+start bts2    osmo-bts-virtual -c "$C/osmo-bts-virtual-2.cfg"
 sleep 3
-for p in stp hlr mgw-msc mgw-bsc msc bsc bts; do
+for p in stp hlr mgw-msc mgw-bsc msc bsc bts bts2; do
   if ! kill -0 "$(cat "$RUN/$p.pid")" 2>/dev/null; then echo "$p did not start; see $RUN/$p.log"; tail -20 "$RUN/$p.log"; exit 1; fi
 done
 echo "virtual GSM core up (logs in $RUN). SMPP: $PUBLIC_IP:2775 system_id sotp password sotp"
