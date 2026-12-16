@@ -133,4 +133,24 @@ final class Txt {
     static final byte[] PIN_CHANGED = {'P', 'I', 'N', ' ', 'c', 'h', 'a', 'n', 'g', 'e', 'd', '.'};
     /** Tk  */
     static final byte[] TK = {'T', 'k', ' '};
+
+    // move to a new SIM (old SIM)
+    /** : move SecureOTP to  */
+    static final byte[] MOVE_Q = {':', ' ', 'm', 'o', 'v', 'e', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 't', 'o', ' '};
+    /** ? */
+    static final byte[] Q = {'?'};
+    /** Approve move */
+    static final byte[] APPROVE_MOVE = {'A', 'p', 'p', 'r', 'o', 'v', 'e', ' ', 'm', 'o', 'v', 'e'};
+    /** Approve moving  */
+    static final byte[] PIN_MOVE1 = {'A', 'p', 'p', 'r', 'o', 'v', 'e', ' ', 'm', 'o', 'v', 'i', 'n', 'g', ' '};
+    /** . Enter your SecureOTP PIN. */
+    static final byte[] PIN_MOVE3 = {'.', ' ', 'E', 'n', 't', 'e', 'r', ' ', 'y', 'o', 'u', 'r', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 'P', 'I', 'N', '.'};
+    /** Approved. Waiting for  */
+    static final byte[] MOVE_SENT1 = {'A', 'p', 'p', 'r', 'o', 'v', 'e', 'd', '.', ' ', 'W', 'a', 'i', 't', 'i', 'n', 'g', ' ', 'f', 'o', 'r', ' '};
+    /**  to confirm the move. */
+    static final byte[] MOVE_SENT2 = {' ', 't', 'o', ' ', 'c', 'o', 'n', 'f', 'i', 'r', 'm', ' ', 't', 'h', 'e', ' ', 'm', 'o', 'v', 'e', '.'};
+    /** Blocked.  */
+    static final byte[] MOVE_BLOCKED1 = {'B', 'l', 'o', 'c', 'k', 'e', 'd', '.', ' '};
+    /**  has been told this was not you. */
+    static final byte[] MOVE_BLOCKED2 = {' ', 'h', 'a', 's', ' ', 'b', 'e', 'e', 'n', ' ', 't', 'o', 'l', 'd', ' ', 't', 'h', 'i', 's', ' ', 'w', 'a', 's', ' ', 'n', 'o', 't', ' ', 'y', 'o', 'u', '.'};
 }

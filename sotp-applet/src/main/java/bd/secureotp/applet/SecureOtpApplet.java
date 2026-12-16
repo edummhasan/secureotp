@@ -38,7 +38,8 @@ public class SecureOtpApplet extends Applet {
     // ---------------------------------------------------------------- protocol constants
     static final byte VERSION = 2;
     static final byte T_ACTIVATE = 0x01, T_SLOT_PROOF = 0x02, T_OTP = 0x03, T_FRAUD = 0x06, T_REVOKE = 0x08,
-            T_UNLOCK = 0x09, T_SLOT_STATUS = 0x10;
+            T_UNLOCK = 0x09, T_HANDOVER_REQ = 0x0E, T_HANDOVER_RESP = 0x0F, T_SLOT_STATUS = 0x10;
+    static final byte EP_SIM = 0x01, DECISION_APPROVE = 1, DECISION_NOT_ME = 3;
     static final byte ST_FREE = 0, ST_PENDING = 1, ST_ACTIVE = 2, ST_COOLING = 3, ST_REVOKED = 4;
     static final byte S_READY = 1, S_COOLING = 2, S_WAITING_OLD = 3, S_BLOCKED = 4, S_FAILED = 5, S_MOVED = 6;
     static final short HEADER_LEN = 11, ACT_LEN = 152, EPH_LEN = 65, FIRST_PART = 132;
@@ -54,6 +55,7 @@ public class SecureOtpApplet extends Applet {
     static final byte[] CTX_ACTIVATE2 = {'S', 'O', 'T', 'P', '-', 'A', 'C', 'T', 'I', 'V', 'A', 'T', 'E', '-', '2'};
     static final byte[] CTX_SLOT_PROOF2 = {'S', 'O', 'T', 'P', '-', 'S', 'L', 'O', 'T', '-', '2'};
     static final byte[] CTX_MO2 = {'S', 'O', 'T', 'P', '-', 'M', 'O', '-', '2'};
+    static final byte[] CTX_HANDOVER = {'S', 'O', 'T', 'P', '-', 'H', 'A', 'N', 'D', 'O', 'V', 'E', 'R'};
     static final byte[] CTX_UNLOCK2 = {'S', 'O', 'T', 'P', '-', 'U', 'N', 'L', 'O', 'C', 'K', '-', '2'};
     static final byte[] TAR = {0x53, 0x4F, 0x54};
 
@@ -94,7 +96,8 @@ public class SecureOtpApplet extends Applet {
     private static final short V_FLOW = 0, V_ENTRY = 1, V_MSGLEN = 2, V_CAT_REF = 3, V_CAT_TOTAL = 4, V_CAT_GOT = 5,
             V_CAT_LEN = 6, V_SEQ1_LEN = 7;
     private static final byte F_NONE = 0, F_ACT_CODE = 1, F_ACT_PIN1 = 2, F_ACT_PIN2 = 3, F_ALERT = 4, F_OTP_PIN = 5,
-            F_MAIN = 6, F_PENDING = 7, F_SET_PIN = 8, F_SET_KEEP = 9, F_UNLOCK_PIN1 = 10, F_UNLOCK_PIN2 = 11;
+            F_MAIN = 6, F_PENDING = 7, F_SET_PIN = 8, F_SET_KEEP = 9, F_UNLOCK_PIN1 = 10, F_UNLOCK_PIN2 = 11,
+            F_MOVE = 12, F_MOVE_PIN = 13;
 
     // work buffer layout
     private static final short W_REC = 0, W_KS = 28, W_SCALAR = 60, W_SIGN_PUB = 92, W_BOX_PUB = 157, W_Z = 222,
@@ -104,6 +107,8 @@ public class SecureOtpApplet extends Applet {
     // activation context layout
     private static final short C_CODE_LEN = ACT_LEN, C_CODE = (short) (ACT_LEN + 1), C_PIN_LEN = (short) (ACT_LEN + 9),
             C_PIN = (short) (ACT_LEN + 10), C_LEN = (short) (ACT_LEN + 16);
+    // handover context layout (in ctx, while the customer decides): slot, counter, request body[0..25], label text
+    private static final short H_SLOT = 0, H_CTR = 1, H_BODY = 5, H_LBL = 30, LBL_MAX = 24;
     // pending entry layout
     private static final short PEND_MAX = 16, ENTRY = 52, E_STATUS = 0, E_SLOT = 1, E_COUNTER = 2, E_AGE = 6,
             E_BODY_LEN = 8, E_BODY = 9, BODY_MAX = 43;
@@ -316,7 +321,8 @@ public class SecureOtpApplet extends Applet {
         else if (type == T_OTP || type == T_REVOKE) onServiceMessage(len);
         else if (type == T_SLOT_STATUS) onSlotStatus(len);
         else if (type == T_UNLOCK) onUnlock(len);
-        // withdrawn (04, 05, 0C, 0D, 11), reserved and HANDOVER_REQUEST (TODO, SIM to SIM): ignored
+        else if (type == T_HANDOVER_REQ) onHandoverRequest(len);
+        // withdrawn (04, 05, 0C, 0D, 11) and reserved: ignored
     }
 
     void onMenu() {
@@ -384,6 +390,8 @@ public class SecureOtpApplet extends Applet {
             case F_SET_KEEP: settingsKeep(item); break;
             case F_UNLOCK_PIN1: unlockPin1(buf, inOff, inLen); break;
             case F_UNLOCK_PIN2: unlockPin2(buf, inOff, inLen); break;
+            case F_MOVE: moveChoice(item); break;
+            case F_MOVE_PIN: movePin(buf, inOff, inLen); break;
             default: break;
         }
     }
@@ -818,6 +826,101 @@ public class SecureOtpApplet extends Applet {
         }
         ui.display((short) 0);
         Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
+    }
+
+    // =====================================================================================================
+    // HANDOVER (PROTOCOL 6): this is the OLD SIM; the customer approves or rejects moving a bank to a new SIM
+    // =====================================================================================================
+    private void onHandoverRequest(short len) {
+        if (v[V_FLOW] != F_NONE) return;          // busy: the bank can still confirm the move after its own check
+        short n = openForSlot(len, (byte) (M_ACTIVE | M_COOLING));
+        // body: kind(1) || new endpoint id(8) || H16(new sign_pub)(16) || enc(1) len(1) label
+        if (n < 27 || body[0] != EP_SIM) { Util.arrayFillNonAtomic(body, (short) 0, (short) body.length, (byte) 0); return; }
+        short tlen = (short) (body[26] & 0xFF);
+        if (tlen > LBL_MAX || (short) (27 + tlen) > n) { Util.arrayFillNonAtomic(body, (short) 0, (short) body.length, (byte) 0); return; }
+        ctx[H_SLOT] = msg[2];
+        Util.arrayCopyNonAtomic(msg, (short) 3, ctx, H_CTR, (short) 4);
+        Util.arrayCopyNonAtomic(body, (short) 0, ctx, H_BODY, (short) 25);
+        Util.arrayCopyNonAtomic(body, (short) 25, ctx, H_LBL, (short) (2 + tlen));
+        Util.arrayFillNonAtomic(body, (short) 0, (short) body.length, (byte) 0);
+        // "<bank>: move SecureOTP to a new SIM?"  [Approve move] [I didn't request this]
+        ui.text(ctx[H_LBL] == 1);
+        bankBySlot((short) (ctx[H_SLOT] & 0xFF)); ui.a(Txt.MOVE_Q); label(); ui.a(Txt.Q);
+        ui.select();
+        ui.text(false); ui.a(Txt.APPROVE_MOVE); ui.item((short) 1);
+        ui.text(false); ui.a(Txt.NOT_ME); ui.item((short) 2);
+        ui.endSelect();
+        v[V_FLOW] = F_MOVE;
+    }
+
+    private void label() {
+        short l = (short) (ctx[(short) (H_LBL + 1)] & 0xFF);
+        if (ctx[H_LBL] == 1) ui.ucs2Raw(ctx, (short) (H_LBL + 2), l);
+        else ui.a(ctx, (short) (H_LBL + 2), l);
+    }
+
+    private void moveChoice(short item) {
+        if (item == 2) {                          // not me: no PIN needed to say no
+            handoverRespond(DECISION_NOT_ME);
+        } else if (item == 1) {
+            if (locked()) {
+                ui.text(false); ui.a(Txt.LOCKED); ui.display((short) 0);
+                Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
+                return;
+            }
+            movePinPrompt();
+        }
+    }
+
+    /** "Approve moving <bank> to a new SIM. Enter your SecureOTP PIN." */
+    private void movePinPrompt() {
+        ui.text(ctx[H_LBL] == 1);
+        ui.a(Txt.PIN_MOVE1); bankBySlot((short) (ctx[H_SLOT] & 0xFF)); ui.a(Txt.TO); label(); ui.a(Txt.PIN_MOVE3);
+        ui.getInput(true, (short) 4, (short) 6);
+        v[V_FLOW] = F_MOVE_PIN;
+    }
+
+    private void movePin(byte[] b, short off, short len) {
+        if (!checkPin(b, off, len)) {
+            if (locked()) { Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0); return; }
+            movePinPrompt();                      // "Wrong PIN. n tries left." then ask again
+            return;
+        }
+        handoverRespond(DECISION_APPROVE);
+    }
+
+    /**
+     * HANDOVER_RESPONSE = header(0F, slot, counter of the request, ts 0) || decision || signature by the slot's K_sign
+     * over "SOTP-HANDOVER" || sim_id || sid || ver || counter || request body[0..25] || decision.
+     * The bank stays on this SIM until the bank confirms the move (SLOT_STATUS MOVED).
+     */
+    private void handoverRespond(byte decision) {
+        short slot = (short) (ctx[H_SLOT] & 0xFF);
+        readRecord(slot);
+        if (w[R_STATUS] != ST_ACTIVE && w[R_STATUS] != ST_COOLING) {
+            Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
+            return;
+        }
+        ui.text(false);
+        if (decision == DECISION_APPROVE) { ui.a(Txt.MOVE_SENT1); bankBySlot(slot); ui.a(Txt.MOVE_SENT2); }
+        else { ui.a(Txt.MOVE_BLOCKED1); bankBySlot(slot); ui.a(Txt.MOVE_BLOCKED2); }
+        ui.display((short) 0);
+        Util.arrayFillNonAtomic(w, W_TMP, (short) 4, (byte) 0);
+        short p = header(T_HANDOVER_RESP, (byte) slot, ctx, H_CTR, w, W_TMP);
+        mo[p++] = decision;
+        slotScalar(LBL_SIGN, w, R_SID);
+        kit.signInit(w, W_SCALAR);
+        Util.arrayFillNonAtomic(w, W_SCALAR, (short) 32, (byte) 0);
+        kit.signUpdate(CTX_HANDOVER, (short) 0, (short) CTX_HANDOVER.length);
+        kit.signUpdate(simId, (short) 0, (short) 8);
+        kit.signUpdate(w, R_SID, (short) 4);
+        kit.signUpdate(w, R_VER, (short) 1);
+        kit.signUpdate(ctx, H_CTR, (short) 4);
+        kit.signUpdate(ctx, H_BODY, (short) 25);
+        kit.signUpdate(mo, (short) (p - 1), (short) 1);
+        kit.signFinal(mo, p);
+        Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
+        sendMo((short) (p + 64));
     }
 
     // =====================================================================================================

@@ -85,6 +85,16 @@ class VectorsTest {
     }
 
     @Test
+    void handoverSigningMessage() {
+        byte[] body = hex("handover.request_body");      // frozen 1.x vector; the 2.0 layout is unchanged
+        assertArrayEquals(hex("handover.signing_message"), Sop.handoverSigningMessage(SIM_ID, SID, VER, 44, body, 1));
+        byte[] newSign = SotpCrypto.KeyPair.generate().pub();
+        byte[] b = Sop.handoverRequestBody(Hex.decode("0102030405060708"), newSign, "a new SIM");
+        assertEquals(1, b[0]);
+        assertArrayEquals(SotpCrypto.h16(newSign), Hex.slice(b, 9, 25));
+    }
+
+    @Test
     void signAndVerifyRaw() {
         SotpCrypto.KeyPair k = SotpCrypto.KeyPair.generate();
         byte[] sig = SotpCrypto.sign(k.d(), "hello".getBytes());

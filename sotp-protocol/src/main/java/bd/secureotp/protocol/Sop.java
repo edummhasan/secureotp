@@ -166,6 +166,21 @@ public final class Sop {
         return Hex.concat(SotpCrypto.CTX_MO2, simId, Hex.u32(sid), new byte[] {(byte) ver}, header, body);
     }
 
+    // ------------------------------------------------------------------ HANDOVER (move a bank to a new SIM)
+    public static final int EP_SIM = 0x01;
+    public static final int DECISION_APPROVE = 1, DECISION_NOT_ME = 3;
+
+    /** HANDOVER_REQUEST body: new_kind(1) || new_endpoint_id(8) || H16(new sign_pub)(16) || text. */
+    public static byte[] handoverRequestBody(byte[] newEndpointId, byte[] newSignPub, String label) {
+        return Hex.concat(new byte[] {EP_SIM}, newEndpointId, SotpCrypto.h16(newSignPub), encodeText(label));
+    }
+
+    /** What the OLD SIM signs: "SOTP-HANDOVER" || old_endpoint_id || sid || ver || counter || body[0..25] || decision. */
+    public static byte[] handoverSigningMessage(byte[] oldEndpointId, long sid, int ver, long counter, byte[] requestBody, int decision) {
+        return Hex.concat(SotpCrypto.CTX_HANDOVER, oldEndpointId, Hex.u32(sid), new byte[] {(byte) ver}, Hex.u32(counter),
+                Hex.slice(requestBody, 0, 25), new byte[] {(byte) decision});
+    }
+
     /** sim_id = first 8 bytes of SHA-256(ICCID) in the reference. */
     public static byte[] simIdFromIccid(String iccid) {
         return Hex.slice(SotpCrypto.sha256(iccid.getBytes(StandardCharsets.US_ASCII)), 0, 8);

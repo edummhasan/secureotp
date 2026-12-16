@@ -65,6 +65,14 @@ public final class LabNetwork implements AutoCloseable {
         return new Subscriber(msisdn, card, h);
     }
 
+    /**
+     * SIM swap: the operator gives the number a new SIM (lost phone, or a fraudster at a shop). The new SIM takes the
+     * number on the network and at the platform; the old SIM can no longer be reached.
+     */
+    public Subscriber swapSim(String msisdn, String newIccid, HandsetUser user) {
+        return addSubscriber(msisdn, newIccid, user);
+    }
+
     public record Subscriber(String msisdn, SimCard card, Handset handset) {}
 
     /** Time passes for everyone: platform and bank clocks, and every phone's SIM timer. */

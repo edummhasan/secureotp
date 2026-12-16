@@ -29,7 +29,7 @@ public final class LabDemo {
             System.out.println("\n== 2. Customer pays Tk 1,250.75 to ABC Store on the bank's website. The bank sends an OTP end to end.");
             user.choose("Show code").type(pin);
             int before = user.screens().size();
-            bank.sendOtp(msisdn, 9001, 125075, "ABC Store");
+            bank.sendOtp(account, 9001, 125075, "ABC Store");
             LabNetwork.await("code", () -> user.screens().size() >= before + 3);
             String shown = user.lastScreen();
             String otp = shown.substring(0, shown.indexOf('\n')).replace(" ", "");

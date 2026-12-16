@@ -20,20 +20,37 @@ What the Java code does today, and what is next, in order. Python reference = `r
 - **Lab network** (`sotp-smpp-sim`, `sotp-tests`): SMPP 3.4 SMSC, virtual handsets (ENVELOPE, FETCH,
   TERMINAL RESPONSE), 34 tests, `LabDemo`.
 
+## Done (16 December 2026): moving a bank to another SIM
+
+- **Second SIM (old SIM still answers)**: the bank sets the same account up on the new SIM; after the bank accepts
+  the setup proof the old SIM asks "<bank>: move SecureOTP to a new SIM?". *Approve move* needs the PIN, *I didn't
+  request this* does not. The old SIM signs its answer with the slot's key; the bank checks that signature itself,
+  and that the request names exactly the new SIM and its new key. Approve: new SIM ready, old SIM "moved".
+  Not me: new SIM blocked, codes stay on the old SIM.
+- **SIM swap (same number, old SIM gone)**: the new SIM works at once, in a 48-hour cooling-off; the bank is told
+  (`account.endpoint_changed`) and the mock bank refuses payments above Tk 5,000 until it ends.
+- **Bank recovery**: when the old SIM never answers, the bank confirms the move itself after an in-person check
+  (`Platform.confirmEndpointChange`, `DemoBank.approveReplacementAfterCheck`).
+- Keys now belong to the bank's **account** (`startRegistration(..., accountRef)`), not to a phone number.
+- `HandoverTest`: 4 journeys on the real applet over the lab network. 38 tests in all.
+
 ## Next, in order
 
-1. **Port the rest of the Python journeys** to the Java platform and applet: HANDOVER between two SIMs and
-   SIM-swap cooling-off (`kges.py` 488-556, `applet_sim.py` `_on_handover`), REGISTER_REQUEST from the SIM menu
+1. **Code wording, chosen per bank**: the SIM's built-in wording (default, one SMS per code), or the bank's own
+   wording of up to 160 characters, signed by the bank, inside each code message (2 to 3 SMS).
+2. **Hybrid post-quantum**: a per-SIM AES-256 key from the HSM combined with the SIM's own ECDH keys (both needed
+   to open a code), AES-256-CCM, HKDF-SHA-384, PQ TLS for bank links; write-up on AI-driven attacks.
+3. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu
    "Add a bank or service", the SMS keyword route, settings for alert style, screen time and code format,
    Bangla screens (#20).
-2. **Tier 2a on real cards** (docs/LAB_SETUP.md): measure #18 (open a code in under 1 s) and #19 (P-256 point
+4. **Tier 2a on real cards** (docs/LAB_SETUP.md): measure #18 (open a code in under 1 s) and #19 (P-256 point
    multiplication) on 3 card models. If #19 fails, store the two public keys per slot (130 bytes).
-3. **Toolkit shell**: compile `src/toolkit/java` against the vendor's `uicc.toolkit`, run tier 2b.
-4. **Production hardening of the applet**: take the trust anchor and catalog from install parameters, remove the
+5. **Toolkit shell**: compile `src/toolkit/java` against the vendor's `uicc.toolkit`, run tier 2b.
+6. **Production hardening of the applet**: take the trust anchor and catalog from install parameters, remove the
    lab personalisation APDU, use transient EC keys where the card offers them, a timer per code.
-5. **Platform as a service**: REST API for banks with mutual TLS, a database for the slot directory, webhooks over
-   HTTPS, and SoftHSM2 in CI.
-6. **Tier 3** private network, after BTRC permission.
+7. **Platform as a service**: REST API for banks with mutual TLS, a database for the slot directory, webhooks over
+   HTTPS.
+8. **Tier 3** private network, after BTRC permission.
 
 ## Not settled on paper (gates)
 

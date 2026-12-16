@@ -61,7 +61,7 @@ class EndToEndTest {
     String showCode(long ref, long poisha, String payee) {
         int before = user.screens().size();
         user.choose("Show code").type(PIN);
-        bank.sendOtp(MSISDN, ref, poisha, payee);
+        bank.sendOtp(ACCOUNT, ref, poisha, payee);
         await("code on screen", () -> user.screens().size() >= before + 3);
         String screen = user.lastScreen();
         return screen.substring(0, screen.indexOf('\n')).replace(" ", "");
@@ -105,8 +105,8 @@ class EndToEndTest {
         register("000000");
         assertEquals("The setup code did not match. Nothing was added. Ask Demo Bank for a new code.", user.lastScreen());
         assertEquals(Platform.SlotState.FAILED, lab.platform.slotState(MSISDN, 1001));
-        assertFalse(bank.hasKeys(MSISDN));
-        assertThrows(IllegalStateException.class, () -> bank.sendOtp(MSISDN, 1, 0, ""));
+        assertFalse(bank.hasKeys(ACCOUNT));
+        assertThrows(IllegalStateException.class, () -> bank.sendOtp(ACCOUNT, 1, 0, ""));
     }
 
     @Test
@@ -127,7 +127,7 @@ class EndToEndTest {
     void notMeReachesTheBankSignedBySim() {
         register(null);
         user.choose("I didn't request this");
-        bank.sendOtp(MSISDN, 9003, 0, "");
+        bank.sendOtp(ACCOUNT, 9003, 0, "");
         await("bank gets the report", () -> bank.log().contains("fraud.reported " + MSISDN + " ref 9003"));
         assertEquals("Reported to Demo Bank. Do not share any code.", user.lastScreen());
     }
@@ -137,14 +137,14 @@ class EndToEndTest {
         register(null);
         int before = user.screens().size();
         user.choose("Show code").type("1111").type("1111").type("1111");
-        bank.sendOtp(MSISDN, 9004, 0, "");
+        bank.sendOtp(ACCOUNT, 9004, 0, "");
         await("locked", () -> "SecureOTP locked. Contact your bank.".equals(user.lastScreen()) && user.screens().size() > before);
         user.type("4321").type("4321");
-        bank.unlockPinAfterCheck(MSISDN);
+        bank.unlockPinAfterCheck(ACCOUNT);
         await("new PIN set", () -> "PIN changed.".equals(user.lastScreen()));
         int n = user.screens().size();
         user.choose("Show code").type("4321");
-        bank.sendOtp(MSISDN, 9005, 0, "");
+        bank.sendOtp(ACCOUNT, 9005, 0, "");
         await("code shown with the new PIN", () -> user.screens().size() >= n + 3 && user.lastScreen().contains("Never tell"));
     }
 
@@ -152,7 +152,7 @@ class EndToEndTest {
     void codesLeaveTheSimAfterFiveMinutesAndExpireAtTheBank() {
         register(null);
         user.choose("Later");
-        bank.sendOtp(MSISDN, 9006, 0, "");
+        bank.sendOtp(ACCOUNT, 9006, 0, "");
         await("code held on the SIM", () -> { lab.smsc.drain(); return sub.card().state(0)[4] == 1; });
         lab.advance(181);
         assertFalse(bank.verifyEnteredOtp(9006, "000000"));
