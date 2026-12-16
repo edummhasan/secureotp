@@ -1,0 +1,83 @@
+package bd.secureotp.cluster.raft;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** Three nodes over real TCP sockets with logs on disk: fail-over, then a full restart from disk. */
+class TcpClusterTest {
+    @TempDir
+    Path dir;
+    final Map<String, InetSocketAddress> addresses = new LinkedHashMap<>();
+    final Map<String, RaftNode> nodes = new HashMap<>();
+    final Map<String, CounterMachine> machines = new HashMap<>();
+
+    @AfterEach
+    void tearDown() {
+        nodes.values().forEach(RaftNode::close);
+    }
+
+    void start(String id) {
+        CounterMachine m = new CounterMachine();
+        RaftNode n = new RaftNode(id, List.copyOf(addresses.keySet()), RaftTest.FAST, new FileStorage(dir.resolve(id)),
+                new TcpTransport(id, addresses, null), m);
+        nodes.put(id, n);
+        machines.put(id, m);
+        n.start();
+    }
+
+    RaftNode leader() {
+        long end = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < end) {
+            for (RaftNode n : nodes.values()) if (n.isLeader()) return n;
+            RaftTest.sleep(10);
+        }
+        throw new AssertionError("no leader");
+    }
+
+    void put(int seq) throws Exception {
+        long end = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < end) {
+            RaftMessage.ClientReply r = leader().submit(CounterMachine.cmd("c", seq, "v" + seq), true).get(3, TimeUnit.SECONDS);
+            if (r.status() == RaftMessage.ClientReply.Status.OK) return;
+            RaftTest.sleep(20);
+        }
+        throw new AssertionError("not applied");
+    }
+
+    @Test
+    void failoverAndRestartOverTcp() throws Exception {
+        for (String id : List.of("n1", "n2", "n3")) {
+            try (ServerSocket s = new ServerSocket(0)) {
+                addresses.put(id, new InetSocketAddress("127.0.0.1", s.getLocalPort()));
+            }
+        }
+        for (String id : addresses.keySet()) start(id);
+        for (int i = 1; i <= 20; i++) put(i);
+        String old = leader().id();
+        nodes.remove(old).close();
+        for (int i = 21; i <= 40; i++) put(i);
+        RaftTest.await("survivors have 40", () -> nodes.values().stream().allMatch(n -> machines.get(n.id()).values.size() == 40));
+
+        // Whole cluster down, then up again: everything comes back from the logs on disk.
+        for (RaftNode n : nodes.values()) n.close();
+        nodes.clear();
+        for (String id : addresses.keySet()) start(id);
+        leader();
+        put(41);
+        RaftTest.await("all three have 41 after a full restart",
+                () -> machines.values().stream().allMatch(m -> m.values.size() == 41));
+        assertEquals(machines.get("n1").values, machines.get(old).values);
+    }
+}

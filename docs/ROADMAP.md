@@ -56,6 +56,17 @@ What the Java code does today, and what is next, in order. Python reference = `r
 - docs/SECURITY_PQ_AI.md: threat table, what is not post-quantum yet, AI-driven attacks, patent note.
 - 47 tests run locally (plus the SoftHSM2 test in CI).
 
+## Done (16 December 2026): high-availability platform in core Java
+
+- New module `sotp-cluster`: the platform on 3 or 5 nodes with Raft written in plain Java (no framework). Leader
+  election with pre-vote, stickiness and check-quorum; replicated, fsynced, AES-256-GCM encrypted log; exactly-once
+  bank calls; at-least-once SMS and webhooks from the leader with ordered lanes; TCP between nodes (optional mutual
+  TLS); per-bank rate limits and backpressure; `/health`, `/leader`, `/status`.
+- `PlatformApi` interface: `Platform` (one process) and `ClusterClient` (cluster) are interchangeable; the mock bank
+  uses the interface. Webhooks get an event id; the mock bank ignores repeats.
+- `ClusterEndToEndTest` runs the real applet against a 3-node cluster and kills leaders between payments;
+  `ClusterLabDemo` shows it. Details and next steps (snapshots, membership changes): docs/CLUSTER.md.
+
 ## Done (16 December 2026): Python reference on protocol 2.1
 
 - `reference-python/` 0.6.0: hybrid keys, MACs and per-bank wording, matching the Java code. 109 Python tests.

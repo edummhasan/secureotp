@@ -35,13 +35,21 @@ import bd.secureotp.protocol.Tpdu;
  *
  * What it never has: a setup code, a PIN, an OTP in end-to-end mode, or any key that opens a sealed message.
  */
-public final class Platform {
+public final class Platform implements PlatformApi {
     /** SIM-swap cooling-off. */
     public static final long COOLING_OFF_S = 48 * 3600;
 
     /** Bank-side events ("webhooks"). */
     public interface Webhook {
         void onEvent(Event e);
+
+        /**
+         * With an event id, as the high-availability cluster delivers events: at least once, so after a fail-over
+         * the same event (same id) may come again. A bank must handle each id once. Default: no de-duplication.
+         */
+        default void onEvent(String eventId, Event e) {
+            onEvent(e);
+        }
     }
 
     /** Everything a bank needs to check the OLD SIM's handover answer with the old key itself. */
@@ -166,6 +174,7 @@ public final class Platform {
     }
 
     // ------------------------------------------------------------------ banks and catalog
+    @Override
     public synchronized void registerSender(String senderId, String displayName, byte[] institutionPub,
                                             List<Long> serviceIds, Webhook webhook) {
         if (catalog != null) throw new IllegalStateException("catalog already issued; add banks before personalising SIMs");
@@ -174,17 +183,20 @@ public final class Platform {
     }
 
     /** The bank's choice of code wording (a setting in the bank's account with the platform). */
+    @Override
     public void setWordingMode(String senderId, WordingMode mode) {
         if (!senders.containsKey(senderId)) throw new IllegalArgumentException("unknown sender");
         wordingModes.put(senderId, mode);
         log("wording." + mode.name().toLowerCase(), senderId, 0);
     }
 
+    @Override
     public WordingMode wordingMode(String senderId) {
         return wordingModes.getOrDefault(senderId, WordingMode.BUILT_IN);
     }
 
     /** The catalog the applet is personalised with, and the root signature over it. */
+    @Override
     public synchronized byte[][] signedCatalog() {
         if (catalog == null) {
             List<Sop.CatalogEntry> entries = new ArrayList<>();
@@ -195,6 +207,7 @@ public final class Platform {
         return new byte[][] {catalog.clone(), catalogSig.clone()};
     }
 
+    @Override
     public byte[] rootPublicKey() {
         return hsm.rootPublicKey();
     }
@@ -203,6 +216,7 @@ public final class Platform {
      * The operator tells the platform which SIM serves a number (personalisation record). A new SIM for a number
      * that already had one is a SIM swap: the old SIM can no longer be reached, exactly as the operator disables it.
      */
+    @Override
     public void provisionSim(String msisdn, byte[] simId) {
         String k = Hex.encode(simId);
         Sim sim = sims.computeIfAbsent(k, x -> new Sim(msisdn, simId.clone(), new ConcurrentHashMap<>()));
@@ -215,11 +229,13 @@ public final class Platform {
      * LAB: the SIM's pre-shared key for personalisation. Production: the HSM exports it wrapped for the
      * personalisation bureau (or loads it over SCP03); it never exists in clear outside an HSM or the SIM.
      */
+    @Override
     public byte[] personalisationPsk(byte[] simId) {
         return hsm.simPsk(simId);
     }
 
     /** The SIM serving a number now (sim id), or null. */
+    @Override
     public byte[] currentSim(String msisdn) {
         String k = current.get(msisdn);
         return k == null ? null : sims.get(k).simId().clone();
@@ -227,6 +243,7 @@ public final class Platform {
 
     // ------------------------------------------------------------------ setup (PROTOCOL section 4)
     /** First setup or move by number: the account is the number itself. */
+    @Override
     public long startRegistration(String senderId, String msisdn, long serviceId) {
         return startRegistration(senderId, msisdn, serviceId, msisdn);
     }
@@ -235,6 +252,7 @@ public final class Platform {
      * The bank has verified its customer in its own channel. accountRef is the bank's own reference for the
      * account (never shown to anyone): setting the same account up on another SIM is a move. Returns a registration id.
      */
+    @Override
     public long startRegistration(String senderId, String msisdn, long serviceId, String accountRef) {
         authorise(senderId, serviceId);
         Sim sim = currentSimOf(msisdn);
@@ -256,6 +274,7 @@ public final class Platform {
     }
 
     /** The exact bytes the bank must sign (its HSM): "SOTP-ACTIVATE-2" || sim_id || sid || ver || name_idx || slot || hint || policy. */
+    @Override
     public byte[] activationToSign(long regId, String hint, int policy) {
         Registration r = registrations.get(regId);
         if (r == null) throw new IllegalArgumentException("unknown registration");
@@ -263,6 +282,7 @@ public final class Platform {
     }
 
     /** The SIM a registration is for (the bank records which SIM it signed an activation for). */
+    @Override
     public byte[] registrationSim(long regId) {
         Registration r = registrations.get(regId);
         if (r == null) throw new IllegalArgumentException("unknown registration");
@@ -270,6 +290,7 @@ public final class Platform {
     }
 
     /** The bank sends its signature. The platform never sees the setup code. Sends ACTIVATE_SLOT. */
+    @Override
     public void institutionConfirm(String senderId, long regId, byte[] signature, String hint, int policy) {
         Registration r = registrations.remove(regId);
         if (r == null || !r.senderId().equals(senderId)) throw new IllegalArgumentException("unknown registration");
@@ -300,6 +321,7 @@ public final class Platform {
     }
 
     /** confirmSlot for the setup waiting on the number's current SIM. */
+    @Override
     public SlotState confirmSlot(String senderId, String msisdn, long serviceId) {
         return confirmSlot(senderId, currentSimOf(msisdn).simId(), serviceId);
     }
@@ -308,6 +330,7 @@ public final class Platform {
      * The bank checked the setup proof and accepts the SIM. First setup: ready. Same account on another SIM: the
      * old SIM approves the move if it still answers (PENDING_HANDOVER), otherwise cooling-off (COOLING).
      */
+    @Override
     public synchronized SlotState confirmSlot(String senderId, byte[] simId, long serviceId) {
         authorise(senderId, serviceId);
         Sim sim = simById(simId);
@@ -339,11 +362,13 @@ public final class Platform {
     }
 
     /** rejectSlot for the setup waiting on the number's current SIM. */
+    @Override
     public void rejectSlot(String senderId, String msisdn, long serviceId) {
         rejectSlot(senderId, currentSimOf(msisdn).simId(), serviceId);
     }
 
     /** The bank's check failed (wrong setup code, or keys that are not the SIM's). */
+    @Override
     public synchronized void rejectSlot(String senderId, byte[] simId, long serviceId) {
         authorise(senderId, serviceId);
         Sim sim = simById(simId);
@@ -360,6 +385,7 @@ public final class Platform {
      * Bank-assisted recovery: the old SIM is lost or never answered, and the bank re-verified the customer itself
      * (branch, agent with NID biometric, call-back). The new SIM becomes active; the old one stops getting codes.
      */
+    @Override
     public synchronized void confirmEndpointChange(String senderId, byte[] simId, long serviceId) {
         authorise(senderId, serviceId);
         Sim sim = simById(simId);
@@ -384,6 +410,7 @@ public final class Platform {
 
     // ------------------------------------------------------------------ OTP (PROTOCOL section 7)
     /** End-to-end mode, step 1: reserve the next header; the bank seals to boxPub itself. */
+    @Override
     public Ticket prepareOtp(String senderId, String msisdn, long serviceId) {
         authorise(senderId, serviceId);
         Slot slot = activeSlot(msisdn, serviceId);
@@ -397,6 +424,7 @@ public final class Platform {
     }
 
     /** End-to-end mode, step 2: forward the bank's sealed message. The OTP never exists on the platform. */
+    @Override
     public void deliverPrepared(String senderId, long ticketId, byte[] message) {
         Object[] t = tickets.remove(ticketId);
         if (t == null) throw new IllegalArgumentException("unknown or used ticket");
@@ -416,6 +444,7 @@ public final class Platform {
      * Simple mode with the bank's own wording: the bank reserved a header with prepareOtp, signed its wording over
      * it (Sop.wordingSigningMessage) and sends body || wording || signature; the platform seals it and forgets it.
      */
+    @Override
     public void sealPrepared(String senderId, long ticketId, byte[] body) {
         Object[] t = tickets.remove(ticketId);
         if (t == null) throw new IllegalArgumentException("unknown or used ticket");
@@ -436,6 +465,7 @@ public final class Platform {
     }
 
     /** Simple mode (small senders over mutual TLS): the platform seals and forgets the OTP. */
+    @Override
     public void sendOtp(String senderId, String msisdn, long serviceId, Sop.OtpBody otp) {
         authorise(senderId, serviceId);
         Slot slot = activeSlot(msisdn, serviceId);
@@ -444,6 +474,7 @@ public final class Platform {
     }
 
     /** Remove a bank from the SIM. */
+    @Override
     public void revoke(String senderId, String msisdn, long serviceId) {
         authorise(senderId, serviceId);
         Slot slot = activeSlot(msisdn, serviceId);
@@ -454,6 +485,7 @@ public final class Platform {
     }
 
     /** PIN unlock, step 1: the bank re-verified its customer in person; it signs these bytes. Returns {counter, bytes}. */
+    @Override
     public Object[] unlockToSign(String senderId, String msisdn, long serviceId) {
         authorise(senderId, serviceId);
         Slot slot = activeSlot(msisdn, serviceId);
@@ -465,6 +497,7 @@ public final class Platform {
     }
 
     /** PIN unlock, step 2: send UNLOCK with the bank's signature. */
+    @Override
     public void sendUnlock(String senderId, String msisdn, long serviceId, long counter, byte[] signature) {
         authorise(senderId, serviceId);
         Slot slot = activeSlot(msisdn, serviceId);
@@ -476,17 +509,20 @@ public final class Platform {
     }
 
     /** Lab helper for a bank's plain receipt SMS (banks normally use their own SMS route). Never contains a code. */
+    @Override
     public void sendInboxText(String from, String msisdn, String text) {
         sms.sendText(from, msisdn, text);
     }
 
     /** State of the bank's slot on the number's current SIM, or null. */
+    @Override
     public SlotState slotState(String msisdn, long serviceId) {
         String k = current.get(msisdn);
         return k == null ? null : slotState(sims.get(k).simId(), serviceId);
     }
 
     /** State of the bank's slot on a given SIM, or null. Cooling-off that has run out reads as ACTIVE. */
+    @Override
     public SlotState slotState(byte[] simId, long serviceId) {
         Sim sim = sims.get(Hex.encode(simId));
         Slot s = sim == null ? null : findSlot(sim, serviceId);
@@ -495,6 +531,7 @@ public final class Platform {
         return s.state;
     }
 
+    @Override
     public List<String> audit() {
         return new ArrayList<>(audit);
     }
