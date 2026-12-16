@@ -58,7 +58,7 @@ public final class Handset {
         if (d.pid() == Tpdu.PID_USIM_DATA_DOWNLOAD) {
             run(Tpdu.envelopeSmsPp(deliverTpdu, smscAddress));
         } else {
-            inbox.add(new String(d.payload(), StandardCharsets.ISO_8859_1));
+            inbox.add(d.text());
         }
     }
 

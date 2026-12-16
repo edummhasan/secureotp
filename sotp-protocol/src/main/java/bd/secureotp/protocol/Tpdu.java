@@ -21,7 +21,16 @@ public final class Tpdu {
     public static final int MAX_UD = 140;
     private static final AtomicInteger REF = new AtomicInteger(1);
 
+    /** True for a number (digits, optional leading '+'); false for an alphanumeric sender ID such as a bank's name. */
+    public static boolean numeric(String address) {
+        return address.matches("\\+?[0-9]+");
+    }
+
     public static byte[] encodeAddress(String number) {
+        if (!numeric(number)) {        // alphanumeric originator: TON 101, GSM 7-bit packed (TS 23.040 9.1.2.5)
+            byte[] packed = Gsm7.pack(Gsm7.toSeptets(number));
+            return Hex.concat(new byte[] {(byte) ((number.length() * 7 + 3) / 4), (byte) 0xD0}, packed);
+        }
         String digits = number.startsWith("+") ? number.substring(1) : number;
         int toa = number.startsWith("+") ? 0x91 : 0x81;
         String padded = digits.length() % 2 == 1 ? digits + "F" : digits;
@@ -38,6 +47,11 @@ public final class Tpdu {
     public static Object[] decodeAddress(byte[] b, int off) {
         int n = b[off] & 0xFF;
         int toa = b[off + 1] & 0xFF;
+        if ((toa & 0x70) == 0x50) {    // alphanumeric
+            int octets = (n + 1) / 2;
+            byte[] packed = Hex.slice(b, off + 2, off + 2 + octets);
+            return new Object[] {Gsm7.fromSeptets(Gsm7.unpack(packed, octets * 8 / 7)).replaceAll("@+$", ""), off + 2 + octets};
+        }
         StringBuilder sb = new StringBuilder(toa == 0x91 ? "+" : "");
         for (int i = 0; i < n; i++) {
             int v = b[off + 2 + i / 2] & 0xFF;
@@ -85,7 +99,24 @@ public final class Tpdu {
                 new byte[] {(byte) ud.length}, ud);
     }
 
-    public record Deliver(String originator, int pid, int dcs, byte[] udh, byte[] payload) {}
+    /** payload: TP-UD after the header; for 7-bit text without a header, the septets unpacked (one per byte). */
+    public record Deliver(String originator, int pid, int dcs, byte[] udh, byte[] payload) {
+        /** The message as text: GSM 7-bit, UCS-2 or (8-bit) ISO-8859-1. */
+        public String text() {
+            if (Gsm7.isDefaultAlphabet(dcs) && udh.length == 0) return Gsm7.fromSeptets(payload);
+            if ((dcs & 0x0C) == 0x08 && (dcs & 0xF0) != 0xF0) return new String(payload, java.nio.charset.StandardCharsets.UTF_16BE);
+            return new String(payload, java.nio.charset.StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    /** SMS-DELIVER with plain text in the GSM 7-bit default alphabet (DCS 00), as an SMSC builds it. */
+    public static byte[] deliverText7(String originator, String text) {
+        byte[] septets = Gsm7.toSeptets(text);
+        if (septets.length > 160) throw new IllegalArgumentException("text exceeds 160 characters");
+        byte[] scts = {0x62, 0x21, 0x60, (byte) 0x90, 0x00, 0x00, 0x00};
+        return Hex.concat(new byte[] {0x04}, encodeAddress(originator), new byte[] {0, 0}, scts,
+                new byte[] {(byte) septets.length}, Gsm7.pack(septets));
+    }
 
     public static Deliver parseDeliver(byte[] t) {
         int first = t[0] & 0xFF;
@@ -95,6 +126,10 @@ public final class Tpdu {
         int pid = t[off] & 0xFF, dcs = t[off + 1] & 0xFF;
         off += 2 + 7;
         int udl = t[off] & 0xFF;
+        if (Gsm7.isDefaultAlphabet(dcs) && (first & 0x40) == 0) {   // UDL counts septets
+            byte[] packed = Hex.slice(t, off + 1, Math.min(t.length, off + 1 + (udl * 7 + 7) / 8));
+            return new Deliver((String) a[0], pid, dcs, new byte[0], Gsm7.unpack(packed, udl));
+        }
         byte[] ud = Hex.slice(t, off + 1, off + 1 + udl);
         byte[] udh = new byte[0];
         if ((first & 0x40) != 0) {

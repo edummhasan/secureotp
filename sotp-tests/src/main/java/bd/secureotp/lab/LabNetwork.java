@@ -53,11 +53,16 @@ public final class LabNetwork implements AutoCloseable {
         return b;
     }
 
-    /** A new subscriber: a personalised SIM in a phone, attached to the network and known to the platform. */
+    /**
+     * A new subscriber: a personalised SIM in a phone, attached to the network and known to the platform. The first
+     * subscriber gets the card named by -Dsotp.card (a real card in a reader, see {@link Cards}); the others, and
+     * every subscriber by default, get the applet in jCardSim.
+     */
     public Subscriber addSubscriber(String msisdn, String iccid, HandsetUser user) {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
-        SimCard card = new SimCard(simId, platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
+        SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : SimCard.jcardsim(), simId,
+                platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         smsc.attach(h);
         platform.provisionSim(msisdn, simId);

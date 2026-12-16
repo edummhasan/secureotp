@@ -22,17 +22,19 @@ One-time codes delivered to the SIM card, not the SMS inbox. Protocol 2.0 (desig
 | `sotp-platform` | The SecureOTP platform, HSM interface, SMPP client |
 | `sotp-mockbank` | A fictional bank |
 | `sotp-smpp-sim` | Lab SMSC (SMPP server) and virtual handsets |
-| `sotp-tests` | Applet tests in jCardSim, end-to-end tests, `LabDemo` |
+| `sotp-tests` | Applet tests in jCardSim, end-to-end tests, `LabDemo`, field lab (`FieldLabDemo`, `CardProbe`, `CardBenchmark`) |
+| `lab/virtual-gsm` | Virtual GSM network (Osmocom, no radio): scripts, configs, lab patches, Docker image |
 | `reference-python` | The v0.6.0 Python reference implementation (protocol 2.1) and its 109 tests |
 | `testvectors` | Shared test vectors (test keys only) |
 
 ## Quick start
 
 ```
-mvn install                                   # build and run all 34 tests (JDK 17+)
+mvn install                                   # build and run all tests (JDK 17+)
 mvn -q -pl sotp-tests exec:java               # the demo
 ```
 
 Eclipse: [docs/ECLIPSE_SETUP.md](docs/ECLIPSE_SETUP.md). Real cards and networks: [docs/LAB_SETUP.md](docs/LAB_SETUP.md).
+Dummy GSM network, card probe and real-card runs: [docs/FIELD_LAB.md](docs/FIELD_LAB.md).
 What is next: [docs/ROADMAP.md](docs/ROADMAP.md). Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 Decisions and gates: [docs/OPEN_ISSUES.md](docs/OPEN_ISSUES.md).

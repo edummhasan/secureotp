@@ -22,6 +22,7 @@ import org.jsmpp.session.MessageReceiverListener;
 import org.jsmpp.session.SMPPSession;
 import org.jsmpp.session.Session;
 
+import bd.secureotp.protocol.Gsm7;
 import bd.secureotp.protocol.Hex;
 import bd.secureotp.protocol.Tpdu;
 
@@ -78,15 +79,29 @@ public final class SmppGateway implements SmsGateway, AutoCloseable {
         }
     }
 
+    /**
+     * Plain text for the inbox. GSM 7-bit (data_coding 0, one septet per byte) when the text fits the default
+     * alphabet, otherwise UCS-2 (data_coding 8). Not Latin-1 (data_coding 3): OsmoMSC and many operator SMSCs
+     * refuse it (found on the virtual GSM network, docs/FIELD_LAB.md).
+     */
     @Override
     public void sendText(String from, String msisdn, String text) {
-        submit(from, msisdn, new ESMClass(0), (byte) 0, (byte) 0x03, text.getBytes(StandardCharsets.ISO_8859_1));
+        if (Gsm7.encodable(text)) {
+            submit(from, msisdn, new ESMClass(0), (byte) 0, (byte) 0x00, Gsm7.toSeptets(text));
+        } else {
+            submit(from, msisdn, new ESMClass(0), (byte) 0, (byte) 0x08, text.getBytes(StandardCharsets.UTF_16BE));
+        }
     }
 
     private void submit(String from, String to, ESMClass esm, byte pid, byte dcs, byte[] ud) {
         try {
-            session.submitShortMessage("", TypeOfNumber.UNKNOWN, NumberingPlanIndicator.UNKNOWN, from,
-                    TypeOfNumber.UNKNOWN, NumberingPlanIndicator.UNKNOWN, to, esm, pid, (byte) 0, null, null,
+            // Destination: an MSISDN in international format (country code, no '+'), so TON international and
+            // NPI ISDN/E.164, which operator SMSCs expect (OsmoMSC logs "Unsupported NPI: 0" otherwise).
+            // Source: a bank's alphanumeric sender ID goes as TON 5 (alphanumeric); a short code as unknown.
+            boolean alpha = !Tpdu.numeric(from);
+            session.submitShortMessage("", alpha ? TypeOfNumber.ALPHANUMERIC : TypeOfNumber.UNKNOWN,
+                    NumberingPlanIndicator.UNKNOWN, from,
+                    TypeOfNumber.INTERNATIONAL, NumberingPlanIndicator.ISDN, to, esm, pid, (byte) 0, null, null,
                     new RegisteredDelivery(0), (byte) 0, DataCodings.newInstance(dcs), (byte) 0, ud);
         } catch (Exception e) {
             throw new IllegalStateException("submit_sm failed", e);

@@ -13,3 +13,4 @@ sotp-applet/sdks/
 sotp-applet/exports/
 __pycache__/
 .pytest_cache/
+card-report-*.md

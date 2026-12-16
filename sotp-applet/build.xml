@@ -13,6 +13,7 @@
 
   ant lab-cap  -> build/SecureOtpLab.cap   plain applet with the lab APDU interface, any Java Card 3.0.5 card
                                            with P-256 (tier 2a: test with a PC/SC reader, no toolkit needed)
+  ant probe-cap -> build/SotpProbe.cap    card compatibility probe (algorithms, P-256 check, memory, timing)
   ant cap      -> build/SecureOtpSim.cap   SIM applet with the uicc.toolkit shell (tier 2b / 3)
   AIDs are placeholders under the proprietary F0 range: register a RID before any operator trial.
 -->
@@ -27,6 +28,17 @@
       <cap targetsdk="${targetsdk}" aid="F0534F5450" package="bd.secureotp.applet" version="0.6" output="build/SecureOtpLab.cap"
            sources="src/main/java">
         <applet class="bd.secureotp.applet.SecureOtpApplet" aid="F0534F545001"/>
+      </cap>
+    </javacard>
+  </target>
+
+  <!-- Card compatibility probe (bd.secureotp.lab.CardProbe): load it first on a card you are evaluating. -->
+  <target name="probe-cap">
+    <mkdir dir="build"/>
+    <javacard jckit="${jckit}">
+      <cap targetsdk="${targetsdk}" aid="F0534F545099" package="bd.secureotp.probe" version="1.0" output="build/SotpProbe.cap"
+           sources="src/probe/java">
+        <applet class="bd.secureotp.probe.SotpProbeApplet" aid="F0534F54509901"/>
       </cap>
     </javacard>
   </target>
