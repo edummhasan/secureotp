@@ -36,7 +36,7 @@ public final class TcpTransport implements Transport {
     private static final int MAX_FRAME = 32 * 1024 * 1024;
 
     private final String self;
-    private final Map<String, InetSocketAddress> addresses;
+    private final Map<String, InetSocketAddress> addresses = new ConcurrentHashMap<>();
     private final SSLContext tls;
     private final Map<String, Connection> connections = new ConcurrentHashMap<>();
     private final ExecutorService threads = Executors.newCachedThreadPool(r -> {
@@ -55,7 +55,7 @@ public final class TcpTransport implements Transport {
      */
     public TcpTransport(String self, Map<String, InetSocketAddress> addresses, SSLContext tls) {
         this.self = self;
-        this.addresses = Map.copyOf(addresses);
+        this.addresses.putAll(addresses);
         this.tls = tls;
     }
 
@@ -63,22 +63,59 @@ public final class TcpTransport implements Transport {
     public void serve(Function<RaftMessage, CompletableFuture<RaftMessage>> handler) {
         InetSocketAddress at = addresses.get(self);
         if (at == null) throw new IllegalStateException("no address for " + self);
-        try {
-            ServerSocket s;
-            if (tls != null) {
-                SSLServerSocket ss = (SSLServerSocket) tls.getServerSocketFactory().createServerSocket();
-                ss.setNeedClientAuth(true);
-                s = ss;
-            } else {
-                s = new ServerSocket();
+        long end = System.nanoTime() + 5_000_000_000L;
+        while (true) {
+            try {
+                server = bind(at);
+                break;
+            } catch (java.net.BindException e) {
+                // The port can be held for a moment (an outgoing connection's ephemeral port, a socket still closing).
+                if (System.nanoTime() > end) throw new IllegalStateException("cannot listen on " + at + ": " + e.getMessage(), e);
+                sleepQuietly(50);
+            } catch (IOException e) {
+                throw new IllegalStateException("cannot listen on " + at + ": " + e.getMessage(), e);
             }
-            s.setReuseAddress(true);
-            s.bind(at);
-            server = s;
-        } catch (IOException e) {
-            throw new IllegalStateException("cannot listen on " + at + ": " + e.getMessage(), e);
         }
         threads.execute(() -> acceptLoop(handler));
+    }
+
+    @Override
+    public void updateAddresses(Map<String, String> next) {
+        for (Map.Entry<String, String> e : next.entrySet()) {
+            if (e.getKey().equals(self) || e.getValue() == null || e.getValue().isBlank()) continue;
+            InetSocketAddress a = parse(e.getValue());
+            InetSocketAddress before = addresses.put(e.getKey(), a);
+            if (before != null && !before.equals(a)) {
+                Connection c = connections.get(e.getKey());
+                if (c != null) c.fail(new IOException("address changed"));
+            }
+        }
+    }
+
+    /** "host:port" to an address. */
+    public static InetSocketAddress parse(String hostPort) {
+        int colon = hostPort.lastIndexOf(':');
+        if (colon < 1) throw new IllegalArgumentException("expected host:port, got " + hostPort);
+        return new InetSocketAddress(hostPort.substring(0, colon), Integer.parseInt(hostPort.substring(colon + 1)));
+    }
+
+    private ServerSocket bind(InetSocketAddress at) throws IOException {
+        ServerSocket s;
+        if (tls != null) {
+            SSLServerSocket ss = (SSLServerSocket) tls.getServerSocketFactory().createServerSocket();
+            ss.setNeedClientAuth(true);
+            s = ss;
+        } else {
+            s = new ServerSocket();
+        }
+        try {
+            s.setReuseAddress(true);
+            s.bind(at);
+            return s;
+        } catch (IOException e) {
+            s.close();
+            throw e;
+        }
     }
 
     /** The port actually bound (useful with port 0 in tests). */

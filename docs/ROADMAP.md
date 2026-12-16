@@ -65,7 +65,10 @@ What the Java code does today, and what is next, in order. Python reference = `r
 - `PlatformApi` interface: `Platform` (one process) and `ClusterClient` (cluster) are interchangeable; the mock bank
   uses the interface. Webhooks get an event id; the mock bank ignores repeats.
 - `ClusterEndToEndTest` runs the real applet against a 3-node cluster and kills leaders between payments;
-  `ClusterLabDemo` shows it. Details and next steps (snapshots, membership changes): docs/CLUSTER.md.
+  `ClusterLabDemo` shows it. Details: docs/CLUSTER.md.
+- Also done the same day: snapshots and log compaction (chunked InstallSnapshot), adding and removing nodes while
+  running (learner, then voter), ReadIndex reads, the HTTPS/JSON bank API with API keys and idempotency keys
+  (`BankApiServer`, `HttpPlatformClient`), Prometheus metrics, and mutual TLS between nodes.
 
 ## Done (16 December 2026): Python reference on protocol 2.1
 

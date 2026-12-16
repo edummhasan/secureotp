@@ -527,8 +527,8 @@ public final class Platform implements PlatformApi {
         Sim sim = sims.get(Hex.encode(simId));
         Slot s = sim == null ? null : findSlot(sim, serviceId);
         if (s == null) return null;
-        expireCooling(s);
-        return s.state;
+        // Read-only: report a finished cooling-off as ACTIVE without changing the slot (safe for replicated reads).
+        return s.state == SlotState.COOLING && now() >= s.coolingUntil ? SlotState.ACTIVE : s.state;
     }
 
     @Override
@@ -738,5 +738,235 @@ public final class Platform implements PlatformApi {
 
     private void log(String event, String msisdn, long serviceId) {
         audit.add(event + " " + msisdn + " " + serviceId);
+    }
+
+    // ------------------------------------------------------------------ whole-state snapshot (high-availability cluster)
+
+    /**
+     * Writes the platform's whole state (banks, catalog, SIMs and slots, registrations, tickets, moves in progress,
+     * partial MO messages, counters, audit). With {@link #readState} it lets a replicated platform take snapshots and
+     * compact its log. Holds public keys and counters only: no secret of any SIM or bank.
+     */
+    public synchronized void writeState(java.io.DataOutputStream out) throws java.io.IOException {
+        out.writeInt(STATE_VERSION);
+        out.writeInt(senders.size());
+        for (Sender sd : senders.values()) {
+            str(out, sd.id());
+            str(out, sd.name());
+            bytes(out, sd.instPub());
+            out.writeInt(sd.nameIdx());
+            WordingMode w = wordingModes.get(sd.id());
+            str(out, w == null ? null : w.name());
+        }
+        out.writeInt(serviceOwner.size());
+        for (Map.Entry<Long, String> e : serviceOwner.entrySet()) {
+            out.writeLong(e.getKey());
+            str(out, e.getValue());
+        }
+        bytes(out, catalog);
+        bytes(out, catalogSig);
+        out.writeInt(sims.size());
+        for (Sim sim : sims.values()) {
+            str(out, sim.msisdn());
+            bytes(out, sim.simId());
+            out.writeInt(sim.slots().size());
+            for (Slot sl : sim.slots().values()) {
+                out.writeInt(sl.index);
+                out.writeLong(sl.serviceId);
+                str(out, sl.senderId);
+                str(out, sl.accountRef);
+                out.writeInt(sl.keyVersion);
+                out.writeLong(sl.counter);
+                bytes(out, sl.signPub);
+                bytes(out, sl.boxPub);
+                out.writeByte(sl.state.ordinal());
+                str(out, sl.replaces);
+                out.writeLong(sl.coolingUntil);
+                out.writeLong(sl.activatedAt);
+            }
+        }
+        strMap(out, current);
+        strMap(out, accountBindings);
+        out.writeInt(handovers.size());
+        for (Handover h : handovers) {
+            str(out, h.old.simId);
+            out.writeInt(h.old.index);
+            str(out, h.neu.simId);
+            out.writeInt(h.neu.index);
+            out.writeLong(h.counter);
+            bytes(out, h.body);
+            str(out, h.result);
+        }
+        out.writeInt(registrations.size());
+        for (Registration r : registrations.values()) {
+            out.writeLong(r.id());
+            str(out, r.senderId());
+            str(out, r.simId());
+            out.writeLong(r.serviceId());
+            out.writeInt(r.slot());
+            out.writeInt(r.keyVersion());
+            str(out, r.accountRef());
+        }
+        out.writeInt(tickets.size());
+        for (Map.Entry<Long, Object[]> e : tickets.entrySet()) {
+            Slot sl = (Slot) e.getValue()[0];
+            out.writeLong(e.getKey());
+            str(out, sl.simId);
+            out.writeInt(sl.index);
+            bytes(out, (byte[]) e.getValue()[1]);
+        }
+        out.writeInt(moParts.size());
+        for (Map.Entry<String, Map<Integer, byte[][]>> e : moParts.entrySet()) {
+            str(out, e.getKey());
+            out.writeInt(e.getValue().size());
+            for (Map.Entry<Integer, byte[][]> m : e.getValue().entrySet()) {
+                out.writeInt(m.getKey());
+                out.writeInt(m.getValue().length);
+                for (byte[] part : m.getValue()) bytes(out, part);
+            }
+        }
+        out.writeLong(ids.get());
+        out.writeLong(otaCounter.get());
+        out.writeInt(audit.size());
+        for (String a : audit) str(out, a);
+    }
+
+    /**
+     * Replaces the whole state with one written by {@link #writeState}. Bank webhooks are not part of the state:
+     * the caller supplies them by bank id.
+     */
+    public synchronized void readState(java.io.DataInputStream in, java.util.function.Function<String, Webhook> webhooks)
+            throws java.io.IOException {
+        int version = in.readInt();
+        if (version != STATE_VERSION) throw new java.io.IOException("unsupported platform state version " + version);
+        senders.clear();
+        wordingModes.clear();
+        serviceOwner.clear();
+        sims.clear();
+        current.clear();
+        accountBindings.clear();
+        handovers.clear();
+        registrations.clear();
+        tickets.clear();
+        moParts.clear();
+        audit.clear();
+        int n = in.readInt();
+        for (int i = 0; i < n; i++) {
+            String id = str(in), name = str(in);
+            byte[] pub = bytes(in);
+            int idx = in.readInt();
+            String w = str(in);
+            senders.put(id, new Sender(id, name, pub, idx, webhooks.apply(id)));
+            if (w != null) wordingModes.put(id, WordingMode.valueOf(w));
+        }
+        n = in.readInt();
+        for (int i = 0; i < n; i++) serviceOwner.put(in.readLong(), str(in));
+        catalog = bytes(in);
+        catalogSig = bytes(in);
+        n = in.readInt();
+        for (int i = 0; i < n; i++) {
+            String msisdn = str(in);
+            byte[] simId = bytes(in);
+            Sim sim = new Sim(msisdn, simId, new ConcurrentHashMap<>());
+            int slots = in.readInt();
+            for (int j = 0; j < slots; j++) {
+                int index = in.readInt();
+                long sid = in.readLong();
+                String sender = str(in), account = str(in);
+                int ver = in.readInt();
+                Slot sl = new Slot(sim.key(), index, sid, ver, sender, account);
+                sl.counter = in.readLong();
+                sl.signPub = bytes(in);
+                sl.boxPub = bytes(in);
+                sl.state = SlotState.values()[in.readUnsignedByte()];
+                sl.replaces = str(in);
+                sl.coolingUntil = in.readLong();
+                sl.activatedAt = in.readLong();
+                sim.slots().put(index, sl);
+            }
+            sims.put(sim.key(), sim);
+        }
+        strMapInto(in, current);
+        strMapInto(in, accountBindings);
+        n = in.readInt();
+        for (int i = 0; i < n; i++) {
+            Slot old = sims.get(str(in)).slots().get(in.readInt());
+            Slot neu = sims.get(str(in)).slots().get(in.readInt());
+            Handover h = new Handover(old, neu, in.readLong(), bytes(in));
+            h.result = str(in);
+            handovers.add(h);
+        }
+        n = in.readInt();
+        for (int i = 0; i < n; i++) {
+            Registration r = new Registration(in.readLong(), str(in), str(in), in.readLong(), in.readInt(), in.readInt(), str(in));
+            registrations.put(r.id(), r);
+        }
+        n = in.readInt();
+        for (int i = 0; i < n; i++) {
+            long id = in.readLong();
+            Slot sl = sims.get(str(in)).slots().get(in.readInt());
+            tickets.put(id, new Object[] {sl, bytes(in)});
+        }
+        n = in.readInt();
+        for (int i = 0; i < n; i++) {
+            String msisdn = str(in);
+            Map<Integer, byte[][]> m = new ConcurrentHashMap<>();
+            int refs = in.readInt();
+            for (int j = 0; j < refs; j++) {
+                int ref = in.readInt();
+                byte[][] parts = new byte[in.readInt()][];
+                for (int k = 0; k < parts.length; k++) parts[k] = bytes(in);
+                m.put(ref, parts);
+            }
+            moParts.put(msisdn, m);
+        }
+        ids.set(in.readLong());
+        otaCounter.set(in.readLong());
+        n = in.readInt();
+        List<String> a = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) a.add(str(in));
+        audit.addAll(a);
+    }
+
+    private static final int STATE_VERSION = 1;
+
+    private static void str(java.io.DataOutputStream out, String s) throws java.io.IOException {
+        bytes(out, s == null ? null : s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static String str(java.io.DataInputStream in) throws java.io.IOException {
+        byte[] b = bytes(in);
+        return b == null ? null : new String(b, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static void bytes(java.io.DataOutputStream out, byte[] b) throws java.io.IOException {
+        if (b == null) {
+            out.writeInt(-1);
+            return;
+        }
+        out.writeInt(b.length);
+        out.write(b);
+    }
+
+    private static byte[] bytes(java.io.DataInputStream in) throws java.io.IOException {
+        int n = in.readInt();
+        if (n == -1) return null;
+        if (n < 0 || n > (64 << 20)) throw new java.io.IOException("bad length " + n);
+        byte[] b = new byte[n];
+        in.readFully(b);
+        return b;
+    }
+
+    private static void strMap(java.io.DataOutputStream out, Map<String, String> m) throws java.io.IOException {
+        out.writeInt(m.size());
+        for (Map.Entry<String, String> e : m.entrySet()) {
+            str(out, e.getKey());
+            str(out, e.getValue());
+        }
+    }
+
+    private static void strMapInto(java.io.DataInputStream in, Map<String, String> m) throws java.io.IOException {
+        int n = in.readInt();
+        for (int i = 0; i < n; i++) m.put(str(in), str(in));
     }
 }

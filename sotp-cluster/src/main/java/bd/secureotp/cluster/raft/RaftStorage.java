@@ -3,9 +3,9 @@ package bd.secureotp.cluster.raft;
 import java.util.List;
 
 /**
- * Durable Raft state: the current term, the vote cast in it, and the log. Every method that changes state must be
- * durable when it returns (a node may only answer a vote or an append after its storage says so). Indexes start at 1;
- * index 0 is the empty log, with term 0. Callers serialise access (the node's lock); implementations need not.
+ * Durable Raft state: the current term, the vote cast in it, the latest snapshot, and the log after it. Every method
+ * that changes state must be durable when it returns. Indexes start at 1. Entries up to snapshotIndex() are gone
+ * from the log (compacted); termAt(snapshotIndex()) is the snapshot's term. Callers serialise access.
  */
 public interface RaftStorage extends AutoCloseable {
     long currentTerm();
@@ -14,14 +14,18 @@ public interface RaftStorage extends AutoCloseable {
 
     void saveTermAndVote(long term, String votedFor);
 
+    /** Index of the last entry (the snapshot's index if the log after it is empty). */
     long lastIndex();
 
-    /** Term of the entry at index, 0 for index 0. */
+    /** 0 when there is no snapshot. */
+    long snapshotIndex();
+
+    /** Term of the entry at index, for snapshotIndex() <= index <= lastIndex() (0 for index 0). */
     long termAt(long index);
 
     LogEntry entry(long index);
 
-    /** Up to max entries starting at from (inclusive). */
+    /** Up to max entries starting at from (from > snapshotIndex()). */
     List<LogEntry> entries(long from, int max);
 
     /** Appends after lastIndex(). */
@@ -29,6 +33,15 @@ public interface RaftStorage extends AutoCloseable {
 
     /** Removes the entry at index and everything after it (a follower dropping a conflicting tail). */
     void truncateFrom(long index);
+
+    /**
+     * Stores a snapshot and drops the log it covers. If the log holds the snapshot's last entry (same term), the
+     * entries after it are kept; otherwise the whole log is dropped (a follower that installed a leader's snapshot).
+     */
+    void saveSnapshot(Snapshot s);
+
+    /** The latest snapshot, or null. */
+    Snapshot snapshot();
 
     @Override
     void close();

@@ -15,8 +15,13 @@ The platform can run as a group of 3 or 5 nodes that behave like one. Any minori
 | No split brain | Pre-vote, leader stickiness and check-quorum: an isolated old leader steps down and cannot commit anything |
 | Multithreading | Ticker, RPC pool, one applier thread per node, striped send lanes (order kept per phone number and per bank), bounded MO queue |
 | Concurrency control | One `ReentrantLock` for Raft state, `CompletableFuture` for every request, `Semaphore` backpressure, per-bank token-bucket rate limits |
-| Data at rest | Log entries AES-256-GCM encrypted (simple-mode codes pass through the log) |
-| Operations | `GET /health`, `GET /leader` (for a load balancer), `GET /status` (JSON) on each node |
+| Data at rest | Log entries and snapshots AES-256-GCM encrypted (simple-mode codes pass through the log) |
+| Bounded disk and fast restarts | Snapshots every N entries (default 10,000): the platform's whole state is saved and the log it covers is dropped; a node that is far behind, or lost its disk, gets the snapshot in chunks |
+| Grow or shrink without downtime | Add a node (it catches up as a learner, then votes) or remove one, the leader included, one at a time |
+| Fast reads | Read-only calls (slot state, wording, audit...) use ReadIndex: no log entry, one heartbeat round, still linearizable |
+| Banks in any language | HTTPS/JSON bank API with per-bank API keys and `Idempotency-Key` retries; `HttpPlatformClient` is a Java client for it |
+| Operations | `GET /health`, `GET /leader` (for a load balancer), `GET /status` (JSON), `GET /metrics` (Prometheus), `POST /admin/add-node`, `POST /admin/remove-node` |
+| Node-to-node security | Mutual TLS 1.3 between nodes (`--node-tls`) |
 
 ## How it fits together
 
@@ -35,15 +40,18 @@ Code map (all under `sotp-cluster/src/main/java/bd/secureotp/cluster`):
 
 | Class | Role |
 |---|---|
-| `raft/RaftNode` | Elections, replication, commit, applying; pre-vote, stickiness, check-quorum, backpressure |
-| `raft/FileStorage` | Term, vote and log on disk; CRC32C per record; torn-tail repair; optional AES-256-GCM |
+| `raft/RaftNode` | Elections, replication, commit, applying; pre-vote, stickiness, check-quorum, backpressure; snapshots; membership changes; ReadIndex |
+| `raft/FileStorage` | Term, vote, log and snapshot on disk; CRC32C per record; torn-tail repair; compaction; optional AES-256-GCM |
+| `raft/ClusterConfig` | Voters and learners with their addresses |
 | `raft/TcpTransport` | Multiplexed request/response over plain sockets, optional mutual TLS |
 | `raft/InMemoryNetwork` | Simulated network for tests (crash, isolate, partition) |
 | `PlatformStateMachine` | Runs `Platform` as a replicated state machine; outbox; duplicate detection |
 | `Dispatcher`, `StripedExecutor` | Leader-only sending with retries; ordered lanes |
 | `ClusterNode` | One node: Raft + platform + SMS connection + webhooks |
 | `ClusterClient` | `PlatformApi` for banks: finds the leader, fails over, retries safely |
-| `StatusServer` | Health and status over HTTP (JDK built-in server) |
+| `StatusServer` | Health, status, metrics and membership over HTTP (JDK built-in server) |
+| `BankApiServer`, `Json`, `HttpPlatformClient` | The HTTPS/JSON bank API, a strict JSON reader/writer, and a Java client |
+| `Metrics` | Counters and gauges in Prometheus text format |
 | `ClusterNodeMain` | Starts a node in its own process |
 
 `Platform` and `ClusterClient` both implement `PlatformApi`, so the mock bank (and a real bank's adapter) works
@@ -67,11 +75,35 @@ java -cp <classpath> bd.secureotp.cluster.ClusterNodeMain --id n1 \
 Repeat with `--id n2 --data data/n2 --http 8102` and `--id n3 --data data/n3 --http 8103`. Open
 http://localhost:8101/status. Stop the leader and watch another node take over. Other options:
 `--smpp host:port:systemId:password` (otherwise SMS are only logged), `--webhook demobank=https://...`,
-`--rate 50:100` (calls per second per bank, burst), `--pkcs11 library:slot:pin:alias` instead of the lab seed.
+`--rate 50:100` (calls per second per bank, burst), `--pkcs11 library:slot:pin:alias` instead of the lab seed,
+`--snapshot-every 10000`, `--node-tls node.p12:password` (mutual TLS between nodes).
+
+**Add a fourth node while the cluster runs:** start it with `--id n4 --join --listen 127.0.0.1:7104 --data data/n4
+--lab-seed-file lab-seed.txt`, then ask any node (the founders need `--admin-token SECRET`):
+
+```
+curl -X POST -H "Authorization: Bearer SECRET" "http://localhost:8101/admin/add-node?id=n4&address=127.0.0.1:7104"
+curl -X POST -H "Authorization: Bearer SECRET" "http://localhost:8101/admin/remove-node?id=n1"   # then stop n1
+```
+
+In Java the same is `clusterClient.addNode("n4", "127.0.0.1:7104")` and `clusterClient.removeNode("n1")`.
+
+**Bank API:** add `--api 8443 --bank-key demobank=SECRET_KEY` (and `--api-keystore server.p12:password` for HTTPS).
+Every node serves it and passes calls to the leader. Example:
+
+```
+curl -H "Authorization: Bearer SECRET_KEY" -H "Idempotency-Key: 7f3c..." \
+     -d '{"msisdn":"8801711000001","serviceId":1001}' http://localhost:8443/v1/otp/prepare
+```
+
+The endpoints are listed at the top of `BankApiServer.java`. **Metrics:** point Prometheus at `/metrics` on each node.
 
 **Tests:** `mvn install` runs them all. The cluster ones are `RaftTest` (elections, crashes, partitions, 8 clients
-through two leader crashes with exactly-once results), `FileStorageTest`, `TcpClusterTest` (fail-over and a full
-restart over real sockets), and `ClusterEndToEndTest` (the real applet, with leaders killed between payments).
+through two leader crashes with exactly-once results, snapshots sent in chunks, whole-cluster restart from snapshots,
+adding and removing nodes including the leader, ReadIndex reads), `FileStorageTest` (restart, torn tail,
+encryption, compaction), `TcpClusterTest` (fail-over and full restart over real sockets, and mutual TLS), `JsonTest`,
+and `ClusterEndToEndTest` (the real applet: leaders killed between payments, a wiped node rebuilt from a snapshot,
+a fourth node added and a founder removed, and a bank using the HTTP/JSON API).
 
 ## Production notes
 
@@ -82,11 +114,11 @@ restart over real sockets), and `ClusterEndToEndTest` (the real applet, with lea
 - Give every node its own SMPP bind. MO may arrive at any node; a follower forwards it through the log.
 - Webhooks are at-least-once. Banks must handle each `eventId` once (the HTTP webhook sends it as `Idempotency-Key`).
 
-## Not done yet (next steps)
+## Limits to know
 
-1. **Snapshots and log compaction.** The log grows forever and a restarting node replays all of it. Next: snapshot
-   the platform state every N entries, cut the log, and send snapshots to far-behind followers (Raft section 7).
-2. **Changing the node list while running** (joint consensus, Raft section 6). Today the list is fixed at start.
-3. **Cheaper reads.** Reads go through the log (always correct, a little slower). Next: ReadIndex reads on the leader.
-4. **Bank API over HTTPS/JSON** for banks that are not in Java. Today banks use `ClusterClient` (Java, TCP).
-5. **Metrics export** (Prometheus format) and alerting on elections, lag and send failures.
+- A snapshot is built in memory, so the platform's state must fit in a node's RAM (millions of SIMs is a few GB:
+  size the JVM heap for it). Sending it is chunked (1 MB per message by default).
+- One membership change at a time, as the Raft thesis recommends; each one waits for the previous to commit.
+- `ClusterClient` follows "not leader" hints only to nodes it was given; give it all node ids (or put a load
+  balancer on `/leader`). The bank API and `ClusterNode.localClient` have no such limit.
+- Lab keys (`SoftHsm.fromLabSeed`, log key from the seed) are for the lab only; production uses the HSM.

@@ -21,9 +21,27 @@ public interface StateMachine {
 
     /**
      * Applies a committed command; returns its encoded result. A thrown exception is the command's result too
-     * (it must be deterministic): the caller gets it as an ERROR reply. Never called for leader no-ops.
+     * (it must be deterministic): the caller gets it as an ERROR reply.
      */
     byte[] apply(long index, byte[] command) throws Exception;
+
+    /**
+     * Answers a read-only query against the current state, without changing it (ReadIndex reads: the leader has
+     * confirmed it is still leader and has applied everything committed when the query arrived).
+     */
+    default byte[] query(byte[] query) throws Exception {
+        throw new UnsupportedOperationException("this state machine has no read-only queries");
+    }
+
+    /** The whole state as bytes, for a snapshot. Return null if this state machine does not support snapshots. */
+    default byte[] snapshot() {
+        return null;
+    }
+
+    /** Replaces the whole state with a snapshot taken at the given index. */
+    default void restore(long index, byte[] snapshot) {
+        throw new UnsupportedOperationException("this state machine does not support snapshots");
+    }
 
     /** This node is leader and has applied every entry before its own first entry in this term. */
     default void onLeaderReady(long term) {}

@@ -23,6 +23,22 @@ public sealed interface RaftMessage {
      */
     record AppendReply(long term, boolean success, long lastIndex) implements RaftMessage {}
 
+    /**
+     * The leader sends its snapshot to a follower that is too far behind (Raft section 7), in chunks.
+     * @param config the cluster config in force at lastIndex
+     */
+    record InstallSnapshot(long term, String leaderId, long lastIndex, long lastTerm, byte[] config, long offset,
+                           byte[] chunk, boolean done) implements RaftMessage {}
+
+    /** @param nextOffset the byte the follower expects next; installed is true once the whole snapshot is in place */
+    record InstallSnapshotReply(long term, long nextOffset, boolean installed) implements RaftMessage {}
+
+    /** A read-only query, answered by the leader without a log entry (ReadIndex). */
+    record ClientQuery(byte[] query) implements RaftMessage {}
+
+    /** Membership change: op "add" (with address) or "remove". Answered with a ClientReply. */
+    record AdminRequest(String op, String nodeId, String address) implements RaftMessage {}
+
     /** A command from a client (or forwarded by a follower) to be replicated and applied. */
     record ClientCommand(byte[] command) implements RaftMessage {}
 

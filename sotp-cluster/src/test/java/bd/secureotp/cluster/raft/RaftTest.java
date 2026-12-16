@@ -2,7 +2,6 @@ package bd.secureotp.cluster.raft;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -19,8 +18,7 @@ import org.junit.jupiter.api.Test;
 
 /** Raft on a simulated network: elections, replication, crashes, partitions, many concurrent clients. */
 class RaftTest {
-    static final RaftConfig FAST = new RaftConfig(Duration.ofMillis(150), Duration.ofMillis(300), Duration.ofMillis(30),
-            Duration.ofMillis(100), Duration.ofMillis(5), 64, 10_000, Duration.ofSeconds(2));
+    static final RaftConfig FAST = RaftConfig.fast();
     static final List<String> IDS = List.of("n1", "n2", "n3");
 
     final InMemoryNetwork net = new InMemoryNetwork();
@@ -38,9 +36,15 @@ class RaftTest {
         for (String id : ids) start(id, ids);
     }
 
+    RaftConfig raftConfig = FAST;
+
     void start(String id, List<String> ids) {
+        startWith(id, ClusterConfig.ofIds(ids));
+    }
+
+    void startWith(String id, ClusterConfig bootstrap) {
         CounterMachine m = new CounterMachine();
-        RaftNode n = new RaftNode(id, ids, FAST, disks.computeIfAbsent(id, k -> new MemoryStorage()), net.endpoint(id), m);
+        RaftNode n = new RaftNode(id, bootstrap, raftConfig, disks.computeIfAbsent(id, k -> new MemoryStorage()), net.endpoint(id), m);
         machines.put(id, m);
         nodes.put(id, n);
         n.start();
@@ -203,5 +207,104 @@ class RaftTest {
         List<String> reference = machines.values().iterator().next().values;
         for (CounterMachine m : machines.values()) assertEquals(reference, m.values, "same order everywhere");
         assertEquals(clients * each, Set.copyOf(reference).size(), "no duplicates");
+    }
+
+    @Test
+    void snapshotsCompactTheLogAndAFarBehindNodeGetsTheSnapshotInChunks() {
+        raftConfig = FAST.withSnapshots(20, 64);              // small chunks: a snapshot takes many messages
+        startAll(IDS);
+        String lagging = IDS.stream().filter(i -> !i.equals(awaitLeader().id())).findFirst().orElseThrow();
+        crash(lagging);
+        for (int i = 1; i <= 120; i++) submit("c", i, "value-" + i);
+        RaftNode leader = awaitLeader();
+        await("leader compacted its log", () -> leader.status().snapshotIndex() >= 100);
+        assertTrue(leader.status().snapshotsTaken() >= 5);
+
+        start(lagging, IDS);                                   // its log ends long before the leader's snapshot
+        await("lagging node caught up from the snapshot", () -> machines.get(lagging).values.size() == 120);
+        assertTrue(nodes.get(lagging).status().snapshotsInstalled() >= 1);
+        assertEquals(machines.get(leader.id()).values, machines.get(lagging).values);
+        submit("c", 121, "after");
+        await("and keeps following", () -> machines.get(lagging).values.size() == 121);
+    }
+
+    @Test
+    void wholeClusterRestartsFromSnapshots() {
+        raftConfig = FAST.withSnapshots(10, 1 << 20);
+        startAll(IDS);
+        for (int i = 1; i <= 35; i++) submit("c", i, "v" + i);
+        await("all applied", () -> machines.values().stream().allMatch(m -> m.values.size() == 35));
+        for (String id : IDS) crash(id);
+        startAll(IDS);
+        awaitLeader();
+        submit("c", 36, "v36");
+        await("restored and continued", () -> machines.values().stream().allMatch(m -> m.values.size() == 36));
+        assertTrue(machines.values().stream().allMatch(m -> m.restores >= 1), "state came back from the snapshot");
+        assertEquals(36, Set.copyOf(machines.get("n1").values).size());
+    }
+
+    RaftMessage.ClientReply admin(String op, String id) throws Exception {
+        long end = System.currentTimeMillis() + 20_000;
+        while (System.currentTimeMillis() < end) {
+            RaftNode any = nodes.values().stream().filter(RaftNode::isLeader).findFirst().orElse(null);
+            if (any != null) {
+                RaftMessage.ClientReply r = any.changeMembership(op, id, "mem:" + id, true).get(30, TimeUnit.SECONDS);
+                if (r.status() != RaftMessage.ClientReply.Status.NOT_LEADER) return r;
+            }
+            sleep(50);
+        }
+        throw new AssertionError("no leader for " + op);
+    }
+
+    @Test
+    void nodesCanBeAddedAndRemovedWhileRunning() throws Exception {
+        startAll(IDS);
+        for (int i = 1; i <= 20; i++) submit("c", i, "a" + i);
+
+        startWith("n4", ClusterConfig.empty());                // knows nothing; waits to be added
+        sleep(500);
+        assertFalse(nodes.get("n4").isLeader(), "a node that is not a member never campaigns");
+        RaftMessage.ClientReply added = admin("add", "n4");
+        assertEquals(RaftMessage.ClientReply.Status.OK, added.status(), added.errorMessage());
+        await("n4 caught up", () -> machines.get("n4").values.size() == 20);
+        await("n4 votes", () -> awaitLeader().config().isVoter("n4"));
+        assertEquals(4, awaitLeader().config().voters().size());
+
+        String oldLeader = awaitLeader().id();
+        RaftMessage.ClientReply removed = admin("remove", oldLeader);  // remove the leader itself
+        assertEquals(RaftMessage.ClientReply.Status.OK, removed.status(), removed.errorMessage());
+        crash(oldLeader);
+        RaftNode next = awaitLeader();
+        assertEquals(3, next.config().voters().size());
+        assertFalse(next.config().contains(oldLeader));
+        for (int i = 21; i <= 30; i++) submit("c", i, "b" + i);
+
+        // 3 voters now: one more may fail.
+        String victim = nodes.keySet().stream().filter(i -> !i.equals("n4") && !i.equals(awaitLeader().id())).findFirst().orElseThrow();
+        crash(victim);
+        submit("c", 31, "c31");
+        await("survivors agree", () -> machines.values().stream().allMatch(m -> m.values.size() == 31));
+    }
+
+    @Test
+    void readsAreServedWithoutLogEntriesAndAreLinearizable() throws Exception {
+        startAll(IDS);
+        RaftNode leader = awaitLeader();
+        await("leader ready", () -> machines.get(leader.id()).leaderReady);
+        for (int i = 1; i <= 10; i++) submit("c", i, "v" + i);
+        long before = leader.status().lastIndex();
+        RaftMessage.ClientReply r = leader.read(new byte[0], false).get(2, TimeUnit.SECONDS);
+        assertEquals("10", new String(r.result(), java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(before, leader.status().lastIndex(), "a read adds nothing to the log");
+        RaftNode follower = nodes.values().stream().filter(n -> !n.isLeader()).findFirst().orElseThrow();
+        await("follower knows leader", () -> leader.id().equals(follower.leaderId()));
+        RaftMessage.ClientReply viaFollower = follower.read(new byte[0], true).get(2, TimeUnit.SECONDS);
+        assertEquals("10", new String(viaFollower.result(), java.nio.charset.StandardCharsets.UTF_8));
+
+        net.partition(Set.of(leader.id()));                    // a cut-off leader must not answer reads
+        RaftMessage.ClientReply stale = leader.read(new byte[0], false).get(3, TimeUnit.SECONDS);
+        assertNotEquals(RaftMessage.ClientReply.Status.OK, stale.status());
+        net.heal();
+        assertTrue(leader.status().readsServed() >= 1);
     }
 }

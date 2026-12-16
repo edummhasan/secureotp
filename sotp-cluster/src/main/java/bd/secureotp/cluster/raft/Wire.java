@@ -44,7 +44,8 @@ public final class Wire {
                 out.writeInt(a.entries().size());
                 for (LogEntry e : a.entries()) {
                     out.writeLong(e.term());
-                    writeBytes(out, e.command());
+                    out.writeByte(e.type().ordinal());
+                    writeBytes(out, e.data());
                 }
             } else if (m instanceof RaftMessage.AppendReply r) {
                 out.writeByte(4);
@@ -61,6 +62,29 @@ public final class Wire {
                 writeString(out, r.leaderHint());
                 writeString(out, r.errorType());
                 writeString(out, r.errorMessage());
+            } else if (m instanceof RaftMessage.InstallSnapshot i) {
+                out.writeByte(7);
+                out.writeLong(i.term());
+                writeString(out, i.leaderId());
+                out.writeLong(i.lastIndex());
+                out.writeLong(i.lastTerm());
+                writeBytes(out, i.config());
+                out.writeLong(i.offset());
+                writeBytes(out, i.chunk());
+                out.writeBoolean(i.done());
+            } else if (m instanceof RaftMessage.InstallSnapshotReply r) {
+                out.writeByte(8);
+                out.writeLong(r.term());
+                out.writeLong(r.nextOffset());
+                out.writeBoolean(r.installed());
+            } else if (m instanceof RaftMessage.ClientQuery q) {
+                out.writeByte(9);
+                writeBytes(out, q.query());
+            } else if (m instanceof RaftMessage.AdminRequest a) {
+                out.writeByte(10);
+                writeString(out, a.op());
+                writeString(out, a.nodeId());
+                writeString(out, a.address());
             } else {
                 throw new IllegalArgumentException("unknown message " + m);
             }
@@ -83,7 +107,12 @@ public final class Wire {
                     int n = in.readInt();
                     if (n < 0 || n > MAX_ENTRIES) throw new IOException("bad entry count " + n);
                     List<LogEntry> entries = new ArrayList<>(n);
-                    for (int i = 0; i < n; i++) entries.add(new LogEntry(in.readLong(), readBytes(in)));
+                    for (int i = 0; i < n; i++) {
+                        long t = in.readLong();
+                        int et = in.readUnsignedByte();
+                        if (et >= LogEntry.Type.values().length) throw new IOException("bad entry type " + et);
+                        entries.add(new LogEntry(t, LogEntry.Type.values()[et], readBytes(in)));
+                    }
                     yield new RaftMessage.AppendEntries(term, leader, prevIndex, prevTerm, entries, commit);
                 }
                 case 4 -> new RaftMessage.AppendReply(in.readLong(), in.readBoolean(), in.readLong());
@@ -94,6 +123,11 @@ public final class Wire {
                     if (st >= all.length) throw new IOException("bad status " + st);
                     yield new RaftMessage.ClientReply(all[st], readBytes(in), readString(in), readString(in), readString(in));
                 }
+                case 7 -> new RaftMessage.InstallSnapshot(in.readLong(), readString(in), in.readLong(), in.readLong(),
+                        readBytes(in), in.readLong(), readBytes(in), in.readBoolean());
+                case 8 -> new RaftMessage.InstallSnapshotReply(in.readLong(), in.readLong(), in.readBoolean());
+                case 9 -> new RaftMessage.ClientQuery(readBytes(in));
+                case 10 -> new RaftMessage.AdminRequest(readString(in), readString(in), readString(in));
                 default -> throw new IOException("unknown message type " + type);
             };
         } catch (IOException e) {

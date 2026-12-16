@@ -16,6 +16,9 @@ public interface Transport extends AutoCloseable {
     /** Sends a request to a node and returns its reply. */
     CompletableFuture<RaftMessage> send(String nodeId, RaftMessage request, Duration timeout);
 
+    /** The cluster's member list changed: these are the addresses to use from now on (id -> "host:port"). */
+    default void updateAddresses(java.util.Map<String, String> addresses) {}
+
     @Override
     void close();
 }

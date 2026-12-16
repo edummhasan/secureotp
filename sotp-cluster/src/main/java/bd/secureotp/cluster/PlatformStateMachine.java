@@ -114,15 +114,97 @@ final class PlatformStateMachine implements StateMachine {
             if (leaderReady) dispatcher.dispatch(index, items);
         }
         if (seq > 0) {
-            seen.computeIfAbsent(client, k -> new LinkedHashMap<>(16, 0.75f, false) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<Long, Object> e) {
-                    return size() > PER_CLIENT;
-                }
-            }).put(seq, failure != null ? failure : result);
+            seen.computeIfAbsent(client, k -> newClientMap()).put(seq, failure != null ? failure : result);
         }
         if (failure != null) throw failure;
         return result;
+    }
+
+    // ------------------------------------------------------------------ reads and snapshots
+
+    /** Read-only call (no log entry): layout client id | sequence | operation | arguments. */
+    @Override
+    public byte[] query(byte[] q) {
+        Codec.In in = new Codec.In(q);
+        in.str();
+        in.i64();
+        Op op = Op.of(in.u8());
+        if (!op.readOnly()) throw new IllegalArgumentException(op + " is not a read-only call");
+        clock.queryAt(wallClock.millis());
+        try {
+            return execute(op, in);
+        } finally {
+            clock.queryAt(0);
+        }
+    }
+
+    @Override
+    public byte[] snapshot() {
+        Codec.Out out = new Codec.Out();
+        try {
+            out.i32(1).i64(clock.replicatedMillis());
+            platform.writeState(out.stream());
+            out.i32(seen.size());
+            for (Map.Entry<String, Map<Long, Object>> c : seen.entrySet()) {
+                out.str(c.getKey()).i32(c.getValue().size());
+                for (Map.Entry<Long, Object> e : c.getValue().entrySet()) {
+                    out.i64(e.getKey());
+                    if (e.getValue() instanceof RuntimeException ex) out.u8(1).str(ex.getClass().getName()).str(ex.getMessage());
+                    else out.u8(0).bytes((byte[]) e.getValue());
+                }
+            }
+            out.i32(outbox.size());
+            for (Map.Entry<Long, List<Outbound>> e : outbox.entrySet()) {
+                out.i64(e.getKey()).i32(e.getValue().size());
+                for (Outbound o : e.getValue()) OutboundCodec.write(out, o);
+            }
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+        return out.done();
+    }
+
+    @Override
+    public void restore(long index, byte[] data) {
+        Codec.In in = new Codec.In(data);
+        if (in.i32() != 1) throw new IllegalArgumentException("unsupported snapshot version");
+        clock.set(in.i64());
+        try {
+            platform.readState(in.stream(), this::captureFor);
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException("bad platform snapshot", e);
+        }
+        seen.clear();
+        int clients = in.i32();
+        for (int i = 0; i < clients; i++) {
+            String client = in.str();
+            Map<Long, Object> mine = newClientMap();
+            int n = in.i32();
+            for (int j = 0; j < n; j++) {
+                long seq = in.i64();
+                mine.put(seq, in.u8() == 1 ? Codec.rebuild(in.str(), in.str()) : in.bytes());
+            }
+            seen.put(client, mine);
+        }
+        outbox.clear();
+        int n = in.i32();
+        for (int i = 0; i < n; i++) {
+            long idx = in.i64();
+            int items = in.i32();
+            List<Outbound> list = new ArrayList<>(items);
+            for (int j = 0; j < items; j++) list.add(OutboundCodec.read(in));
+            outbox.put(idx, list);
+        }
+        lastIndex = index;
+    }
+
+    private static Map<Long, Object> newClientMap() {
+        return new LinkedHashMap<>(16, 0.75f, false) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Long, Object> e) {
+                return size() > PER_CLIENT;
+            }
+        };
     }
 
     @Override
@@ -169,8 +251,7 @@ final class PlatformStateMachine implements StateMachine {
                 String sender = in.str(), name = in.str();
                 byte[] pub = in.bytes();
                 List<Long> services = in.longs();
-                platform.registerSender(sender, name, pub, services, e -> capture(new Outbound.Webhook(sender,
-                        applyingIndex + "." + (eventSeq++), e)));
+                platform.registerSender(sender, name, pub, services, captureFor(sender));
             }
             case SET_WORDING -> platform.setWordingMode(in.str(), Platform.WordingMode.valueOf(in.str()));
             case WORDING_MODE -> out.str(platform.wordingMode(in.str()).name());
@@ -223,6 +304,10 @@ final class PlatformStateMachine implements StateMachine {
             default -> throw new IllegalArgumentException("unsupported operation " + op);
         }
         return out.done();
+    }
+
+    private Platform.Webhook captureFor(String sender) {
+        return e -> capture(new Outbound.Webhook(sender, applyingIndex + "." + (eventSeq++), e));
     }
 
     private void capture(Outbound o) {

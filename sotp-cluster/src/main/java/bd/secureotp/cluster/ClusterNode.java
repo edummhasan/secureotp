@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import bd.secureotp.cluster.raft.ClusterConfig;
 import bd.secureotp.cluster.raft.RaftConfig;
 import bd.secureotp.cluster.raft.RaftMessage;
 import bd.secureotp.cluster.raft.RaftNode;
@@ -43,18 +44,27 @@ public final class ClusterNode implements AutoCloseable {
      * @param smsLanes      parallel SMS sending lanes (order is kept per phone number)
      * @param webhookLanes  parallel webhook lanes (order is kept per bank)
      */
-    public record Config(String nodeId, List<String> nodes, String shortCode, RaftConfig raft, double ratePerSecond,
+    public record Config(String nodeId, ClusterConfig bootstrap, String shortCode, RaftConfig raft, double ratePerSecond,
                          double rateBurst, int smsLanes, int webhookLanes) {
+        /** A founding member of a cluster of these node ids (addresses come from the transport). */
         public static Config of(String nodeId, List<String> nodes, String shortCode) {
-            return new Config(nodeId, nodes, shortCode, RaftConfig.defaults(), 0, 0, 8, 4);
+            return of(nodeId, ClusterConfig.ofIds(nodes), shortCode);
+        }
+
+        /**
+         * @param bootstrap the founding cluster (the same on every founding node), or {@link ClusterConfig#empty()}
+         *                  for a node that will be added to a running cluster
+         */
+        public static Config of(String nodeId, ClusterConfig bootstrap, String shortCode) {
+            return new Config(nodeId, bootstrap, shortCode, RaftConfig.defaults(), 0, 0, 8, 4);
         }
 
         public Config withRaft(RaftConfig r) {
-            return new Config(nodeId, nodes, shortCode, r, ratePerSecond, rateBurst, smsLanes, webhookLanes);
+            return new Config(nodeId, bootstrap, shortCode, r, ratePerSecond, rateBurst, smsLanes, webhookLanes);
         }
 
         public Config withRateLimit(double perSecond, double burst) {
-            return new Config(nodeId, nodes, shortCode, raft, perSecond, burst, smsLanes, webhookLanes);
+            return new Config(nodeId, bootstrap, shortCode, raft, perSecond, burst, smsLanes, webhookLanes);
         }
     }
 
@@ -73,6 +83,7 @@ public final class ClusterNode implements AutoCloseable {
     private final AtomicLong moSeq = new AtomicLong();
     private final LongAdder moReceived = new LongAdder();
     private volatile long lastAckProposed;
+    private final Metrics metrics;
 
     public ClusterNode(Config config, Transport transport, RaftStorage storage, Hsm hsm, SmsGateway sms,
                        WebhookResolver webhooks, Clock wallClock) {
@@ -81,7 +92,9 @@ public final class ClusterNode implements AutoCloseable {
         this.dispatcher = new Dispatcher(config.nodeId(), sms, webhooks, config.smsLanes(), config.webhookLanes());
         this.sm = new PlatformStateMachine(hsm, config.shortCode(), wallClock,
                 new RateLimiter(config.ratePerSecond(), config.rateBurst()), dispatcher);
-        this.raft = new RaftNode(config.nodeId(), config.nodes(), config.raft(), storage, transport, sm);
+        this.raft = new RaftNode(config.nodeId(), config.bootstrap(), config.raft(), storage, transport, sm);
+        this.metrics = new Metrics(config.nodeId());
+        registerMetrics();
         this.housekeeping = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "housekeeping-" + config.nodeId());
             t.setDaemon(true);
@@ -118,6 +131,73 @@ public final class ClusterNode implements AutoCloseable {
     public Status status() {
         return new Status(raft.status(), dispatcher.active(), sm.outboxSize(), dispatcher.smsSent.sum(),
                 dispatcher.webhooksSent.sum(), dispatcher.retries.sum(), dispatcher.dropped.sum(), moReceived.sum());
+    }
+
+    /** Prometheus metrics of this node (GET /metrics on the status server). */
+    public Metrics metrics() {
+        return metrics;
+    }
+
+    private void registerMetrics() {
+        metrics.gauge("sotp_raft_term", "Current Raft term", () -> raft.status().term());
+        metrics.gauge("sotp_raft_is_leader", "1 if this node is the leader", () -> raft.isLeader() ? 1 : 0);
+        metrics.gauge("sotp_raft_last_index", "Last log index", () -> raft.status().lastIndex());
+        metrics.gauge("sotp_raft_commit_index", "Commit index", () -> raft.status().commitIndex());
+        metrics.gauge("sotp_raft_applied_index", "Last applied index", () -> raft.status().lastApplied());
+        metrics.gauge("sotp_raft_snapshot_index", "Index of the latest snapshot", () -> raft.status().snapshotIndex());
+        metrics.gauge("sotp_raft_voters", "Voters in the cluster config", () -> raft.status().config().voters().size());
+        metrics.gauge("sotp_raft_learners", "Learners in the cluster config", () -> raft.status().config().learners().size());
+        metrics.gauge("sotp_raft_elections_total", "Elections this node started", () -> raft.status().elections());
+        metrics.gauge("sotp_raft_commands_applied_total", "Commands applied", () -> raft.status().appliedCount());
+        metrics.gauge("sotp_raft_snapshots_taken_total", "Snapshots taken", () -> raft.status().snapshotsTaken());
+        metrics.gauge("sotp_raft_snapshots_installed_total", "Snapshots installed from the leader", () -> raft.status().snapshotsInstalled());
+        metrics.gauge("sotp_raft_reads_total", "Read-only queries served (ReadIndex)", () -> raft.status().readsServed());
+        metrics.gauge("sotp_raft_busy_total", "Requests refused as busy or rate limited", () -> raft.status().busyRejections());
+        metrics.gauge("sotp_raft_max_follower_lag", "Largest gap between the leader's log and a follower's (leader only)", () -> {
+            RaftNode.Status s = raft.status();
+            long lag = 0;
+            for (long m : s.matchIndex().values()) lag = Math.max(lag, s.lastIndex() - m);
+            return lag;
+        });
+        metrics.gauge("sotp_outbox_entries", "Log entries whose messages are not yet confirmed sent", sm::outboxSize);
+        metrics.gauge("sotp_sms_sent_total", "SMS sent by this node", () -> dispatcher.smsSent.sum());
+        metrics.gauge("sotp_webhooks_sent_total", "Webhooks sent by this node", () -> dispatcher.webhooksSent.sum());
+        metrics.gauge("sotp_send_retries_total", "Send retries", () -> dispatcher.retries.sum());
+        metrics.gauge("sotp_send_dropped_total", "Messages given up after all retries", () -> dispatcher.dropped.sum());
+        metrics.gauge("sotp_mo_received_total", "MO segments received by this node", moReceived::sum);
+    }
+
+    /**
+     * Adds a node to the running cluster (it catches up as a learner, then votes) or removes one. Any node accepts
+     * the request and passes it to the leader.
+     */
+    public CompletableFuture<RaftMessage.ClientReply> changeMembership(String op, String nodeId, String address) {
+        return raft.changeMembership(op, nodeId, address, true);
+    }
+
+    /**
+     * A {@link ClusterClient} that enters the cluster through this node (which forwards to the leader): for services
+     * running inside the node's process, such as the bank API server.
+     */
+    public ClusterClient localClient(WebhookResolver.Directory webhooks) {
+        bd.secureotp.cluster.raft.Transport local = new bd.secureotp.cluster.raft.Transport() {
+            @Override
+            public void serve(java.util.function.Function<RaftMessage, CompletableFuture<RaftMessage>> handler) {}
+
+            @Override
+            public CompletableFuture<RaftMessage> send(String nodeId, RaftMessage m, Duration timeout) {
+                CompletableFuture<RaftMessage.ClientReply> f;
+                if (m instanceof RaftMessage.ClientCommand c) f = raft.submit(c.command(), true);
+                else if (m instanceof RaftMessage.ClientQuery q) f = raft.read(q.query(), true);
+                else if (m instanceof RaftMessage.AdminRequest a) f = raft.changeMembership(a.op(), a.nodeId(), a.address(), true);
+                else return CompletableFuture.failedFuture(new IllegalArgumentException("unexpected " + m));
+                return f.thenApply(r -> (RaftMessage) r).orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            }
+
+            @Override
+            public void close() {}
+        };
+        return new ClusterClient(local, List.of(config.nodeId()), webhooks);
     }
 
     /** This node's own copy of the platform audit trail (monitoring, and tests that check every node agrees). */

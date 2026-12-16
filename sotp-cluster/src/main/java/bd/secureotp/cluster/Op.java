@@ -29,6 +29,15 @@ enum Op {
         return this == PREPARE_OTP || this == SEND_OTP || this == SEND_INBOX_TEXT || this == START_REGISTRATION;
     }
 
+    /** Pure reads: answered by the leader with ReadIndex, without a log entry. */
+    boolean readOnly() {
+        return switch (this) {
+            case WORDING_MODE, ROOT_PUB, PERSO_PSK, CURRENT_SIM, ACTIVATION_TO_SIGN, REGISTRATION_SIM,
+                 SLOT_STATE_MSISDN, SLOT_STATE_SIM, AUDIT -> true;
+            default -> false;
+        };
+    }
+
     private static final Op[] BY_CODE = new Op[64];
 
     static {

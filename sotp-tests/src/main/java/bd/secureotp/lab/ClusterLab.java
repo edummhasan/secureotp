@@ -11,7 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import bd.secureotp.cluster.BankApiServer;
 import bd.secureotp.cluster.ClusterClient;
+import bd.secureotp.cluster.StatusServer;
+import bd.secureotp.cluster.raft.ClusterConfig;
 import bd.secureotp.cluster.ClusterNode;
 import bd.secureotp.cluster.WebhookResolver;
 import bd.secureotp.cluster.raft.FileStorage;
@@ -36,7 +39,7 @@ public final class ClusterLab implements AutoCloseable {
     public static final String SHORT_CODE = LabNetwork.SHORT_CODE;
     public static final RaftConfig RAFT = new RaftConfig(java.time.Duration.ofMillis(200), java.time.Duration.ofMillis(400),
             java.time.Duration.ofMillis(40), java.time.Duration.ofMillis(150), java.time.Duration.ofMillis(5), 256, 20_000,
-            java.time.Duration.ofSeconds(3));
+            java.time.Duration.ofSeconds(3), 10_000, 1 << 20);
 
     public final MutableClock clock = new MutableClock();
     public final Smsc smsc = new Smsc(SHORT_CODE);
@@ -51,13 +54,26 @@ public final class ClusterLab implements AutoCloseable {
     private final Map<String, SmppGateway> gateways = new ConcurrentHashMap<>();
     private final WebhookResolver.Directory webhooks = new WebhookResolver.Directory();
     private final List<Handset> handsets = new ArrayList<>();
+    private final List<AutoCloseable> extras = new ArrayList<>();
+    private final RaftConfig raft;
+    private ClusterConfig founders;
+    private final Map<String, ClusterConfig> bootstraps = new ConcurrentHashMap<>();
 
     public ClusterLab(int nodeCount) throws Exception {
+        this(nodeCount, 10_000);
+    }
+
+    /** @param snapshotEvery log entries between snapshots on each node */
+    public ClusterLab(int nodeCount, long snapshotEvery) throws Exception {
+        this.raft = RAFT.withSnapshots(snapshotEvery, 4096);
         smppPort = freePort();
         smscServer = new SmppSmscServer(smsc, smppPort, "sotp", "labpass");
         dataDir = Files.createTempDirectory("sotp-cluster-lab");
         new java.security.SecureRandom().nextBytes(logKey);
         for (int i = 1; i <= nodeCount; i++) addresses.put("n" + i, new InetSocketAddress("127.0.0.1", freePort()));
+        Map<String, String> voters = new LinkedHashMap<>();
+        addresses.forEach((id, a) -> voters.put(id, "127.0.0.1:" + a.getPort()));
+        founders = ClusterConfig.ofVoters(voters);
         for (String id : addresses.keySet()) startNode(id);
         platform = new ClusterClient(new TcpTransport(null, addresses, null), List.copyOf(addresses.keySet()), webhooks);
         awaitLeader();
@@ -69,12 +85,14 @@ public final class ClusterLab implements AutoCloseable {
         }
     }
 
-    /** Starts (or restarts, from its log on disk) a node. */
+    /** Starts (or restarts, from its log and snapshot on disk) a node. */
     public void startNode(String id) throws Exception {
         Hsm hsm = SoftHsm.fromLabSeed(labSeed);              // same keys on every node, like one HSM cluster
         SmppGateway sms = new SmppGateway("127.0.0.1", smppPort, "sotp", "labpass");
-        ClusterNode.Config cfg = ClusterNode.Config.of(id, List.copyOf(addresses.keySet()), SHORT_CODE).withRaft(RAFT);
-        ClusterNode n = new ClusterNode(cfg, new TcpTransport(id, addresses, null), new FileStorage(dataDir.resolve(id), logKey),
+        ClusterConfig bootstrap = bootstraps.getOrDefault(id, founders);
+        ClusterNode.Config cfg = ClusterNode.Config.of(id, bootstrap, SHORT_CODE).withRaft(raft);
+        Map<String, InetSocketAddress> known = new LinkedHashMap<>(addresses);
+        ClusterNode n = new ClusterNode(cfg, new TcpTransport(id, known, null), new FileStorage(dataDir.resolve(id), logKey),
                 hsm, sms, webhooks, clock);
         gateways.put(id, sms);
         nodes.put(id, n.start());
@@ -86,6 +104,42 @@ public final class ClusterLab implements AutoCloseable {
         if (n != null) n.close();
         SmppGateway g = gateways.remove(id);
         if (g != null) g.close();
+    }
+
+    /**
+     * Starts a brand-new node that knows no cluster yet and asks the cluster to add it (learner, catch up, voter).
+     * Returns its address.
+     */
+    public String addNewNode(String id) throws Exception {
+        InetSocketAddress a = new InetSocketAddress("127.0.0.1", freePort());
+        addresses.put(id, a);
+        bootstraps.put(id, ClusterConfig.empty());
+        startNode(id);
+        platform.addNode(id, "127.0.0.1:" + a.getPort());
+        return "127.0.0.1:" + a.getPort();
+    }
+
+    /** Kills a node and deletes its disk: when started again it must rebuild everything from the others. */
+    public void wipeNode(String id) throws Exception {
+        killNode(id);
+        try (var paths = Files.walk(dataDir.resolve(id))) {
+            paths.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+        }
+    }
+
+    /** The HTTPS/JSON bank API (plain HTTP in the lab), served by one node. */
+    public BankApiServer bankApi(String nodeId, Map<String, String> senderByKey) throws Exception {
+        ClusterNode n = nodes.get(nodeId);
+        BankApiServer s = new BankApiServer(n.localClient(webhooks), senderByKey, new InetSocketAddress("127.0.0.1", 0), null, n.metrics());
+        extras.add(s);
+        return s;
+    }
+
+    /** The health/status/metrics server of one node. */
+    public StatusServer statusServer(String nodeId) throws Exception {
+        StatusServer s = new StatusServer(nodes.get(nodeId), new InetSocketAddress("127.0.0.1", 0));
+        extras.add(s);
+        return s;
     }
 
     public ClusterNode node(String id) {
@@ -136,6 +190,7 @@ public final class ClusterLab implements AutoCloseable {
 
     @Override
     public void close() throws Exception {
+        for (AutoCloseable c : extras) c.close();
         platform.close();
         for (String id : new ArrayList<>(nodes.keySet())) killNode(id);
         smscServer.close();

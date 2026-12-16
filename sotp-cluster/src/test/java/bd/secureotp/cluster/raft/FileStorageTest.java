@@ -19,7 +19,7 @@ class FileStorageTest {
     Path dir;
 
     static LogEntry e(long term, String s) {
-        return new LogEntry(term, s.getBytes(StandardCharsets.UTF_8));
+        return LogEntry.command(term, s.getBytes(StandardCharsets.UTF_8));
     }
 
     static String s(LogEntry e) {
@@ -77,5 +77,37 @@ class FileStorageTest {
         byte[] wrong = new byte[32];
         assertThrows(UncheckedIOException.class, () -> new FileStorage(dir, wrong));
         assertTrue(Files.size(dir.resolve("log")) > 0, "a wrong key never truncates the log");
+    }
+
+    @Test
+    void snapshotCompactsTheLogAndSurvivesRestart() throws IOException {
+        byte[] key = new byte[32];
+        key[5] = 9;
+        ClusterConfig cfg = ClusterConfig.ofIds(List.of("n1", "n2", "n3"));
+        try (FileStorage f = new FileStorage(dir, key)) {
+            f.append(List.of(e(1, "a"), e(1, "b"), e(2, "c"), e(2, "d"), e(2, "e")));
+            f.saveSnapshot(new Snapshot(3, 2, cfg, "state after c".getBytes(StandardCharsets.UTF_8)));
+            assertEquals(3, f.snapshotIndex());
+            assertEquals(5, f.lastIndex());
+            assertEquals(2, f.termAt(3));
+            assertThrows(IllegalArgumentException.class, () -> f.termAt(2));
+            f.append(List.of(e(3, "f")));
+        }
+        String raw = new String(Files.readAllBytes(dir.resolve("snapshot")), StandardCharsets.ISO_8859_1);
+        assertFalse(raw.contains("state after c"), "snapshot encrypted at rest");
+        try (FileStorage f = new FileStorage(dir, key)) {
+            assertEquals(3, f.snapshotIndex());
+            assertEquals("state after c", new String(f.snapshot().data(), StandardCharsets.UTF_8));
+            assertEquals(cfg, f.snapshot().config());
+            assertEquals(List.of("d", "e", "f"), f.entries(4, 10).stream().map(FileStorageTest::s).toList());
+            // A leader's snapshot that does not match our log replaces all of it.
+            f.saveSnapshot(new Snapshot(10, 7, cfg, new byte[] {1}));
+            assertEquals(10, f.lastIndex());
+            assertEquals(7, f.termAt(10));
+        }
+        try (FileStorage f = new FileStorage(dir, key)) {
+            assertEquals(10, f.snapshotIndex());
+            assertEquals(10, f.lastIndex());
+        }
     }
 }

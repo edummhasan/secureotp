@@ -15,6 +15,15 @@ import bd.secureotp.cluster.raft.Wire;
 final class Codec {
     private Codec() {}
 
+    /** The platform's own exceptions keep their type across the network and through snapshots. */
+    static RuntimeException rebuild(String type, String message) {
+        if (IllegalArgumentException.class.getName().equals(type)) return new IllegalArgumentException(message);
+        if (IllegalStateException.class.getName().equals(type)) return new IllegalStateException(message);
+        if (SecurityException.class.getName().equals(type)) return new SecurityException(message);
+        if (UnsupportedOperationException.class.getName().equals(type)) return new UnsupportedOperationException(message);
+        return new IllegalStateException(type + ": " + message);
+    }
+
     /** Writer. */
     static final class Out {
         private final ByteArrayOutputStream bos = new ByteArrayOutputStream(128);
@@ -77,6 +86,14 @@ final class Codec {
             return this;
         }
 
+        Out bool(boolean b) {
+            return u8(b ? 1 : 0);
+        }
+
+        DataOutputStream stream() {
+            return out;
+        }
+
         byte[] done() {
             return bos.toByteArray();
         }
@@ -132,6 +149,14 @@ final class Codec {
             } catch (IOException e) {
                 throw new IllegalArgumentException("truncated command", e);
             }
+        }
+
+        boolean bool() {
+            return u8() != 0;
+        }
+
+        DataInputStream stream() {
+            return in;
         }
 
         List<Long> longs() {

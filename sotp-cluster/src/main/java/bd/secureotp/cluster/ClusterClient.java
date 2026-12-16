@@ -28,7 +28,7 @@ import bd.secureotp.protocol.Sop;
  */
 public final class ClusterClient implements PlatformApi, AutoCloseable {
     private final Transport transport;
-    private final List<String> nodes;
+    private final java.util.concurrent.CopyOnWriteArrayList<String> nodes;
     private final WebhookResolver.Directory webhooks;
     private final Duration attemptTimeout;
     private final Duration callTimeout;
@@ -48,7 +48,7 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
     public ClusterClient(Transport transport, List<String> nodes, WebhookResolver.Directory webhooks,
                          Duration attemptTimeout, Duration callTimeout) {
         this.transport = transport;
-        this.nodes = List.copyOf(nodes);
+        this.nodes = new java.util.concurrent.CopyOnWriteArrayList<>(nodes);
         this.webhooks = webhooks;
         this.attemptTimeout = attemptTimeout;
         this.callTimeout = callTimeout;
@@ -64,7 +64,28 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
     private Codec.In call(Op op, Consumer<Codec.Out> args) {
         Codec.Out out = new Codec.Out().str(clientId).i64(seq.incrementAndGet()).u8(op.code);
         args.accept(out);
-        RaftMessage.ClientCommand cmd = new RaftMessage.ClientCommand(out.done());
+        byte[] body = out.done();
+        return new Codec.In(send(op.readOnly() ? new RaftMessage.ClientQuery(body) : new RaftMessage.ClientCommand(body)));
+    }
+
+    /**
+     * Adds a node to the running cluster: it joins as a learner, catches up, then becomes a voter.
+     * Start the new node first (with an empty bootstrap config: ClusterNodeMain --join).
+     */
+    public void addNode(String nodeId, String hostPort) {
+        send(new RaftMessage.AdminRequest("add", nodeId, hostPort));
+        transport.updateAddresses(java.util.Map.of(nodeId, hostPort)); // the client can now reach (and follow) it
+        nodes.addIfAbsent(nodeId);
+    }
+
+    /** Removes a node from the cluster (it may be the leader: a new one is elected). Then stop that node. */
+    public void removeNode(String nodeId) {
+        send(new RaftMessage.AdminRequest("remove", nodeId, null));
+        if (nodes.size() > 1) nodes.remove(nodeId);
+        if (nodeId.equals(leader)) leader = null;
+    }
+
+    private byte[] send(RaftMessage cmd) {
         long end = System.nanoTime() + callTimeout.toNanos();
         long backoff = 10;
         String lastProblem = "no node answered";
@@ -90,11 +111,11 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
             switch (reply.status()) {
                 case OK -> {
                     leader = node;
-                    return new Codec.In(reply.result() == null ? new byte[0] : reply.result());
+                    return reply.result() == null ? new byte[0] : reply.result();
                 }
                 case ERROR -> {
                     leader = node;
-                    throw rebuild(reply.errorType(), reply.errorMessage());
+                    throw Codec.rebuild(reply.errorType(), reply.errorMessage());
                 }
                 case NOT_LEADER -> {
                     String hint = reply.leaderHint();
@@ -108,7 +129,7 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
                 }
             }
         }
-        throw new IllegalStateException("platform cluster unavailable (" + lastProblem + ")");
+        throw new ClusterUnavailableException("platform cluster unavailable (" + lastProblem + ")");
     }
 
     private static long sleep(long ms) {
@@ -119,15 +140,6 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
             throw new IllegalStateException("interrupted", e);
         }
         return Math.min(ms * 2, 400);
-    }
-
-    /** The platform's own exceptions keep their type across the network. */
-    private static RuntimeException rebuild(String type, String message) {
-        if (IllegalArgumentException.class.getName().equals(type)) return new IllegalArgumentException(message);
-        if (IllegalStateException.class.getName().equals(type)) return new IllegalStateException(message);
-        if (SecurityException.class.getName().equals(type)) return new SecurityException(message);
-        if (UnsupportedOperationException.class.getName().equals(type)) return new UnsupportedOperationException(message);
-        return new IllegalStateException(type + ": " + message);
     }
 
     private static Platform.SlotState state(String s) {

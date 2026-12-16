@@ -12,6 +12,20 @@ import java.time.ZoneOffset;
  */
 final class ReplicatedClock extends Clock {
     private volatile long millis;
+    private volatile long queryMillis;
+
+    /** For a read-only query: the leader's own time (never earlier than the replicated time). 0 to clear. */
+    void queryAt(long leaderNow) {
+        queryMillis = leaderNow == 0 ? 0 : Math.max(leaderNow, millis);
+    }
+
+    long replicatedMillis() {
+        return millis;
+    }
+
+    void set(long m) {
+        millis = m;
+    }
 
     void advanceTo(long leaderMillis) {
         if (leaderMillis > millis) millis = leaderMillis;
@@ -19,12 +33,13 @@ final class ReplicatedClock extends Clock {
 
     @Override
     public long millis() {
-        return millis;
+        long q = queryMillis;
+        return q != 0 ? q : millis;
     }
 
     @Override
     public Instant instant() {
-        return Instant.ofEpochMilli(millis);
+        return Instant.ofEpochMilli(millis());
     }
 
     @Override
