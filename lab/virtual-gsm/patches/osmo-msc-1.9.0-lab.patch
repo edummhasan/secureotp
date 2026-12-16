@@ -1,0 +1,53 @@
+diff --git a/src/libmsc/gsm_04_11.c b/src/libmsc/gsm_04_11.c
+index 743e2722..766f74a0 100644
+--- a/src/libmsc/gsm_04_11.c
++++ b/src/libmsc/gsm_04_11.c
+@@ -286,6 +286,19 @@ static int gsm340_rx_sms_submit(struct gsm_trans *trans, struct gsm_sms *gsms)
+ static int gsm340_gen_oa_sub(uint8_t *oa, unsigned int oa_len,
+ 			 const struct gsm_sms_addr *src)
+ {
++	/* SecureOTP lab patch: alphanumeric originator (SMPP source_addr_ton 5, e.g. a bank's sender ID), as
++	 * operator SMSCs deliver it: TON 101, the name packed in GSM 7-bit (3GPP TS 23.040 9.1.2.5). */
++	if (src->ton == 5) {
++		int octets = 0;
++		if (oa_len < 2 + 10 || strlen(src->addr) > 11)
++			return -ENOSPC;
++		gsm_7bit_encode_n(oa + 2, oa_len - 2, src->addr, &octets);
++		if (octets > 10)
++			return -ENOSPC;
++		oa[0] = (strlen(src->addr) * 7 + 3) / 4;	/* useful semi-octets */
++		oa[1] = 0xD0;
++		return 2 + octets;
++	}
+ 	/* network specific, private numbering plan */
+ 	return gsm340_gen_oa(oa, oa_len, src->ton, src->npi, src->addr);
+ }
+diff --git a/src/osmo-msc/msc_main.c b/src/osmo-msc/msc_main.c
+index bdffb410..35a98ed3 100644
+--- a/src/osmo-msc/msc_main.c
++++ b/src/osmo-msc/msc_main.c
+@@ -374,8 +374,12 @@ static struct osmo_sccp_instance *sccp_setup(void *ctx, uint32_t cs7_instance,
+ 	if (default_pc < 0)
+ 		return NULL;
+ 
++	/* SecureOTP lab patch: OSMO_MSC_SS7_PROTO=ipa uses IPA over TCP, for kernels without SCTP. */
++	const char *proto_env = getenv("OSMO_MSC_SS7_PROTO");
++	enum osmo_ss7_asp_protocol proto = (proto_env && !strcmp(proto_env, "ipa")) ?
++					   OSMO_SS7_ASP_PROT_IPA : OSMO_SS7_ASP_PROT_M3UA;
+ 	return osmo_sccp_simple_client_on_ss7_id(ctx, cs7_instance, label, default_pc,
+-						 OSMO_SS7_ASP_PROT_M3UA,
++						 proto,
+ 						 0, DEFAULT_M3UA_LOCAL_IP, /* local: use arbitrary port and 0.0.0.0. */
+ 						 0, /* remote: use protocol default port */
+ 						 DEFAULT_M3UA_REMOTE_IP);
+@@ -719,8 +723,8 @@ TODO: we probably want some of the _net_ ctrl commands from bsc_base_ctrl_cmds_i
+ 	}
+ 
+ 	if (sgs_server_open(g_sgs)) {
+-		fprintf(stderr, "Starting SGs server failed\n");
+-		return 9;
++		/* SecureOTP lab patch: SGs (LTE CSFB) needs SCTP; the 2G lab does not use it. */
++		fprintf(stderr, "Starting SGs server failed (continuing without SGs)\n");
+ 	}
+ 
+ 	msc_network->a.sri = sccp_ran_init(msc_network, sccp_a, OSMO_SCCP_SSN_BSSAP,
