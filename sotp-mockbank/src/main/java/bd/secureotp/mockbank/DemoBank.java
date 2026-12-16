@@ -55,6 +55,7 @@ public final class DemoBank implements Platform.Webhook {
     private final Map<String, Keys> current = new ConcurrentHashMap<>();          // account -> keys in use
     private final Map<String, Keys> pending = new ConcurrentHashMap<>();          // account -> new SIM awaiting the move
     private final Map<Long, Issued> issued = new ConcurrentHashMap<>();
+    private volatile String wording;                                              // null = the SIM's built-in wording
     private final List<String> log = new CopyOnWriteArrayList<>();
 
     public DemoBank(String senderId, String name, long serviceId, Clock clock) {
@@ -73,6 +74,16 @@ public final class DemoBank implements Platform.Webhook {
     public void join(Platform p) {
         this.platform = p;
         p.registerSender(senderId, name, key.pub(), List.of(serviceId), this);
+    }
+
+    /**
+     * Use the bank's own wording on the code screen, e.g. "{code} is your code for {amount} to {payee}. Never share it."
+     * Up to 160 characters (70 in Bangla); {code} exactly once. Null goes back to the SIM's built-in wording.
+     */
+    public void useOwnWording(String template) {
+        if (template != null) Sop.encodeWording(template);    // validates now, not at the first payment
+        wording = template;
+        platform.setWordingMode(senderId, template == null ? Platform.WordingMode.BUILT_IN : Platform.WordingMode.BANK_WORDING);
     }
 
     public void addAccount(String accountNo, String msisdn) {
@@ -230,8 +241,15 @@ public final class DemoBank implements Platform.Webhook {
         if (!Arrays.equals(t.boxPub(), k.boxPub())) {
             throw new SecurityException("platform offered a receiving key the bank did not confirm");
         }
-        byte[] msg = Sop.boxSeal(k.boxPub(), Sop.Header.decode(t.header()),
-                new Sop.OtpBody(otp, ttl, amountPoisha, payee, reference).encode(), null);
+        byte[] body = new Sop.OtpBody(otp, ttl, amountPoisha, payee, reference).encode();
+        String w = wording;
+        if (w != null) {
+            // The bank signs its wording (with the code and the header) so the SIM shows only what this bank wrote.
+            body = Hex.concat(body, Sop.encodeWording(w));
+            byte[] sig = SotpCrypto.sign(key.d(), Sop.wordingSigningMessage(k.simId(), serviceId, k.keyVersion(), t.header(), body));
+            body = Hex.concat(body, sig);
+        }
+        byte[] msg = Sop.boxSeal(k.boxPub(), Sop.Header.decode(t.header()), body, null);
         platform.deliverPrepared(senderId, t.id(), msg);
         log.add("otp.sent " + accountNo + " ref " + reference);
     }

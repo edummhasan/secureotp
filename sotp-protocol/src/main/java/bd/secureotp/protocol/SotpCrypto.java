@@ -49,6 +49,7 @@ public final class SotpCrypto {
     public static final byte[] CTX_MO2 = ascii("SOTP-MO-2");
     public static final byte[] CTX_UNLOCK2 = ascii("SOTP-UNLOCK-2");
     public static final byte[] CTX_HANDOVER = ascii("SOTP-HANDOVER");
+    public static final byte[] CTX_WORDING = ascii("SOTP-WORDING");
 
     public static byte[] ascii(String s) {
         return s.getBytes(StandardCharsets.US_ASCII);

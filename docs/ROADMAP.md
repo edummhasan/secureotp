@@ -32,25 +32,36 @@ What the Java code does today, and what is next, in order. Python reference = `r
 - **Bank recovery**: when the old SIM never answers, the bank confirms the move itself after an in-person check
   (`Platform.confirmEndpointChange`, `DemoBank.approveReplacementAfterCheck`).
 - Keys now belong to the bank's **account** (`startRegistration(..., accountRef)`), not to a phone number.
-- `HandoverTest`: 4 journeys on the real applet over the lab network. 38 tests in all.
+- `HandoverTest`: 4 journeys on the real applet over the lab network.
+
+## Done (16 December 2026): code wording, chosen per bank
+
+- **Built-in** (default, recommended): the SIM's own approved wording; one SMS per code.
+- **Bank's own wording**: up to 160 characters (70 in Bangla) with `{code}` (exactly once), `{amount}`, `{payee}`,
+  sent inside each code message and signed by the bank, so the SIM shows only text that bank wrote. The SIM puts the
+  bank's catalog name in front, keeps its own PIN screen, and drops a message whose wording is not signed by the
+  slot's bank. Up to 3 SMS. Nothing is stored on the SIM ahead of time.
+- Setting per bank: `Platform.setWordingMode` (`BUILT_IN` / `BANK_WORDING`), `DemoBank.useOwnWording(template)`.
+  The platform refuses a code message bigger than the bank's setting allows.
+- RAM on the SIM grew by about 340 bytes (3-part reassembly, one wording buffer); only the newest held code keeps
+  its bank wording, older held codes fall back to the built-in wording. Measure on real cards (tier 2a).
+- `WordingTest`: 6 tests. 44 tests in all.
 
 ## Next, in order
 
-1. **Code wording, chosen per bank**: the SIM's built-in wording (default, one SMS per code), or the bank's own
-   wording of up to 160 characters, signed by the bank, inside each code message (2 to 3 SMS).
-2. **Hybrid post-quantum**: a per-SIM AES-256 key from the HSM combined with the SIM's own ECDH keys (both needed
+1. **Hybrid post-quantum**: a per-SIM AES-256 key from the HSM combined with the SIM's own ECDH keys (both needed
    to open a code), AES-256-CCM, HKDF-SHA-384, PQ TLS for bank links; write-up on AI-driven attacks.
-3. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu
+2. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu
    "Add a bank or service", the SMS keyword route, settings for alert style, screen time and code format,
    Bangla screens (#20).
-4. **Tier 2a on real cards** (docs/LAB_SETUP.md): measure #18 (open a code in under 1 s) and #19 (P-256 point
+3. **Tier 2a on real cards** (docs/LAB_SETUP.md): measure #18 (open a code in under 1 s) and #19 (P-256 point
    multiplication) on 3 card models. If #19 fails, store the two public keys per slot (130 bytes).
-5. **Toolkit shell**: compile `src/toolkit/java` against the vendor's `uicc.toolkit`, run tier 2b.
-6. **Production hardening of the applet**: take the trust anchor and catalog from install parameters, remove the
+4. **Toolkit shell**: compile `src/toolkit/java` against the vendor's `uicc.toolkit`, run tier 2b.
+5. **Production hardening of the applet**: take the trust anchor and catalog from install parameters, remove the
    lab personalisation APDU, use transient EC keys where the card offers them, a timer per code.
-7. **Platform as a service**: REST API for banks with mutual TLS, a database for the slot directory, webhooks over
+6. **Platform as a service**: REST API for banks with mutual TLS, a database for the slot directory, webhooks over
    HTTPS.
-8. **Tier 3** private network, after BTRC permission.
+7. **Tier 3** private network, after BTRC permission.
 
 ## Not settled on paper (gates)
 

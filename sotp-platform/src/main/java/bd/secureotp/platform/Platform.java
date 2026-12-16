@@ -63,6 +63,13 @@ public final class Platform {
         }
     }
 
+    /**
+     * How a bank's codes are worded on the SIM, chosen per bank.
+     * BUILT_IN (recommended default): the SIM's own approved wording; one SMS per code.
+     * BANK_WORDING: the bank's own wording, up to 160 characters, signed by the bank, in each code (up to 3 SMS).
+     */
+    public enum WordingMode { BUILT_IN, BANK_WORDING }
+
     public enum SlotState { WAITING_PROOF, AWAITING_BANK, ACTIVE, COOLING, PENDING_HANDOVER, MOVED, BLOCKED, FAILED, REVOKED }
 
     public static final class Slot {
@@ -99,6 +106,8 @@ public final class Platform {
     }
 
     private record Sender(String id, String name, byte[] instPub, int nameIdx, Webhook webhook) {}
+
+    private final Map<String, WordingMode> wordingModes = new ConcurrentHashMap<>();
 
     /** A SIM (endpoint). Only the operator's current SIM for a number is reachable. */
     private record Sim(String msisdn, byte[] simId, Map<Integer, Slot> slots) {
@@ -160,6 +169,17 @@ public final class Platform {
         if (catalog != null) throw new IllegalStateException("catalog already issued; add banks before personalising SIMs");
         senders.put(senderId, new Sender(senderId, displayName, institutionPub, senders.size(), webhook));
         for (long s : serviceIds) serviceOwner.put(s, senderId);
+    }
+
+    /** The bank's choice of code wording (a setting in the bank's account with the platform). */
+    public void setWordingMode(String senderId, WordingMode mode) {
+        if (!senders.containsKey(senderId)) throw new IllegalArgumentException("unknown sender");
+        wordingModes.put(senderId, mode);
+        log("wording." + mode.name().toLowerCase(), senderId, 0);
+    }
+
+    public WordingMode wordingMode(String senderId) {
+        return wordingModes.getOrDefault(senderId, WordingMode.BUILT_IN);
     }
 
     /** The catalog the applet is personalised with, and the root signature over it. */
@@ -376,9 +396,33 @@ public final class Platform {
         if (message.length < header.length + Sop.EPH_LEN + 8 || !Arrays.equals(header, Hex.slice(message, 0, header.length))) {
             throw new IllegalArgumentException("message does not carry the reserved header");
         }
+        checkSize(senderId, message.length);
         Sim sim = sims.get(slot.simId);
         send(sim, message);
         log("otp.forwarded", sim.msisdn(), slot.serviceId);
+    }
+
+    /**
+     * Simple mode with the bank's own wording: the bank reserved a header with prepareOtp, signed its wording over
+     * it (Sop.wordingSigningMessage) and sends body || wording || signature; the platform seals it and forgets it.
+     */
+    public void sealPrepared(String senderId, long ticketId, byte[] body) {
+        Object[] t = tickets.remove(ticketId);
+        if (t == null) throw new IllegalArgumentException("unknown or used ticket");
+        Slot slot = (Slot) t[0];
+        if (!slot.senderId.equals(senderId)) throw new IllegalArgumentException("not your ticket");
+        byte[] msg = Sop.boxSeal(slot.boxPub, Sop.Header.decode((byte[]) t[1]), body, null);
+        checkSize(senderId, msg.length);
+        Sim sim = sims.get(slot.simId);
+        send(sim, msg);
+        log("otp.sealed_and_sent", sim.msisdn(), slot.serviceId);
+    }
+
+    /** Built-in wording fits one SMS; the bank's own wording may take up to three. */
+    private void checkSize(String senderId, int length) {
+        int max = wordingMode(senderId) == WordingMode.BANK_WORDING ? Sop.OTP_MAX_BANK_WORDING : Sop.OTP_MAX_BUILT_IN;
+        if (length > max) throw new IllegalArgumentException("code message too long for this bank's wording setting ("
+                + length + " > " + max + " bytes)");
     }
 
     /** Simple mode (small senders over mutual TLS): the platform seals and forgets the OTP. */

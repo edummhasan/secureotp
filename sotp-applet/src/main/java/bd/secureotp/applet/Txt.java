@@ -153,4 +153,7 @@ final class Txt {
     static final byte[] MOVE_BLOCKED1 = {'B', 'l', 'o', 'c', 'k', 'e', 'd', '.', ' '};
     /**  has been told this was not you. */
     static final byte[] MOVE_BLOCKED2 = {' ', 'h', 'a', 's', ' ', 'b', 'e', 'e', 'n', ' ', 't', 'o', 'l', 'd', ' ', 't', 'h', 'i', 's', ' ', 'w', 'a', 's', ' ', 'n', 'o', 't', ' ', 'y', 'o', 'u', '.'};
+
+    /** :  */
+    static final byte[] COLON = {':', ' '};
 }

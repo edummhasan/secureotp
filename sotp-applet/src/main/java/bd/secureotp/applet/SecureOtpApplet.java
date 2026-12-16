@@ -42,7 +42,9 @@ public class SecureOtpApplet extends Applet {
     static final byte EP_SIM = 0x01, DECISION_APPROVE = 1, DECISION_NOT_ME = 3;
     static final byte ST_FREE = 0, ST_PENDING = 1, ST_ACTIVE = 2, ST_COOLING = 3, ST_REVOKED = 4;
     static final byte S_READY = 1, S_COOLING = 2, S_WAITING_OLD = 3, S_BLOCKED = 4, S_FAILED = 5, S_MOVED = 6;
-    static final short HEADER_LEN = 11, ACT_LEN = 152, EPH_LEN = 65, FIRST_PART = 132;
+    static final short HEADER_LEN = 11, ACT_LEN = 152, EPH_LEN = 65, FIRST_PART = 132, NEXT_PART = 134, MAX_PARTS = 3;
+    static final short MAX_BANKS = 32, WORDING_MAX = 160;
+    static final byte PH_CODE = 1, PH_AMOUNT = 2, PH_PAYEE = 3;
     static final short MAX_SLOTS = 256, RECORD_LEN = 28;
     static final byte PIN_TRIES = 3, PIN_MAX = 6;
 
@@ -56,6 +58,7 @@ public class SecureOtpApplet extends Applet {
     static final byte[] CTX_SLOT_PROOF2 = {'S', 'O', 'T', 'P', '-', 'S', 'L', 'O', 'T', '-', '2'};
     static final byte[] CTX_MO2 = {'S', 'O', 'T', 'P', '-', 'M', 'O', '-', '2'};
     static final byte[] CTX_HANDOVER = {'S', 'O', 'T', 'P', '-', 'H', 'A', 'N', 'D', 'O', 'V', 'E', 'R'};
+    static final byte[] CTX_WORDING = {'S', 'O', 'T', 'P', '-', 'W', 'O', 'R', 'D', 'I', 'N', 'G'};
     static final byte[] CTX_UNLOCK2 = {'S', 'O', 'T', 'P', '-', 'U', 'N', 'L', 'O', 'C', 'K', '-', '2'};
     static final byte[] TAR = {0x53, 0x4F, 0x54};
 
@@ -73,6 +76,7 @@ public class SecureOtpApplet extends Applet {
     private final byte[] rootPub = new byte[65];
     private final byte[] shortCode = new byte[12];      // encoded TP address of the SecureOTP short code
     private final byte[] catalog = new byte[1024];
+    private final byte[] bankPubs = new byte[(short) (MAX_BANKS * 65)];   // institution keys by name_idx, from ACTIVATE
     private short catalogLen;
     private boolean personalised;
     private boolean pinSet;
@@ -87,14 +91,15 @@ public class SecureOtpApplet extends Applet {
     private final byte[] cat;       // concatenation buffer
     private final byte[] ctx;       // activation context: message, setup code, first PIN entry
     private final byte[] w;         // work
-    private final byte[] body;      // opened MT body
+    private final byte[] body;      // opened MT body (shares the concatenation buffer, free by then)
+    private final byte[] wording;   // the newest code's bank wording: enc(1) len(1) text, for entry v[V_WORD] - 1
     private final byte[] mo;        // outgoing SOP message / SMS-SUBMIT
     private final byte[] pend;      // pending codes: PEND_MAX entries of ENTRY bytes
     private final short[] v;        // small state, see V_*
     private final short[] tl;       // TLV length out-parameter
 
     private static final short V_FLOW = 0, V_ENTRY = 1, V_MSGLEN = 2, V_CAT_REF = 3, V_CAT_TOTAL = 4, V_CAT_GOT = 5,
-            V_CAT_LEN = 6, V_SEQ1_LEN = 7;
+            V_CAT_LEN = 6, V_SEQ1_LEN = 7, V_WORD = 8;
     private static final byte F_NONE = 0, F_ACT_CODE = 1, F_ACT_PIN1 = 2, F_ACT_PIN2 = 3, F_ALERT = 4, F_OTP_PIN = 5,
             F_MAIN = 6, F_PENDING = 7, F_SET_PIN = 8, F_SET_KEEP = 9, F_UNLOCK_PIN1 = 10, F_UNLOCK_PIN2 = 11,
             F_MOVE = 12, F_MOVE_PIN = 13;
@@ -117,14 +122,15 @@ public class SecureOtpApplet extends Applet {
     protected SecureOtpApplet() {
         kit = new Kit();
         ui = new Ui();
-        msg = JCSystem.makeTransientByteArray((short) 300, JCSystem.CLEAR_ON_RESET);
-        cat = JCSystem.makeTransientByteArray((short) 300, JCSystem.CLEAR_ON_RESET);
+        msg = JCSystem.makeTransientByteArray((short) 360, JCSystem.CLEAR_ON_RESET);
+        cat = JCSystem.makeTransientByteArray((short) (FIRST_PART + (short) ((short) (MAX_PARTS - 1) * NEXT_PART)), JCSystem.CLEAR_ON_RESET);
         ctx = JCSystem.makeTransientByteArray(C_LEN, JCSystem.CLEAR_ON_RESET);
         w = JCSystem.makeTransientByteArray(W_LEN, JCSystem.CLEAR_ON_RESET);
-        body = JCSystem.makeTransientByteArray((short) 64, JCSystem.CLEAR_ON_RESET);
+        body = cat;
+        wording = JCSystem.makeTransientByteArray((short) (WORDING_MAX + 2), JCSystem.CLEAR_ON_RESET);
         mo = JCSystem.makeTransientByteArray((short) 180, JCSystem.CLEAR_ON_RESET);
         pend = JCSystem.makeTransientByteArray((short) (PEND_MAX * ENTRY), JCSystem.CLEAR_ON_RESET);
-        v = JCSystem.makeTransientShortArray((short) 8, JCSystem.CLEAR_ON_RESET);
+        v = JCSystem.makeTransientShortArray((short) 9, JCSystem.CLEAR_ON_RESET);
         tl = JCSystem.makeTransientShortArray((short) 1, JCSystem.CLEAR_ON_RESET);
         RandomData.getInstance(RandomData.ALG_SECURE_RANDOM).generateData(cardSecret, (short) 0, (short) 32);
     }
@@ -275,16 +281,22 @@ public class SecureOtpApplet extends Applet {
             Util.arrayCopyNonAtomic(t, ud, cat, (short) 0, n);
             pl = n;
         } else {
-            // Lab: up to 2 parts. The OTA splitter fills part 1 (132 bytes after the concat and CPI IEs).
-            if (total > 2 || seq < 1 || seq > 2 || (seq == 1 && n != FIRST_PART)) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
-            if (v[V_CAT_REF] != (short) (ref + 1)) { v[V_CAT_REF] = (short) (ref + 1); v[V_CAT_GOT] = 0; v[V_CAT_LEN] = 0; }
-            short at = (short) (seq == 1 ? 0 : FIRST_PART);
+            // Up to 3 parts (a code with the bank's own wording). The OTA splitter fills part 1 with 132 bytes (after
+            // the concat and CPI IEs) and every further part but the last with 134.
+            if (total > MAX_PARTS || seq < 1 || seq > total) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+            short full = (short) (seq == 1 ? FIRST_PART : NEXT_PART);
+            if (seq < total ? n != full : n > full) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+            if (v[V_CAT_REF] != (short) (ref + 1) || v[V_CAT_TOTAL] != total) {
+                v[V_CAT_REF] = (short) (ref + 1); v[V_CAT_TOTAL] = total; v[V_CAT_GOT] = 0; v[V_CAT_LEN] = 0;
+            }
+            short at = (short) (seq == 1 ? 0 : (short) (FIRST_PART + (short) ((short) (seq - 2) * NEXT_PART)));
             Util.arrayCopyNonAtomic(t, ud, cat, at, n);
-            v[V_CAT_GOT] |= (short) (seq == 1 ? 2 : 4);
-            if (seq == 2) v[V_CAT_LEN] = (short) (FIRST_PART + n);
-            if (v[V_CAT_GOT] != 6) return;
+            v[V_CAT_GOT] |= (short) (1 << seq);
+            if (seq == total) v[V_CAT_LEN] = (short) (at + n);
+            if (v[V_CAT_GOT] != (short) ((short) (1 << (short) (total + 1)) - 2)) return;
             pl = v[V_CAT_LEN];
             v[V_CAT_REF] = 0;
+            v[V_CAT_TOTAL] = 0;
         }
         // command packet: CPL(2) CHL(1) SPI(2) KIc KID TAR(3) CNTR(5) PCNTR(1) data
         short cpl = Util.getShort(cat, (short) 0);
@@ -346,7 +358,7 @@ public class SecureOtpApplet extends Applet {
             age = (short) (age + seconds);
             if (age < 0) age = 0x7FFF;
             if (age >= keep) {
-                Util.arrayFillNonAtomic(pend, e, ENTRY, (byte) 0);
+                wipeEntry(i);
                 if (v[V_FLOW] != F_NONE && v[V_ENTRY] == i) { v[V_FLOW] = F_NONE; ui.clear(); }
             } else {
                 Util.setShort(pend, (short) (e + E_AGE), age);
@@ -491,9 +503,11 @@ public class SecureOtpApplet extends Applet {
         Util.arrayCopyNonAtomic(ctx, (short) 16, w, R_NAME, (short) 2);
         kit.sha256(ctx, (short) 18, (short) 65, w, W_TMP);
         Util.arrayCopyNonAtomic(w, W_TMP, w, R_HASH, (short) 16);
+        short nameIdx = Util.getShort(ctx, (short) 16);
         JCSystem.beginTransaction();
         writeRecord(slot);
         policy[slot] = ctx[151];
+        if (nameIdx >= 0 && nameIdx < MAX_BANKS) Util.arrayCopy(ctx, (short) 18, bankPubs, (short) (nameIdx * 65), (short) 65);
         JCSystem.commitTransaction();
 
         slotScalar(LBL_SIGN, ctx, (short) 11);
@@ -601,9 +615,7 @@ public class SecureOtpApplet extends Applet {
         JCSystem.commitTransaction();
         for (short i = 0; i < PEND_MAX; i++) {                    // codes of a removed bank go too
             short e = (short) (i * ENTRY);
-            if (pend[e] != E_FREE && (short) (pend[(short) (e + E_SLOT)] & 0xFF) == slot) {
-                Util.arrayFillNonAtomic(pend, e, ENTRY, (byte) 0);
-            }
+            if (pend[e] != E_FREE && (short) (pend[(short) (e + E_SLOT)] & 0xFF) == slot) wipeEntry(i);
         }
     }
 
@@ -618,7 +630,15 @@ public class SecureOtpApplet extends Applet {
             ui.display((short) 0);
             return;
         }
-        if (n < 18 || n > BODY_MAX) return;
+        // OTP body: digits(1) bcd(4) ttl(2) amount(4) currency(1) enc(1) len(1) payee ref(4) [|| bank wording || sig(64)]
+        if (n < 18) return;
+        short base = (short) (18 + (short) (body[13] & 0xFF));
+        if (base > BODY_MAX || n < base) return;
+        boolean ownWording = n > base;
+        if (ownWording && !checkWording(slot, base, n)) {     // not signed by this slot's bank: the whole message goes
+            Util.arrayFillNonAtomic(body, (short) 0, n, (byte) 0);
+            return;
+        }
         // store in RAM; evict the oldest if full (at most 16)
         short idx = -1, oldest = 0, oldestAge = -1;
         for (short i = 0; i < PEND_MAX; i++) {
@@ -629,13 +649,17 @@ public class SecureOtpApplet extends Applet {
         }
         if (idx < 0) idx = oldest;
         short e = (short) (idx * ENTRY);
-        Util.arrayFillNonAtomic(pend, e, ENTRY, (byte) 0);
+        wipeEntry(idx);
+        if (ownWording) {                                      // only the newest code keeps its wording (RAM)
+            Util.arrayCopyNonAtomic(body, base, wording, (short) 0, (short) (2 + (short) (body[(short) (base + 1)] & 0xFF)));
+            v[V_WORD] = (short) (idx + 1);
+        }
         pend[e] = E_NEW;
         pend[(short) (e + E_SLOT)] = msg[2];
         Util.arrayCopyNonAtomic(msg, (short) 3, pend, (short) (e + E_COUNTER), (short) 4);
-        pend[(short) (e + E_BODY_LEN)] = (byte) n;
-        Util.arrayCopyNonAtomic(body, (short) 0, pend, (short) (e + E_BODY), n);
-        Util.arrayFillNonAtomic(body, (short) 0, (short) body.length, (byte) 0);
+        pend[(short) (e + E_BODY_LEN)] = (byte) base;
+        Util.arrayCopyNonAtomic(body, (short) 0, pend, (short) (e + E_BODY), base);
+        Util.arrayFillNonAtomic(body, (short) 0, n, (byte) 0);
         if (v[V_FLOW] != F_NONE) return;                          // busy: the code waits in Pending requests
         // Discreet alert: bank name only. "SecureOTP: <bank> request" / "... payment code"
         v[V_ENTRY] = idx;
@@ -647,6 +671,70 @@ public class SecureOtpApplet extends Applet {
         ui.text(false); ui.a(Txt.LATER); ui.item((short) 2);
         ui.text(false); ui.a(Txt.NOT_ME); ui.item((short) 3);
         ui.endSelect();
+    }
+
+    /**
+     * The bank's own wording after the OTP body: enc(1) len(1) text || ECDSA signature by the slot's bank over
+     * "SOTP-WORDING" || sim_id || sid || ver || header || body-and-wording. {code} must appear exactly once.
+     * Leaves the slot's record in w[W_REC].
+     */
+    private boolean checkWording(short slot, short base, short n) {
+        byte enc = body[base];
+        short wl = (short) (body[(short) (base + 1)] & 0xFF);
+        if ((short) (base + 2 + wl + 64) != n || wl > WORDING_MAX) return false;
+        if (enc != 0 && (enc != 1 || (short) (wl & 1) != 0 || wl > 140)) return false;
+        short t = (short) (base + 2), codes = 0;
+        for (short i = 0; i < wl; i++) {
+            if (enc == 1) { if (body[(short) (t + i)] == 0 && body[(short) (t + i + 1)] == PH_CODE) codes++; i++; }
+            else if (body[(short) (t + i)] == PH_CODE) codes++;
+        }
+        if (codes != 1) return false;
+        readRecord(slot);
+        short nameIdx = Util.getShort(w, R_NAME);
+        if (nameIdx < 0 || nameIdx >= MAX_BANKS) return false;
+        short kp = (short) (nameIdx * 65);
+        kit.sha256(bankPubs, kp, (short) 65, w, W_TMP);
+        if (Util.arrayCompare(w, W_TMP, w, R_HASH, (short) 16) != 0) return false;   // not this slot's bank
+        kit.verifyInit(bankPubs, kp);
+        kit.verifyUpdate(CTX_WORDING, (short) 0, (short) CTX_WORDING.length);
+        kit.verifyUpdate(simId, (short) 0, (short) 8);
+        kit.verifyUpdate(w, R_SID, (short) 4);
+        kit.verifyUpdate(w, R_VER, (short) 1);
+        kit.verifyUpdate(msg, (short) 0, HEADER_LEN);
+        kit.verifyUpdate(body, (short) 0, (short) (n - 64));
+        Util.arrayCopyNonAtomic(body, (short) (n - 64), w, W_TMP, (short) 64);
+        return kit.verifyFinal(w, W_TMP);
+    }
+
+    /** The bank's wording with {code}, {amount} and {payee} filled in. */
+    private void renderWording(short e, short bo) {
+        boolean u = wording[0] == 1;
+        short wl = (short) (wording[1] & 0xFF);
+        for (short i = 0; i < wl; i++) {
+            byte c = wording[(short) (2 + i)];
+            byte ph = 0;
+            if (u) {
+                byte lo = wording[(short) (3 + i)];
+                if (c == 0 && lo >= PH_CODE && lo <= PH_PAYEE) ph = lo;
+                else ui.ucs2Raw(wording, (short) (2 + i), (short) 2);
+                i++;
+            } else if (c >= PH_CODE && c <= PH_PAYEE) {
+                ph = c;
+            } else {
+                ui.ch(c);
+            }
+            if (ph == PH_CODE) code(bo);
+            else if (ph == PH_AMOUNT) amount(pend, (short) (bo + 7));
+            else if (ph == PH_PAYEE) payee(bo);
+        }
+    }
+
+    private void wipeEntry(short i) {
+        Util.arrayFillNonAtomic(pend, (short) (i * ENTRY), ENTRY, (byte) 0);
+        if (v[V_WORD] == (short) (i + 1)) {
+            v[V_WORD] = 0;
+            Util.arrayFillNonAtomic(wording, (short) 0, (short) wording.length, (byte) 0);
+        }
     }
 
     private boolean isPayment(short e) {
@@ -715,6 +803,13 @@ public class SecureOtpApplet extends Applet {
         pend[e] = E_SHOWN;
         short bo = (short) (e + E_BODY);
         boolean ucs2 = pend[(short) (bo + 12)] == 1;
+        if (v[V_WORD] == (short) (idx + 1)) {                 // the bank's own signed wording
+            ui.text(ucs2 || wording[0] == 1);
+            bankBySlot(slot); ui.a(Txt.COLON);
+            renderWording(e, bo);
+            ui.display((short) 0);
+            return;
+        }
         ui.text(ucs2);
         code(bo);
         if (isPayment(e)) {

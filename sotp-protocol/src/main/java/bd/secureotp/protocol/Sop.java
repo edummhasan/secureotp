@@ -166,6 +166,41 @@ public final class Sop {
         return Hex.concat(SotpCrypto.CTX_MO2, simId, Hex.u32(sid), new byte[] {(byte) ver}, header, body);
     }
 
+    // ------------------------------------------------------------------ bank's own wording (chosen per bank)
+    /** Placeholders in a bank's wording; the SIM fills them in. Written {code}, {amount}, {payee} by the bank. */
+    public static final int PH_CODE = 1, PH_AMOUNT = 2, PH_PAYEE = 3;
+    public static final int WORDING_MAX_ASCII = 160, WORDING_MAX_UCS2 = 70;
+    /** Largest sealed OTP_DELIVER: built-in wording (one SMS) and with the bank's own signed wording (3 SMS). */
+    public static final int OTP_MAX_BUILT_IN = HEADER_LEN + EPH_LEN + 42 + 8,
+            OTP_MAX_BANK_WORDING = OTP_MAX_BUILT_IN + 2 + WORDING_MAX_ASCII + 64;
+
+    /**
+     * A bank's wording for the code screen: enc(1) len(1) text. Up to 160 characters (ASCII) or 70 (Bangla, UCS2),
+     * each placeholder counting as one. Must contain {code} exactly once; {amount} and {payee} are optional.
+     * The SIM always puts the bank's catalog name in front, so wording cannot pretend to come from another bank.
+     */
+    public static byte[] encodeWording(String template) {
+        String t = template.replace("{code}", "\u0001").replace("{amount}", "\u0002").replace("{payee}", "\u0003");
+        if (t.chars().filter(c -> c == PH_CODE).count() != 1) throw new IllegalArgumentException("wording must contain {code} exactly once");
+        if (t.indexOf('{') >= 0 || t.indexOf('}') >= 0) throw new IllegalArgumentException("unknown placeholder in wording");
+        boolean ascii = t.chars().allMatch(c -> c < 0x80);
+        int max = ascii ? WORDING_MAX_ASCII : WORDING_MAX_UCS2;
+        if (t.length() > max) throw new IllegalArgumentException("wording is " + t.length() + " characters, max " + max);
+        byte[] raw = t.getBytes(ascii ? StandardCharsets.US_ASCII : StandardCharsets.UTF_16BE);
+        return Hex.concat(new byte[] {(byte) (ascii ? ENC_ASCII : ENC_UCS2), (byte) raw.length}, raw);
+    }
+
+    /** What the bank signs: "SOTP-WORDING" || sim_id || sid || ver || header(11) || body (OTP body || wording). */
+    public static byte[] wordingSigningMessage(byte[] simId, long sid, int ver, byte[] header, byte[] bodyAndWording) {
+        return Hex.concat(SotpCrypto.CTX_WORDING, simId, Hex.u32(sid), new byte[] {(byte) ver}, header, bodyAndWording);
+    }
+
+    /** The code screen as the SIM shows it for the bank's wording (tests and the bank's preview). */
+    public static String renderWording(String bankName, String template, String code, String amountText, String payee) {
+        String c = code.length() == 6 || code.length() == 8 ? code.substring(0, code.length() / 2) + " " + code.substring(code.length() / 2) : code;
+        return bankName + ": " + template.replace("{code}", c).replace("{amount}", amountText).replace("{payee}", payee);
+    }
+
     // ------------------------------------------------------------------ HANDOVER (move a bank to a new SIM)
     public static final int EP_SIM = 0x01;
     public static final int DECISION_APPROVE = 1, DECISION_NOT_ME = 3;

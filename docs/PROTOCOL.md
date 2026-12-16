@@ -245,3 +245,18 @@ bank." It never contains the code.
 | Codes kept on the SIM | 5 minutes after arrival (customer may choose 10); at most 16 |
 | SIM-swap cooling-off | 48 h; the bank is told and applies its own checks |
 | Max services per SIM | 256 |
+
+## Addendum (Java 0.6.x, 16 December 2026): bank's own wording in OTP_DELIVER
+
+Optional, per bank. After the OTP body (`... payee ref(4)`) the body may carry:
+
+    wording = enc(1) len(1) text          enc 00 ASCII (<= 160 bytes) | 01 UCS2 (<= 70 characters)
+                                          placeholders: 01 {code} exactly once, 02 {amount}, 03 {payee}
+                                          (UCS2: 00 01, 00 02, 00 03)
+    sig(64) = ECDSA-P256 by the bank's institution key over
+              "SOTP-WORDING" || sim_id || sid(4) || ver(1) || header(11) || OTP body || wording
+
+The SIM checks the signature with the institution key it stored from ACTIVATE_SLOT (H16 must equal the slot's
+record), and drops the whole message if it fails. The code screen is "<catalog name>: " followed by the wording
+with the placeholders filled in. The PIN screen does not change. Without wording, the built-in screen is used.
+
