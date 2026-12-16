@@ -4,7 +4,7 @@ You have no operator network, so the work climbs these tiers. Each keeps the pre
 
 | Tier | Runs | Hardware | Status | Exit test |
 |---|---|---|---|---|
-| 0 | Python reference (`reference-python/`) | laptop | done (v0.5.1, 95 tests) | `pytest` |
+| 0 | Python reference (`reference-python/`) | laptop | done (v0.6.0, protocol 2.1, 109 tests) | `pytest` |
 | 1 | Java applet in jCardSim, platform, bank, SMPP SMSC sim | laptop | **done** (34 tests) | `mvn install` |
 | 2a | Lab CAP on a Java Card over a USB reader | Java Card 3.0.5 with P-256 + reader | next | applet tests pass on the card |
 | 2b | SIM CAP (toolkit shell) on a programmable USIM | test USIM + reader | after 2a | ENVELOPE / FETCH flow on the card |

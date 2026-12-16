@@ -33,6 +33,7 @@ Nonce (13 bytes) = direction(1) || slot(1) || counter(4) || type(1) || 00*6
 """
 from __future__ import annotations
 
+import hmac
 import struct
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -308,24 +309,43 @@ def seal(key: bytes, header: SopHeader, body: bytes) -> bytes:
 EPH_LEN = 65
 
 
-def box_seal(box_pub: bytes, header: SopHeader, body: bytes, eph=None) -> bytes:
-    """Seal an MT message to the slot's public receiving key. Needs no secret of the recipient."""
+def box_seal(box_pub: bytes, header: SopHeader, body: bytes, eph=None, slot_psk: bytes | None = None) -> bytes:
+    """Seal an MT message to the slot's public receiving key. Needs no secret of the recipient.
+    With slot_psk (protocol 2.1, the runtime): hybrid, AES-256-CCM under a key that needs ECDH with box_pub AND the
+    slot's pre-shared key. Without it: the 2.0 seal (AES-128), kept for the frozen 2.0 vectors."""
     eph = eph or crypto.new_private_key()
     eph_pub = crypto.pub_bytes(eph)
     hdr = header.encode()
-    key = crypto.box_key(crypto.ecdh(eph, box_pub), eph_pub, box_pub)
+    shared = crypto.ecdh(eph, box_pub)
+    key = (crypto.box_key3(shared, slot_psk, eph_pub, box_pub) if slot_psk is not None
+           else crypto.box_key(shared, eph_pub, box_pub))
     return hdr + eph_pub + crypto.ccm_encrypt(key, nonce(DIR_MT, header.slot, header.counter, header.msg_type),
                                               body, hdr + eph_pub)
 
 
-def box_open(ecdh, box_pub: bytes, message: bytes) -> tuple[SopHeader, bytes | None]:
-    """ecdh(peer_pub) -> shared secret, computed inside the SIM (or the phone's secure hardware)."""
+def box_open(ecdh, box_pub: bytes, message: bytes, slot_psk: bytes | None = None) -> tuple[SopHeader, bytes | None]:
+    """ecdh(peer_pub) -> shared secret, computed inside the SIM. slot_psk as for box_seal."""
     header, off = SopHeader.decode(message)
     hdr, eph_pub = message[:off], message[off:off + EPH_LEN]
-    key = crypto.box_key(ecdh(eph_pub), eph_pub, box_pub)
+    shared = ecdh(eph_pub)
+    key = (crypto.box_key3(shared, slot_psk, eph_pub, box_pub) if slot_psk is not None
+           else crypto.box_key(shared, eph_pub, box_pub))
     body = crypto.ccm_decrypt(key, nonce(DIR_MT, header.slot, header.counter, header.msg_type),
                               message[off + EPH_LEN:], hdr + eph_pub)
     return header, body
+
+
+def with_mac(slot_psk: bytes, sim_id: bytes, message: bytes) -> bytes:
+    """2.1: a plain MT message (ACTIVATE_SLOT, UNLOCK) or any MO message, with its 16-byte MAC appended."""
+    return message + crypto.mac(slot_psk, sim_id, message)
+
+
+def check_mac(slot_psk: bytes, sim_id: bytes, message_with_mac: bytes) -> bytes | None:
+    """Strips and checks the MAC; None if it does not verify."""
+    if len(message_with_mac) < crypto.MAC_LEN:
+        return None
+    m, tag = message_with_mac[:-crypto.MAC_LEN], message_with_mac[-crypto.MAC_LEN:]
+    return m if hmac.compare_digest(tag, crypto.mac(slot_psk, sim_id, m)) else None
 
 
 def plain(header: SopHeader, body: bytes) -> bytes:
@@ -408,3 +428,78 @@ def parse_register_request(message: bytes) -> tuple[int, int]:
 
 def message_type(message: bytes) -> int:
     return message[1]
+
+
+# ------------------------------------------------------------------ bank's own wording (2.1, chosen per bank)
+# BUILT_IN (recommended default): the SIM's own approved wording, one SMS per code.
+# BANK_WORDING: the bank's own wording, signed by the bank, carried inside each code SMS (up to 3 SMS).
+# Nothing is stored on the SIM ahead of time.
+PH_CODE, PH_AMOUNT, PH_PAYEE = 1, 2, 3
+WORDING_MAX_ASCII, WORDING_MAX_UCS2 = 160, 70
+OTP_MAX_BUILT_IN = HEADER_LEN + EPH_LEN + 42 + 8
+OTP_MAX_BANK_WORDING = OTP_MAX_BUILT_IN + 2 + WORDING_MAX_ASCII + 64
+_PLACEHOLDERS = (("{code}", "\x01"), ("{amount}", "\x02"), ("{payee}", "\x03"))
+
+
+def encode_wording(template: str) -> bytes:
+    """enc(1) len(1) text. Up to 160 characters (ASCII) or 70 (Bangla, UCS2), each placeholder counting as one.
+    {code} exactly once; {amount} and {payee} optional. The SIM always puts the bank's catalog name in front."""
+    t = template
+    for name, ch in _PLACEHOLDERS:
+        t = t.replace(name, ch)
+    if t.count(chr(PH_CODE)) != 1:
+        raise ValueError("wording must contain {code} exactly once")
+    if "{" in t or "}" in t:
+        raise ValueError("unknown placeholder in wording")
+    ascii_ = all(ord(c) < 0x80 for c in t)
+    limit = WORDING_MAX_ASCII if ascii_ else WORDING_MAX_UCS2
+    if len(t) > limit:
+        raise ValueError(f"wording is {len(t)} characters, max {limit}")
+    raw = t.encode("ascii") if ascii_ else t.encode("utf-16-be")
+    return bytes([ENC_ASCII if ascii_ else ENC_UCS2, len(raw)]) + raw
+
+
+def decode_wording(data: bytes) -> str:
+    """The template back from enc(1) len(1) text, with {code}, {amount} and {payee}."""
+    raw = data[2:2 + data[1]]
+    t = raw.decode("ascii") if data[0] == ENC_ASCII else raw.decode("utf-16-be")
+    for name, ch in _PLACEHOLDERS:
+        t = t.replace(ch, name)
+    return t
+
+
+def wording_signing_message(sim_id: bytes, service_id: int, key_version: int, header: bytes,
+                            body_and_wording: bytes) -> bytes:
+    """What the bank signs: "SOTP-WORDING" || sim_id || sid || ver || header(11) || OTP body || wording."""
+    return crypto.CTX_WORDING + sim_id + struct.pack(">IB", service_id, key_version) + header + body_and_wording
+
+
+def otp_body_length(body: bytes) -> int:
+    """Length of the OTP body proper; anything after it is the bank's wording and signature."""
+    return 18 + body[13]
+
+
+def check_wording(body: bytes) -> tuple[bytes, bytes, bytes] | None:
+    """Split body || wording || sig(64) and check the wording's shape (not the signature).
+    Returns (signed part, wording, signature) or None."""
+    base = otp_body_length(body)
+    if len(body) < base + 2 + 64:
+        return None
+    enc, wl = body[base], body[base + 1]
+    if base + 2 + wl + 64 != len(body) or wl > WORDING_MAX_ASCII:
+        return None
+    if enc not in (ENC_ASCII, ENC_UCS2) or (enc == ENC_UCS2 and (wl % 2 or wl > 2 * WORDING_MAX_UCS2)):
+        return None
+    try:
+        template = decode_wording(body[base:base + 2 + wl])
+    except UnicodeDecodeError:
+        return None
+    if template.count("{code}") != 1:
+        return None
+    return body[:-64], body[base:base + 2 + wl], body[-64:]
+
+
+def render_wording(bank_name: str, template: str, code: str, amount_text: str, payee: str) -> str:
+    """The code screen as the SIM shows it for the bank's wording (tests and the bank's preview)."""
+    c = code[:len(code) // 2] + " " + code[len(code) // 2:] if len(code) in (6, 8) else code
+    return f"{bank_name}: " + template.replace("{code}", c).replace("{amount}", amount_text).replace("{payee}", payee)

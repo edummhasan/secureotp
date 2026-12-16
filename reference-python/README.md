@@ -26,6 +26,10 @@ keys in phone hardware, is dropped. Every phone that shows the SIM menu uses the
 (some iPhones, eSIM profiles without the applet) keep the bank's own method until the handset test and operators
 close the gap. Customers move a bank to a new SIM with a signed HANDOVER from the old SIM.
 
+**0.6** (protocol 2.1) adds hybrid post-quantum keys: every slot key needs both the SIM's own ECDH key and a
+per-SIM AES-256 key from the platform HSM (AES-256-CCM, HKDF/HMAC-SHA-384, a MAC on every plain or MO message),
+and lets each bank choose its code wording: the SIM's built-in wording (default) or its own signed wording.
+
 **0.5** (protocol 2.0) applies four rules: keys on the SIM only (each slot has a signing key and a receiving
 key made from the card secret; the bank checks the setup code itself, so the platform can neither read codes
 nor swap keys); OTP only (payment confirmation stays with the bank, approval messages removed); one SecureOTP
@@ -49,7 +53,7 @@ digits, replays old messages, tries a cross-sender send, and swaps the SIM to tr
 
 | Path | What |
 |---|---|
-| `spec/PROTOCOL.md` | wire formats, key schedule, signed inputs (2.0) |
+| `spec/PROTOCOL.md` | wire formats, key schedule, signed inputs (2.0, with the 2.1 changes in section 9) |
 | `secureotp/crypto.py` | P-256, HKDF, AES-CCM, key derivation (1.x functions kept for the frozen vectors) |
 | `secureotp/sop.py` | SecureOTP message codec (header, nonce, bodies) |
 | `secureotp/ota.py`, `tpdu.py` | TS 31.115 command packet, SMS-PP TPDUs, ENVELOPE |

@@ -1,6 +1,6 @@
 # SecureOTP-SIM protocol, version 2.0
 
-Status: draft 2.0, matches reference implementation 0.5.1 (`secureotp/`).
+Status: draft 2.0 with the 2.1 changes in section 9; matches reference implementation 0.6.0 (`secureotp/`).
 
 **2.0 in one paragraph.** Every secret key of a customer is on the SIM and nowhere else (there is no
 phone app). The platform and the bank hold only public keys. SecureOTP
@@ -245,3 +245,28 @@ bank." It never contains the code.
 | Codes kept on the SIM | 5 minutes after arrival (customer may choose 10); at most 16 |
 | SIM-swap cooling-off | 48 h; the bank is told and applies its own checks |
 | Max services per SIM | 256 |
+
+## 9. Protocol 2.1 (reference 0.6.0): hybrid post-quantum keys and bank wording
+
+The header version byte stays 02. A 2.1 card drops 2.0 seals. Vectors: `v21_hybrid`.
+
+Keys (all HKDF/HMAC are SHA-384; HKDF with no salt uses 48 zero bytes):
+
+    sim_psk  = HMAC-SHA-384(HSM master, "SOTP v3 SIM psk" || sim_id)[0..32]       written at personalisation
+    slot_psk = HKDF(sim_psk, info = "SOTP v3 slot psk" || sid(4) || ver(1), 32)   the only part a bank gets
+    box key  = HKDF(salt = slot_psk, ikm = ECDH X, info = "SOTP v3 box" || eph_pub || box_pub, 32)   AES-256-CCM
+    proof key = HKDF(salt = setup code, ikm = ECDH(K_box, bank) || slot_psk, info = "SOTP v3 slot proof", 32)
+    proof tag = HMAC-SHA-384(proof key, "SOTP-SLOT-2" || sim_id || sid || ver || sign_pub || box_pub)[0..16]
+    MAC       = HMAC-SHA-384(slot_psk, "SOTP-MAC" || sim_id || message)[0..16]
+
+The MAC is appended to ACTIVATE_SLOT (168 bytes) and UNLOCK (156) from the platform, and to SLOT_PROOF (173),
+FRAUD_REPORT (96) and HANDOVER_RESPONSE (92) from the card. A message whose MAC does not verify is dropped silently.
+Sealed messages (OTP_DELIVER, SLOT_STATUS, HANDOVER_REQUEST, REVOKE_SLOT) need no MAC: the slot key is in the seal.
+
+Bank wording (optional, chosen per bank): OTP_DELIVER body = OTP body || enc(1) len(1) text || sig(64).
+Placeholders 01 = {code} (exactly once), 02 = {amount}, 03 = {payee}; at most 160 ASCII or 70 UCS2 characters.
+sig = ECDSA by the slot's bank over "SOTP-WORDING" || sim_id || sid || ver || header(11) || OTP body || wording.
+The card shows "<catalog name>: " + the wording with the placeholders filled in, and drops the whole message if
+the signature does not verify with the bank key from that slot's ACTIVATE_SLOT. Largest sealed OTP_DELIVER: 126
+bytes with the built-in wording (one SMS), 352 with the bank's wording (up to three SMS).
+

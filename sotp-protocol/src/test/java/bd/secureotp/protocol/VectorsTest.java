@@ -7,7 +7,7 @@ import java.math.BigInteger;
 
 import org.junit.jupiter.api.Test;
 
-/** The host-side Java port reproduces every protocol 2.0 vector of the Python reference. */
+/** The host-side Java port reproduces every protocol 2.0 and 2.1 vector of the Python reference. */
 class VectorsTest {
     static final byte[] CARD_SECRET = hex("inputs.card_secret");
     static final byte[] SIM_ID = hex("inputs.sim_id");
@@ -116,5 +116,67 @@ class VectorsTest {
         assertArrayEquals(sop, Ota.parse(d.payload())[1]);
         byte[] env = Tpdu.envelopeSmsPp(tpdu, "+8801700000000");
         assertEquals((byte) 0xD1, env[5]);
+    }
+
+    // ------------------------------------------------------------------ protocol 2.1 (hybrid), from the Python reference
+    static final byte[] SLOT_PSK = hex("v21_hybrid.slot_psk");
+
+    @Test
+    void v21SimAndSlotKeys() {
+        byte[] sim = SotpCrypto.simPsk(hex("v21_hybrid.psk_master"), SIM_ID);
+        assertArrayEquals(hex("v21_hybrid.sim_psk"), sim);
+        assertArrayEquals(SLOT_PSK, SotpCrypto.slotPsk(sim, SID, VER));
+    }
+
+    @Test
+    void v21HybridSealAndOpen() {
+        Sop.OtpBody body = new Sop.OtpBody("004817", 180, 500000, "ABC Store", 7001);
+        Sop.Header h = new Sop.Header(Sop.OTP_DELIVER, SLOT, 42, 1796540400L);
+        SotpCrypto.KeyPair eph = SotpCrypto.KeyPair.of(hex("v20_sim_only.otp_deliver.mt_eph_priv"));
+        byte[] boxPub = hex("v20_sim_only.box_pub");
+        assertArrayEquals(hex("v21_hybrid.otp_deliver.box_key"),
+                SotpCrypto.boxKey3(SotpCrypto.ecdh(eph.d(), boxPub), SLOT_PSK, eph.pub(), boxPub));
+        byte[] sealed = Sop.boxSeal(boxPub, SLOT_PSK, h, body.encode(), eph);
+        assertArrayEquals(hex("v21_hybrid.otp_deliver.message"), sealed);
+        assertEquals(Integer.parseInt(Vectors.text("v21_hybrid.otp_deliver.length")), sealed.length);
+        BigInteger box = new BigInteger(1, hex("v20_sim_only.box_scalar_from_card_secret"));
+        assertEquals(body, Sop.OtpBody.decode(Sop.boxOpen(box, boxPub, SLOT_PSK, sealed)));
+        assertNull(Sop.boxOpen(box, boxPub, sealed), "the 2.0 open (no SIM key) must fail");
+    }
+
+    @Test
+    void v21SlotProof() {
+        BigInteger box = SotpCrypto.slotScalar(CARD_SECRET, SotpCrypto.LBL_BOX, SID, VER);
+        byte[] key = SotpCrypto.slotProofKey3(SotpCrypto.ecdh(box, hex("v20_sim_only.slot_proof.institution_pub")),
+                SLOT_PSK, "48213977");
+        assertArrayEquals(hex("v21_hybrid.slot_proof.key"), key);
+        assertArrayEquals(hex("v21_hybrid.slot_proof.tag"), SotpCrypto.proof3(key, hex("v20_sim_only.slot_proof.message")));
+    }
+
+    @Test
+    void v21Macs() {
+        for (String m : new String[] {"activate", "fraud_report"}) {
+            byte[] plain = hex("v21_hybrid." + m + ".plain");
+            byte[] withMac = Sop.withMac(SLOT_PSK, SIM_ID, plain);
+            assertArrayEquals(hex("v21_hybrid." + m + ".with_mac"), withMac);
+            assertEquals(Integer.parseInt(Vectors.text("v21_hybrid." + m + ".length")), withMac.length);
+            assertArrayEquals(plain, Sop.checkMac(SLOT_PSK, SIM_ID, withMac));
+            withMac[3] ^= 1;
+            assertNull(Sop.checkMac(SLOT_PSK, SIM_ID, withMac));
+        }
+    }
+
+    @Test
+    void v21BankWording() {
+        String t = Vectors.text("v21_hybrid.wording.template");
+        byte[] w = Sop.encodeWording(t);
+        assertArrayEquals(hex("v21_hybrid.wording.encoded"), w);
+        byte[] body = Hex.concat(new Sop.OtpBody("004817", 180, 500000, "ABC Store", 7001).encode(), w);
+        assertArrayEquals(hex("v21_hybrid.wording.signing_message"),
+                Sop.wordingSigningMessage(SIM_ID, SID, VER, hex("v20_sim_only.otp_deliver.header"), body));
+        assertEquals(Vectors.text("v21_hybrid.wording.rendered"),
+                Sop.renderWording("Demo Bank", t, "004817", "Tk 5,000.00", "ABC Store"));
+        assertEquals(Integer.parseInt(Vectors.text("v21_hybrid.limits.otp_max_built_in")), Sop.OTP_MAX_BUILT_IN);
+        assertEquals(Integer.parseInt(Vectors.text("v21_hybrid.limits.otp_max_bank_wording")), Sop.OTP_MAX_BANK_WORDING);
     }
 }

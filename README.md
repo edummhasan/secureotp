@@ -23,7 +23,7 @@ One-time codes delivered to the SIM card, not the SMS inbox. Protocol 2.0 (desig
 | `sotp-mockbank` | A fictional bank |
 | `sotp-smpp-sim` | Lab SMSC (SMPP server) and virtual handsets |
 | `sotp-tests` | Applet tests in jCardSim, end-to-end tests, `LabDemo` |
-| `reference-python` | The v0.5.1 Python reference implementation and its 95 tests |
+| `reference-python` | The v0.6.0 Python reference implementation (protocol 2.1) and its 109 tests |
 | `testvectors` | Shared test vectors (test keys only) |
 
 ## Quick start

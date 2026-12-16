@@ -74,7 +74,12 @@ def test_forged_not_me_report_is_refused(w):
     phone, bank = enrolled(w)
     hdr = sop.SopHeader(sop.MsgType.FRAUD_REPORT, 0, 5, 0).encode()
     from secureotp import tpdu
-    w.kges.on_mo(MSISDN, tpdu.submit_tpdus("16999", hdr + bytes([1, 0, 0, 0, 9]) + bytes(64)))
+    forged = hdr + bytes([1, 0, 0, 0, 9]) + bytes(64)
+    w.kges.on_mo(MSISDN, tpdu.submit_tpdus("16999", forged + bytes(16)))
+    assert w.kges.audit[-1]["event"] == "mo_rejected_bad_mac"           # 2.1: no SIM key, no MAC
+    # Even with a valid MAC (an insider holding the SIM key), the slot signature is still required.
+    slot = w.kges.slots[(phone.card.sim_id, bank.service_id)]
+    w.kges.on_mo(MSISDN, tpdu.submit_tpdus("16999", sop.with_mac(w.kges._slot_psk(slot), phone.card.sim_id, forged)))
     assert not any(e["event"] == "fraud.reported" for e in w.kges.senders[bank.sender_id].webhook)
     assert w.kges.audit[-1]["event"] == "mo_rejected_bad_signature"
 

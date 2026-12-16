@@ -12,6 +12,9 @@ A message to the SIM is sealed with a fresh one-time key to K_box (box_seal); on
 The setup code is checked by the bank itself: the SIM's proof is keyed by ECDH(K_box, bank key) salted
 with the code, so neither the platform nor anyone reading the SMS can check or forge it.
 
+Protocol 2.1 (v0.6, hybrid post-quantum): every slot key also needs a per-SIM AES-256 key from the platform HSM.
+Derivations use HKDF/HMAC-SHA-384 and messages AES-256-CCM (see the "protocol 2.1" section below).
+
 Algorithms (protocol v1, kept for the frozen v1 vectors; v2 reuses the same primitives):
   - ECDH and ECDSA on NIST P-256
   - HKDF-SHA-256 for every key derivation
@@ -66,6 +69,14 @@ CTX_ACTIVATE2 = b"SOTP-ACTIVATE-2"
 CTX_SLOT_PROOF2 = b"SOTP-SLOT-2"
 CTX_MO2 = b"SOTP-MO-2"
 CTX_UNLOCK2 = b"SOTP-UNLOCK-2"
+CTX_WORDING = b"SOTP-WORDING"
+# protocol 2.1 (hybrid post-quantum): every slot key also needs a per-SIM AES-256 key from the HSM
+LBL_SIM_PSK = b"SOTP v3 SIM psk"
+LBL_SLOT_PSK = b"SOTP v3 slot psk"
+LBL_BOX3 = b"SOTP v3 box"
+LBL_SLOT_PROOF3 = b"SOTP v3 slot proof"
+CTX_MAC = b"SOTP-MAC"
+MAC_LEN = 16
 
 HPKE_SUITE = hpke.Suite(hpke.KEM.P256, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_128_GCM)
 
@@ -163,6 +174,49 @@ def box_key(shared: bytes, eph_pub: bytes, box_pub: bytes) -> bytes:
 def slot_proof2_key(shared_with_bank: bytes, setup_code: str) -> bytes:
     """Key of the 2.0 setup proof: ECDH(K_box, institution key), salted with the setup code."""
     return hkdf(shared_with_bank, LBL_SLOT_PROOF2, 32, salt=setup_code.encode("ascii"))
+
+
+# ------------------------------------------------------- protocol 2.1 (hybrid)
+# Every slot key needs BOTH the SIM's own ECDH key (never leaves the SIM) and a 256-bit pre-shared key per SIM,
+# derived inside the platform HSM and loaded at personalisation. A quantum computer that breaks P-256 on recorded
+# SMS still lacks the pre-shared key. Derivations use HKDF/HMAC-SHA-384; messages use AES-256-CCM.
+def hkdf384(ikm: bytes, info: bytes, length: int, salt: bytes | None = None) -> bytes:
+    """RFC 5869 HKDF-SHA-384. salt None = 48 zero bytes."""
+    return HKDF(algorithm=hashes.SHA384(), length=length, salt=salt, info=info).derive(ikm)
+
+
+def hmac384(key: bytes, data: bytes) -> bytes:
+    return hmac.new(key, data, hashlib.sha384).digest()
+
+
+def sim_psk(master: bytes, sim_id: bytes) -> bytes:
+    """The per-SIM key, computed INSIDE the HSM: HMAC-SHA-384(master, "SOTP v3 SIM psk" || sim_id)[0..32]."""
+    return hmac384(master, LBL_SIM_PSK + sim_id)[:32]
+
+
+def slot_psk(sim_psk_: bytes, service_id: int, key_version: int) -> bytes:
+    """A slot's share of the SIM key, the only part a bank ever gets: HKDF-SHA-384(sim_psk, label || sid || ver)."""
+    return hkdf384(sim_psk_, _svc_info(LBL_SLOT_PSK, service_id, key_version), 32)
+
+
+def box_key3(shared: bytes, slot_psk_: bytes, eph_pub: bytes, box_pub: bytes) -> bytes:
+    """AES-256 message key: HKDF-SHA-384(salt = slot psk, ikm = ECDH X, "SOTP v3 box" || eph_pub || box_pub)."""
+    return hkdf384(shared, LBL_BOX3 + eph_pub + box_pub, 32, salt=slot_psk_)
+
+
+def slot_proof3_key(shared_with_bank: bytes, slot_psk_: bytes, setup_code: str) -> bytes:
+    """Setup proof key: HKDF-SHA-384(salt = setup code, ikm = ECDH(K_box, bank) || slot psk, "SOTP v3 slot proof")."""
+    return hkdf384(shared_with_bank + slot_psk_, LBL_SLOT_PROOF3, 32, salt=setup_code.encode("ascii"))
+
+
+def proof3(key: bytes, *parts: bytes) -> bytes:
+    """16-byte truncated HMAC-SHA-384."""
+    return hmac384(key, b"".join(parts))[:PROOF_LEN]
+
+
+def mac(slot_psk_: bytes, sim_id: bytes, message: bytes) -> bytes:
+    """MAC on every plain MT or MO message: HMAC-SHA-384(slot psk, "SOTP-MAC" || sim_id || message)[0..16]."""
+    return proof3(slot_psk_, CTX_MAC, sim_id, message)
 
 
 def derive_storage_key(card_secret: bytes) -> bytes:

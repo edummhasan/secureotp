@@ -54,11 +54,12 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 ## 4. Run the tests
 
 - All of them: right-click `secureotp-parent` > **Run As > Maven build...**, Goals `install`, **Run**.
-  The Console ends with `BUILD SUCCESS`. 34 tests run:
-  - `VectorsTest` (9): the Java port reproduces the Python reference's test vectors.
-  - `AppletTest` (18): the real applet in jCardSim, driven through a virtual phone like a real handset drives
-    a SIM. Its setup proof matches the reference byte for byte.
-  - `EndToEndTest` (7): bank, platform, SMPP, SMSC, phone and applet together.
+  The Console ends with `BUILD SUCCESS`. 53 tests run (`Pkcs11HsmTest` is skipped unless SoftHSM2 is installed):
+  - `VectorsTest` (15): the Java port reproduces the Python reference's 2.0 and 2.1 test vectors.
+  - `AppletTest` (20): the real applet in jCardSim, driven through a virtual phone like a real handset drives
+    a SIM. It opens the Python reference's 2.1 sealed code byte for byte.
+  - `EndToEndTest` (7), `HandoverTest` (4) and `WordingTest` (6): bank, platform, SMPP, SMSC, phone and applet
+    together.
 - One class: open it (for example `sotp-tests/src/test/java/bd/secureotp/lab/EndToEndTest.java`),
   right-click in the editor > **Run As > JUnit Test**. The JUnit view shows each test.
 - One test: in the JUnit view, right-click a test > **Run**. Or put the cursor in a test method and run.

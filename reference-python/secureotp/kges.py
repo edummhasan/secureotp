@@ -9,6 +9,11 @@ two PUBLIC keys (sign_pub, box_pub), counters and state. It seals messages to a 
 the public box key (only the SIM can open them), and it cannot check or forge a setup
 proof: the bank does that with its own key and the setup code it issued.
 
+Protocol 2.1 (v0.6, hybrid post-quantum): the HSM also derives a 256-bit pre-shared key per SIM. Sealed messages
+need ECDH with the SIM's box key AND the slot's share of that key; plain messages to the SIM and every message from
+it carry a MAC under it. A bank receives only its own slot's share. Each bank chooses its code wording: the SIM's
+built-in wording (default, one SMS) or its own signed wording carried in each code (up to three SMS).
+
 An *endpoint* is the SecureOTP applet on a SIM or eSIM profile, reached by SMS-PP data download.
 v0.5.1: keys live on the SIM only, so there is no phone-app endpoint (withdrawn).
 For historical reasons the field holding an endpoint id is still called `sim_id`.
@@ -39,6 +44,7 @@ class Sender:
     service_ids: set[int]
     name_index: int
     webhook: list = field(default_factory=list)       # events delivered to the sender
+    wording_mode: str = "built_in"                     # 2.1: built_in (default) or bank_wording
 
 
 @dataclass
@@ -213,11 +219,35 @@ class Kges:
         body = (struct.pack(">H", sender.name_index) + sender.institution_pub + self._pending_signature.pop(reg.reg_id)
                 + sop.encode_hint(reg.account_hint) + bytes([reg.policy]))
         reg.state = "activating"
-        self._deliver(reg.sim_id, sop.plain(header, body))
+        self._deliver(reg.sim_id, sop.with_mac(self._slot_psk(slot), reg.sim_id, sop.plain(header, body)))
+
+    def _slot_psk(self, slot: Slot) -> bytes:
+        """2.1: the slot's share of the SIM's pre-shared key, derived from the HSM's per-SIM key."""
+        return crypto.slot_psk(self.hsm.sim_psk(slot.sim_id), slot.service_id, slot.key_version)
+
+    def personalisation_psk(self, sim_id: bytes) -> bytes:
+        """2.1: the key written into a new SIM at personalisation (by the card bureau, under transport keys)."""
+        return self.hsm.sim_psk(sim_id)
 
     def _seal(self, slot: Slot, header: sop.SopHeader, body: bytes) -> bytes:
-        """Seal to the slot's public box key. This server cannot open what it seals."""
-        return sop.box_seal(slot.box_pub, header, body)
+        """Hybrid seal (2.1) to the slot's public box key and pre-shared key. Without the SIM's private key this
+        server cannot open what it seals."""
+        return sop.box_seal(slot.box_pub, header, body, slot_psk=self._slot_psk(slot))
+
+    # ------------------------------------------------------------ code wording, chosen per bank (2.1)
+    def set_wording_mode(self, sender_id: str, mode: str) -> None:
+        """built_in (recommended default): the SIM's own wording, one SMS per code.
+        bank_wording: the bank's own wording, signed by the bank, in each code (up to 3 SMS)."""
+        if mode not in ("built_in", "bank_wording"):
+            raise KgesError("wording mode must be built_in or bank_wording")
+        self.senders[sender_id].wording_mode = mode
+        self._log("wording_mode", sender=sender_id, mode=mode)
+
+    def _check_size(self, sender_id: str, length: int) -> None:
+        mode = self.senders[sender_id].wording_mode
+        limit = sop.OTP_MAX_BANK_WORDING if mode == "bank_wording" else sop.OTP_MAX_BUILT_IN
+        if length > limit:
+            raise KgesError(f"code message too long for this bank's wording setting ({length} > {limit} bytes)")
 
     # ------------------------------------------------------------ sending (15.4)
     def recipients_check(self, sender_id: str, msisdn: str, service_id: int) -> dict:
@@ -238,6 +268,7 @@ class Kges:
         slot.counter += 1
         header = sop.SopHeader(sop.MsgType.OTP_DELIVER, slot.slot, slot.counter, self.clock.now())
         msg = self._seal(slot, header, sop.OtpBody(otp, ttl_s, amount_poisha, payee, reference).encode())
+        self._check_size(sender_id, len(msg))
         message_id = next(self._ids)
         self._deliver(slot.sim_id, msg)
         self._log("otp_sent", message=message_id, sender=sender_id, service=service_id, mode="simple",
@@ -264,6 +295,7 @@ class Kges:
         _, slot, hdr = entry
         if message[:len(hdr)] != hdr:
             raise KgesError("sealed message does not use the reserved header")
+        self._check_size(sender_id, len(message))
         self._deliver(slot.sim_id, message)
         self._log("otp_sent", message=ticket, sender=sender_id, service=slot.service_id, mode="end_to_end",
                   endpoint=self.endpoints[slot.sim_id].platform)
@@ -348,6 +380,12 @@ class Kges:
         slot = next((s for s in self.slots.values() if s.sim_id == endpoint_id and s.slot == header.slot), None)
         if slot is None:
             return
+        checked = sop.check_mac(self._slot_psk(slot), endpoint_id, payload)   # 2.1: only the SIM holding the key
+        if checked is None:
+            self._log("mo_rejected_bad_mac", msisdn=msisdn)
+            return
+        payload = checked
+        header, body = sop.split(payload)
         if header.msg_type == sop.MsgType.SLOT_PROOF:
             self._on_slot_proof(msisdn, slot, body)
         elif header.msg_type == sop.MsgType.HANDOVER_RESPONSE:
@@ -387,7 +425,10 @@ class Kges:
                      account_ref=slot.account_ref, key_version=slot.key_version, sign_pub=sign_pub.hex(),
                      box_pub=box_pub.hex(), proof=tag.hex(),
                      replaces=slot.replaces.hex() if slot.replaces else None,
-                     platform=self.endpoints[slot.sim_id].platform)
+                     platform=self.endpoints[slot.sim_id].platform,
+                     # 2.1: the slot's share of the SIM key. The bank needs it to check the proof and to seal codes
+                     # end to end; it is useless without the SIM's own ECDH key and opens no other bank's slot.
+                     slot_key=self._slot_psk(slot).hex())
         self._log("slot_proof_ok", msisdn=msisdn, service=slot.service_id, change=slot.replaces is not None)
 
     def confirm_slot(self, sender_id: str, endpoint_id: bytes, service_id: int) -> str:
@@ -440,7 +481,8 @@ class Kges:
         _, slot, counter = entry
         sender = self.senders[sender_id]
         header = sop.SopHeader(sop.MsgType.UNLOCK, slot.slot, counter, self.clock.now())
-        self._deliver(slot.sim_id, sop.plain(header, sender.institution_pub + signature))
+        self._deliver(slot.sim_id, sop.with_mac(self._slot_psk(slot), slot.sim_id,
+                                                sop.plain(header, sender.institution_pub + signature)))
         self._log("unlock_sent", sender=sender_id, service=slot.service_id)
 
     def reject_slot(self, sender_id: str, endpoint_id: bytes, service_id: int) -> None:

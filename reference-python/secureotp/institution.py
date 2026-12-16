@@ -9,10 +9,13 @@
 - can send an ordinary SMS receipt to the phone's inbox after a code is used: no code in it (v0.5)
 - accepts a customer's keys only for an endpoint it signed an activation for, and accepts a
   replacement only with the old key's signed handover or after its own re-verification (v0.3)
+- 2.1: receives its own slot's share of the SIM's pre-shared key with each new key, mixes it into the setup proof
+  and the seal (hybrid post-quantum), and may sign its own code wording into each OTP
 Payment confirmation is the bank's own business: SecureOTP carries no approval messages (v0.5).
 """
 from __future__ import annotations
 
+import hmac
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -43,7 +46,8 @@ class AccountKey:
     sign_pub: bytes
     key_version: int
     box_pub: bytes = b""
-    limited_until: int = 0                 # after a SIM swap: the bank applies its own extra checks until then
+    limited_until: int = 0
+    slot_key: bytes = b""                  # 2.1: this slot's share of the SIM's pre-shared key                 # after a SIM swap: the bank applies its own extra checks until then
 
 
 @dataclass
@@ -67,6 +71,8 @@ class Institution:
     code_channel: object = None          # callable(msisdn, endpoint_id, code): the bank's own verified channel
     policy: int = sop.DEFAULT_POLICY     # what customers of this bank may choose (sop.POL_*)
     receipt_channel: object = None       # v0.5: callable(msisdn, text), an ordinary SMS to the inbox; never a code
+    wording: str | None = None           # 2.1: the bank's own code wording; None = the SIM's built-in wording
+    slot_keys: dict[bytes, bytes] = field(default_factory=dict)   # 2.1: box_pub -> slot key
 
     @property
     def public_key(self) -> bytes:
@@ -90,14 +96,24 @@ class Institution:
         return self.sign_activation(self.kges.activation_to_sign(reg.reg_id, hint, policy))
 
     def check_setup_proof(self, endpoint: bytes, key_version: int, sign_pub: bytes, box_pub: bytes,
-                          tag: bytes) -> bool:
-        """2.0: the setup code is checked here, by the bank, never by the platform. One try per code."""
+                          tag: bytes, slot_key: bytes = b"") -> bool:
+        """The setup code is checked here, by the bank, never by the platform. One try per code.
+        2.1: the proof is keyed by ECDH(box key, bank key) and the slot key, salted with the code."""
         code = self.setup_codes.pop((endpoint, key_version), None)
-        if code is None:
+        if code is None or len(slot_key) != 32:
             return False
-        k = crypto.slot_proof2_key(crypto.ecdh(self.key, box_pub), code)
-        return crypto.proof_ok(k, tag, sop.slot_proof2_message(endpoint, self.service_id, key_version,
-                                                               sign_pub, box_pub))
+        k = crypto.slot_proof3_key(crypto.ecdh(self.key, box_pub), slot_key, code)
+        return hmac.compare_digest(crypto.proof3(k, sop.slot_proof2_message(endpoint, self.service_id, key_version,
+                                                                            sign_pub, box_pub)), tag)
+
+    def use_own_wording(self, template: str | None) -> None:
+        """Use the bank's own wording on the code screen, e.g. "{code} is your code for {amount} to {payee}."
+        Up to 160 characters (70 in Bangla); {code} exactly once. None goes back to the SIM's built-in wording
+        (recommended: one SMS per code)."""
+        if template is not None:
+            sop.encode_wording(template)                  # validate now, not at the first payment
+        self.wording = template
+        self.kges.set_wording_mode(self.sender_id, "built_in" if template is None else "bank_wording")
 
     # ------------------------------------------------------------ OTP
     def new_otp(self, reference: int, digits: int = 6, ttl_s: int = 180, msisdn: str = "",
@@ -115,8 +131,23 @@ class Institution:
         ticket, hdr, box_pub = self.kges.prepare_otp(self.sender_id, msisdn, self.service_id)
         header = sop.SopHeader.decode(hdr)[0]
         body = sop.OtpBody(otp, ttl_s, amount_poisha, payee, reference).encode()
-        self.kges.deliver_prepared(self.sender_id, ticket, sop.box_seal(box_pub, header, body))
+        endpoint, key_version = self._endpoint_of(box_pub)
+        if self.wording is not None:
+            # The bank signs its wording with the code and the header, so the SIM shows only what this bank wrote.
+            body += sop.encode_wording(self.wording)
+            body += crypto.sign(self.key, sop.wording_signing_message(endpoint, self.service_id, key_version, hdr, body))
+        slot_key = self.slot_keys.get(box_pub)
+        if slot_key is None:
+            raise ValueError("no slot key for this SIM: setup not completed with this bank")
+        self.kges.deliver_prepared(self.sender_id, ticket, sop.box_seal(box_pub, header, body, slot_psk=slot_key))
         return otp
+
+    def _endpoint_of(self, box_pub: bytes) -> tuple[bytes, int]:
+        keys = list(self.current_keys.values()) + [k for d in self.pending_keys.values() for k in d.values()]
+        k = next((k for k in keys if k.box_pub == box_pub), None)
+        if k is None:
+            raise ValueError("unknown SIM key")
+        return k.endpoint_id, k.key_version
 
     def verify_entered_otp(self, reference: int, entered: str) -> bool:
         """Server-side checks (v0.3): known reference, not expired, single use, at most 3 attempts."""
@@ -183,11 +214,14 @@ class Institution:
             self.security_log.append(f"key for endpoint {ev['endpoint_id']} refused: no activation signed for it")
             return
         sign_pub, box_pub = bytes.fromhex(ev["sign_pub"]), bytes.fromhex(ev["box_pub"])
-        if not self.check_setup_proof(endpoint, ev["key_version"], sign_pub, box_pub, bytes.fromhex(ev["proof"])):
+        slot_key = bytes.fromhex(ev.get("slot_key") or "")
+        if not self.check_setup_proof(endpoint, ev["key_version"], sign_pub, box_pub, bytes.fromhex(ev["proof"]),
+                                      slot_key):
             self.security_log.append(f"setup for endpoint {ev['endpoint_id']} refused: setup proof did not check")
             self.kges.reject_slot(self.sender_id, endpoint, self.service_id)
             return
-        key = AccountKey(endpoint, sign_pub, ev["key_version"], box_pub)
+        key = AccountKey(endpoint, sign_pub, ev["key_version"], box_pub, slot_key=slot_key)
+        self.slot_keys[box_pub] = slot_key
         current = self.current_keys.get(ev["account_ref"])
         if current is None or current.endpoint_id == endpoint:
             self.current_keys[ev["account_ref"]] = key            # first setup, or a key rotation on the same endpoint

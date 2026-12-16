@@ -1,4 +1,4 @@
-"""Generate deterministic test vectors for protocol v1 and 2.0 (spec/PROTOCOL.md).
+"""Generate deterministic test vectors for protocol v1, 2.0 and 2.1 (spec/PROTOCOL.md).
 
 The Java Card applet and any third-party implementation must reproduce these
 bytes exactly. Run from the repository root:
@@ -127,6 +127,39 @@ def build() -> dict:
                        "tag": crypto.proof(proof_key, proof_msg).hex()},
         "unlock_signing_message": sop.unlock_signing_message(SIM_ID, SLOT, 47).hex(),
         "fraud_report_signing_message": sop.mo_signing_message(SIM_ID, SERVICE_ID, KEY_VERSION, fr_hdr, fr_body).hex(),
+    }
+
+    # protocol 2.1 (v0.6): hybrid post-quantum (SIM ECDH + per-SIM AES-256 key), MACs, bank wording
+    psk_master = bytes(range(0x80, 0xB0))                       # 48 bytes, TEST ONLY: the HSM master in production
+    sim_key = crypto.sim_psk(psk_master, SIM_ID)
+    slot_key = crypto.slot_psk(sim_key, SERVICE_ID, KEY_VERSION)
+    sealed3 = sop.box_seal(box_pub, hdr2, body, eph=mt_eph, slot_psk=slot_key)
+    shared_mt = crypto.ecdh(mt_eph, box_pub)
+    proof3_key = crypto.slot_proof3_key(crypto.ecdh(box, crypto.pub_bytes(inst)), slot_key, "48213977")
+    act_hdr = sop.SopHeader(sop.MsgType.ACTIVATE_SLOT, SLOT, 1, 1_796_540_400, SERVICE_ID, KEY_VERSION)
+    act_sig = bytes(range(64))                                   # placeholder signature: the MAC covers any bytes
+    act_plain = sop.plain(act_hdr, (0).to_bytes(2, "big") + crypto.pub_bytes(inst) + act_sig
+                          + sop.encode_hint("4821") + bytes([sop.DEFAULT_POLICY]))
+    fr_sig = bytes(range(64, 128))
+    fr_plain = fr_hdr + fr_body + fr_sig
+    w_body = body + sop.encode_wording("{code} is your code for {amount} to {payee}. Never share it.")
+    v["v21_hybrid"] = {
+        "note": "Protocol 2.1 (header version byte stays 2). HKDF/HMAC-SHA-384, AES-256-CCM. TEST KEYS ONLY.",
+        "psk_master": psk_master.hex(), "sim_psk": sim_key.hex(), "slot_psk": slot_key.hex(),
+        "otp_deliver": {"box_key": crypto.box_key3(shared_mt, slot_key, crypto.pub_bytes(mt_eph), box_pub).hex(),
+                        "message": sealed3.hex(), "length": len(sealed3)},
+        "slot_proof": {"key": proof3_key.hex(), "tag": crypto.proof3(proof3_key, proof_msg).hex()},
+        "activate": {"plain": act_plain.hex(), "with_mac": sop.with_mac(slot_key, SIM_ID, act_plain).hex(),
+                     "length": len(act_plain) + crypto.MAC_LEN},
+        "fraud_report": {"plain": fr_plain.hex(), "with_mac": sop.with_mac(slot_key, SIM_ID, fr_plain).hex(),
+                         "length": len(fr_plain) + crypto.MAC_LEN},
+        "wording": {"template": "{code} is your code for {amount} to {payee}. Never share it.",
+                    "encoded": sop.encode_wording("{code} is your code for {amount} to {payee}. Never share it.").hex(),
+                    "signing_message": sop.wording_signing_message(SIM_ID, SERVICE_ID, KEY_VERSION, hdr2.encode(),
+                                                                   w_body).hex(),
+                    "rendered": sop.render_wording("Demo Bank", "{code} is your code for {amount} to {payee}. "
+                                                   "Never share it.", "004817", "Tk 5,000.00", "ABC Store")},
+        "limits": {"otp_max_built_in": sop.OTP_MAX_BUILT_IN, "otp_max_bank_wording": sop.OTP_MAX_BANK_WORDING},
     }
     return v
 

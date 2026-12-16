@@ -30,7 +30,8 @@ class AppletTest {
     static final byte[] SIGN_PUB = hex("v20_sim_only.sign_pub");
     static final String CODE = Vectors.text("v20_sim_only.slot_proof.setup_code");
     /** Hybrid 2.1: the SIM's pre-shared key (lab value) and the slot's share of it. */
-    static final byte[] SIM_PSK = SotpCrypto.sha256("SecureOTP lab SIM psk".getBytes());
+    /** The Python reference's 2.1 test SIM key (v21_hybrid.sim_psk), so its sealed vectors open on this card. */
+    static final byte[] SIM_PSK = hex("v21_hybrid.sim_psk");
     static final byte[] PSK = SotpCrypto.slotPsk(SIM_PSK, SID, VER);
 
     final SotpCrypto.KeyPair root = SotpCrypto.KeyPair.generate();
@@ -52,6 +53,11 @@ class AppletTest {
 
     static byte[] sealed(int type, long counter, byte[] body) {
         return Sop.boxSeal(BOX_PUB, PSK, new Sop.Header(type, SLOT, counter, TS + counter), body, null);
+    }
+
+    static byte[] otpWithEph(long counter, byte[] ephScalar) {
+        return Sop.boxSeal(hex("v20_sim_only.box_pub"), PSK, new Sop.Header(Sop.OTP_DELIVER, SLOT, counter, 1796540400L),
+                new Sop.OtpBody("004817", 180, 500_000, "ABC Store", 7001).encode(), SotpCrypto.KeyPair.of(ephScalar));
     }
 
     static byte[] otp(long counter, String code, long poisha, String payee) {
@@ -155,8 +161,10 @@ class AppletTest {
         assertEquals(2, card.state(SLOT).status());
 
         card.user.choose("Show code").type("1234");
-        // The Python reference's 2.0 message (v20_sim_only.otp_deliver) no longer opens: 2.1 seals need the PSK too.
-        card.deliver(otp(42, "004817", 500_000, "ABC Store"));
+        // The Python reference's 2.1 hybrid-sealed vector, byte for byte (the 2.0 one no longer opens).
+        byte[] vector = hex("v21_hybrid.otp_deliver.message");
+        assertArrayEquals(otpWithEph(42, hex("v20_sim_only.otp_deliver.mt_eph_priv")), vector);
+        card.deliver(vector);
         List<String> s = card.user.screens();
         assertEquals("SecureOTP: Demo Bank payment code [Show code, Later, I didn't request this]", s.get(s.size() - 3));
         assertEquals("Demo Bank: pay Tk 5,000.00 to ABC Store. Enter your SecureOTP PIN to see your code.", s.get(s.size() - 2));

@@ -35,7 +35,8 @@ class World:
     def add_sim(self, msisdn: str, iccid: str, verbose: bool = False, eid: str | None = None) -> VirtualPhone:
         blob, sig = self.kges.signed_catalog()
         sim_id = sim_id_from_iccid(iccid, eid)
-        applet = SimApplet(sim_id, self.hsm.root_public, blob, sig)
+        # 2.1: personalisation writes the SIM's pre-shared key from the HSM into the card
+        applet = SimApplet(sim_id, self.hsm.root_public, blob, sig, sim_psk=self.kges.personalisation_psk(sim_id))
         phone = VirtualPhone(msisdn, applet, self.clock, verbose)
         self.smsc.attach(phone)
         self.kges.provision_sim(msisdn, sim_id)

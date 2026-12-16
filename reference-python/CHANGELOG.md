@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.6.0 (16 December 2026), protocol 2.1
+
+Brings the reference up to the Java code (commits 4d84615 and 8ca6ae7), so the two match again.
+
+Hybrid post-quantum (the project owner's choice: SIM keys + per-SIM AES-256 key)
+- `SoftHsm` keeps a 48-byte master and derives each SIM's 32-byte key (`sim_psk`, HMAC-SHA-384). `World.add_sim`
+  writes it into the card at personalisation (`Kges.personalisation_psk`); `SimApplet(..., sim_psk=...)`.
+- Each bank slot gets its own share (`crypto.slot_psk`, HKDF-SHA-384). Codes and every sealed MT message use
+  AES-256-CCM under HKDF-SHA-384(salt = slot key, ECDH): `sop.box_seal(..., slot_psk=...)`. The 2.0 seal (no
+  `slot_psk`) is kept only for the frozen 2.0 vectors; a 2.1 card drops it.
+- Setup proof: `crypto.slot_proof3_key` / `proof3` (HMAC-SHA-384, slot key mixed in). The bank receives its slot key
+  in `slot.activated` (`slot_key`) and needs it to check the proof and to seal codes end to end.
+- 16-byte MAC (`sop.with_mac` / `check_mac`) on ACTIVATE_SLOT and UNLOCK from the platform and on every MO message
+  from the card (SLOT_PROOF, FRAUD_REPORT, HANDOVER_RESPONSE). The platform drops an MO with a bad MAC
+  (`mo_rejected_bad_mac`) before checking its signature.
+
+Code wording chosen per bank
+- `Kges.set_wording_mode(sender, "built_in" | "bank_wording")`; `Institution.use_own_wording(template)`.
+- Bank wording: `sop.encode_wording` (160 ASCII or 70 Bangla characters, `{code}` exactly once, `{amount}`,
+  `{payee}`), signed by the bank over `sop.wording_signing_message`, carried after the OTP body. The card checks the
+  signature with the bank key from that slot's ACTIVATE, shows `<catalog name>: <wording>`, and drops the whole code
+  if the signature does not check. The platform refuses a message bigger than the bank's setting allows
+  (`OTP_MAX_BUILT_IN` 126, `OTP_MAX_BANK_WORDING` 352 bytes).
+
+Vectors and tests
+- New `v21_hybrid` section in `testvectors/vectors.json` (SIM and slot keys, hybrid-sealed OTP, setup proof, MACs on
+  ACTIVATE and FRAUD_REPORT, wording). All earlier sections are unchanged. The Java `VectorsTest` and `AppletTest`
+  reproduce them byte for byte; the applet opens the Python-sealed 2.1 OTP.
+- `tests/test_v06_hybrid_and_wording.py`: 14 tests. 109 tests in all.
+
 ## 0.5.1 (9 December 2026), protocol 2.0
 
 The last two open issues are settled (docs/OPEN_ISSUES.md #16 and #17).

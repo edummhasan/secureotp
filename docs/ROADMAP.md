@@ -1,6 +1,6 @@
 # Roadmap
 
-What the Java code does today, and what is next, in order. Python reference = `reference-python/` (v0.5.1).
+What the Java code does today, and what is next, in order. Python reference = `reference-python/` (v0.6.0, protocol 2.1).
 
 ## Done (0.6.0, 9 December 2026)
 
@@ -56,10 +56,15 @@ What the Java code does today, and what is next, in order. Python reference = `r
 - docs/SECURITY_PQ_AI.md: threat table, what is not post-quantum yet, AI-driven attacks, patent note.
 - 47 tests run locally (plus the SoftHSM2 test in CI).
 
+## Done (16 December 2026): Python reference on protocol 2.1
+
+- `reference-python/` 0.6.0: hybrid keys, MACs and per-bank wording, matching the Java code. 109 Python tests.
+- Frozen `v21_hybrid` vectors; `VectorsTest` (15) and `AppletTest` reproduce them byte for byte.
+
 ## Next, in order
 
 1. **Post-quantum follow-ups** (docs/SECURITY_PQ_AI.md section 3): hybrid ML-KEM TLS for the bank API, LMS for
-   the catalog root, 2.1 in the Python reference and frozen 2.1 vectors, fixed-length padding.
+   the catalog root, fixed-length padding.
 2. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu
    "Add a bank or service", the SMS keyword route, settings for alert style, screen time and code format,
    Bangla screens (#20).

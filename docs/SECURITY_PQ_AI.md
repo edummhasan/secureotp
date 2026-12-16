@@ -45,7 +45,7 @@ on the 3 card models in tier 2a).
 | Bank-to-platform link | TLS (planned) | harvest-now of slot PSKs in transit | **hybrid ML-KEM TLS** (X25519MLKEM768) for the bank API, mutual TLS |
 | Platform HSM | SoftHSM2 / PKCS#11 | none for the PSK (symmetric) | ML-DSA for platform-to-bank webhooks once the HSM supports FIPS 204 |
 | PSK delivery to the SIM | lab APDU (INS 20 P1=07) | lab only | production: wrapped by the HSM for the personalisation bureau, or SCP03 (AES-256) |
-| Python reference and frozen vectors | protocol 2.0 | Java no longer matches the 2.0 OTP message vector | port 2.1 to the reference and freeze 2.1 vectors |
+| Python reference and frozen vectors | protocol 2.1 (reference 0.6.0, `v21_hybrid` vectors) | none: Java and Python agree byte for byte | done 16 December 2026 |
 
 ## 4. AI-driven attacks
 

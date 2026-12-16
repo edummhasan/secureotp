@@ -8,7 +8,13 @@ specification the Java Card code must match. It receives the same ENVELOPE
 Protocol 2.0 (v0.5): every key of the customer lives here and nowhere else. The card derives each slot's
 signing key and receiving ("box") key from its own card secret; only the public halves ever leave it.
 Messages arrive by SMS-PP data download (TP-PID 7F, class 2), which the handset gives to the SIM and never
-stores in its Messages inbox. One SecureOTP PIN unlocks every code from every bank, and codes are wiped
+stores in its Messages inbox. Protocol 2.1 (hybrid post-quantum): the card also holds a 256-bit pre-shared key, loaded at personalisation from the
+platform HSM. Every slot key needs both it and the card's own ECDH key: sealed messages use AES-256-CCM under
+HKDF-SHA-384(salt = slot psk, ECDH), and every plain message to the card (ACTIVATE_SLOT, UNLOCK) and every message
+from it carries a 16-byte HMAC-SHA-384 MAC under the slot's share of that key.
+A bank may also send its own wording with each code (signed by the bank, at most 160 characters); the card checks
+the bank's signature and always puts the bank's catalog name in front.
+One SecureOTP PIN unlocks every code from every bank, and codes are wiped
 from the card a few minutes after they arrive (5 by default, or 10).
 
 SecureOTP delivers and shows OTPs only. Payment confirmation is done by the bank in its own systems.
@@ -90,6 +96,7 @@ class Pending:
     expires_at: int
     received_at: int = 0
     status: str = "new"          # new | shown | expired | reported
+    wording: str | None = None   # 2.1: the bank's own signed wording, if it sent one
 
     @property
     def is_payment(self) -> bool:
@@ -122,7 +129,7 @@ class SimApplet:
     """One SIM card with the SecureOTP applet installed."""
 
     def __init__(self, sim_id: bytes, trust_anchor_pub: bytes, catalog_blob: bytes, catalog_sig: bytes,
-                 short_code: str = "16999"):
+                 short_code: str = "16999", sim_psk: bytes | None = None):
         if not crypto.verify(trust_anchor_pub, crypto.CTX_CATALOG + catalog_blob, catalog_sig):
             raise ValueError("institution catalog signature invalid")
         self.sim_id = sim_id
@@ -132,6 +139,9 @@ class SimApplet:
         # persistent (EEPROM/flash)
         self._card_secret = os.urandom(32)
         self._storage_key = crypto.derive_storage_key(self._card_secret)
+        # 2.1: the per-SIM pre-shared key from the platform HSM, written at personalisation (lab: INS 20 P1=07).
+        # Without it the card accepts nothing: every key needs it.
+        self._sim_psk = sim_psk
         self._table = bytearray(MAX_SLOTS * RECORD_LEN)
         for i in range(MAX_SLOTS):
             self._write(i, Record())
@@ -143,6 +153,7 @@ class SimApplet:
         self.lang = "en"                                   # "en" or "bn"; set from the SIM menu
         self.settings = Settings()                         # persistent, 4 bytes on the card
         self._policy = bytearray([sop.DEFAULT_POLICY]) * MAX_SLOTS   # bank display policy per slot
+        self._bank_pubs: dict[int, bytes] = {}             # catalog index -> bank public key (from ACTIVATE)
         self.debug_log: list[str] = []
 
     # ------------------------------------------------------------ storage
@@ -178,6 +189,14 @@ class SimApplet:
 
     def _slot_box_ecdh(self, service_id: int, key_version: int, peer_pub: bytes) -> bytes:
         return crypto.ecdh(crypto.derive_box_key(self._card_secret, service_id, key_version), peer_pub)
+
+    def _slot_psk(self, service_id: int, key_version: int) -> bytes | None:
+        return None if self._sim_psk is None else crypto.slot_psk(self._sim_psk, service_id, key_version)
+
+    def _mac_ok(self, msg: bytes, service_id: int, key_version: int) -> bytes | None:
+        """2.1: strip and check the MAC of a plain MT message; None if it does not verify."""
+        k = self._slot_psk(service_id, key_version)
+        return None if k is None else sop.check_mac(k, self.sim_id, msg)
 
     def holds_secret_for(self, service_id: int, key_version: int) -> bool:
         return True
@@ -280,7 +299,12 @@ class SimApplet:
             self.debug_log.append("message for inactive slot")
             return None, None
         sid, ver = rec.service_id, rec.key_version
-        _, body = sop.box_open(lambda peer: self._slot_box_ecdh(sid, ver, peer), self._slot_box_public(sid, ver), msg)
+        psk = self._slot_psk(sid, ver)
+        if psk is None:
+            self.debug_log.append("no SIM key: dropped")
+            return None, None
+        _, body = sop.box_open(lambda peer: self._slot_box_ecdh(sid, ver, peer), self._slot_box_public(sid, ver), msg,
+                               slot_psk=psk)
         if body is None:
             self.debug_log.append("tag invalid: dropped")
             return None, None
@@ -298,6 +322,10 @@ class SimApplet:
     # ------------------------------------------------------------ activation (each bank; the first one sets the PIN)
     def _on_activate(self, msg: bytes, header: sop.SopHeader, ui) -> None:
         sid, ver, slot = header.service_id, header.key_version, header.slot
+        msg = self._mac_ok(msg, sid, ver)               # 2.1: only the platform holding this SIM's key can send it
+        if msg is None:
+            self.debug_log.append("ACTIVATE MAC invalid: ignored")
+            return
         _, body = sop.split(msg)
         if len(body) != 136:
             self.debug_log.append("bad ACTIVATE")
@@ -334,21 +362,26 @@ class SimApplet:
         # PENDING until the bank confirms with SLOT_STATUS: never say "added" before that (v0.3).
         self._write(slot, Record(sid, ST_PENDING, ver, header.counter, name_index, crypto.key_hash16(inst_pub)))
         self._policy[slot] = policy
+        self._bank_pubs[name_index] = inst_pub            # 2.1: to check a bank's own wording later
         sign_pub, box_pub = self._slot_sign_public(sid, ver), self._slot_box_public(sid, ver)
         # The proof is keyed by ECDH(box key, bank key) salted with the setup code: only the bank can check it,
         # and it binds both public keys, so nobody on the way can swap them (closes the 1.x first-key gap).
-        k = crypto.slot_proof2_key(self._slot_box_ecdh(sid, ver, inst_pub), code)
-        tag = crypto.proof(k, sop.slot_proof2_message(self.sim_id, sid, ver, sign_pub, box_pub))
+        # 2.1: the slot's pre-shared key is mixed in, so the proof also needs this SIM's HSM key.
+        k = crypto.slot_proof3_key(self._slot_box_ecdh(sid, ver, inst_pub), self._slot_psk(sid, ver), code)
+        tag = crypto.proof3(k, sop.slot_proof2_message(self.sim_id, sid, ver, sign_pub, box_pub))
         ui.display_text(self.t("setup_sent", bank=name))
         self._send(ui, sop.plain(sop.SopHeader(sop.MsgType.SLOT_PROOF, slot, header.counter, header.timestamp),
-                                 sign_pub + box_pub + tag))
+                                 sign_pub + box_pub + tag), self._read(slot))
 
     def _on_unlock(self, msg: bytes, header: sop.SopHeader, ui) -> None:
         """2.0: a bank this card already trusts, having re-verified the customer, lets them choose a new PIN.
         The PIN never leaves the card; the bank only signs permission."""
         rec = self._read(header.slot)
+        if rec.status not in (ST_ACTIVE, ST_COOLING) or (msg := self._mac_ok(msg, rec.service_id, rec.key_version)) is None:
+            self.debug_log.append("UNLOCK refused")
+            return
         _, body = sop.split(msg)
-        if rec.status not in (ST_ACTIVE, ST_COOLING) or len(body) != 129 or header.counter <= rec.counter:
+        if len(body) != 129 or header.counter <= rec.counter:
             self.debug_log.append("UNLOCK refused")
             return
         inst_pub, sig = body[:65], body[65:]
@@ -398,10 +431,34 @@ class SimApplet:
             self._write(header.slot, Record(status=ST_REVOKED))
             ui.display_text(self.t("removed", bank=name))
             return
+        wording = None
+        if len(body) < 18 or len(body) < sop.otp_body_length(body):
+            return
+        if len(body) > sop.otp_body_length(body):
+            # The bank's own wording: shown only if signed by this slot's bank, else the whole code is dropped.
+            wording = self._check_wording(rec, msg, body)
+            if wording is None:
+                self.debug_log.append("bank wording not signed by this bank: dropped")
+                return
+            body = body[:sop.otp_body_length(body)]
         parsed = sop.OtpBody.decode(body)
-        p = Pending(header.msg_type, header.slot, header.counter, parsed, header.timestamp + parsed.ttl_s, ui.now())
+        p = Pending(header.msg_type, header.slot, header.counter, parsed, header.timestamp + parsed.ttl_s, ui.now(),
+                    wording=wording)
         self._pending[(header.slot, header.counter)] = p
         self._offer(p, ui)
+
+    def _check_wording(self, rec: Record, msg: bytes, body: bytes) -> str | None:
+        """Bank wording after the OTP body: enc(1) len(1) text || ECDSA by the slot's bank over
+        "SOTP-WORDING" || sim_id || sid || ver || header || body-and-wording. The bank's key came in its ACTIVATE."""
+        parts = sop.check_wording(body)
+        inst_pub = self._bank_pubs.get(rec.name_index)
+        if parts is None or inst_pub is None or crypto.key_hash16(inst_pub) != rec.inst_hash:
+            return None
+        signed, wording, sig = parts
+        if not crypto.verify(inst_pub, sop.wording_signing_message(self.sim_id, rec.service_id, rec.key_version,
+                                                                   msg[:sop.HEADER_LEN], signed), sig):
+            return None
+        return sop.decode_wording(wording)
 
     def _offer(self, p: Pending, ui, from_menu: bool = False) -> None:
         """First contact with a request, shaped by the customer's alert setting (v0.4):
@@ -483,6 +540,11 @@ class SimApplet:
         if not ok:
             return ok
         code = screens.group_code(b.otp) if self.settings.grouped else b.otp
+        if p.wording is not None:                 # the bank's own signed wording, after the bank's catalog name
+            ui.display_text(f"{name}: " + p.wording.replace("{code}", code).replace("{amount}", amount)
+                            .replace("{payee}", b.payee), clear_after=self.settings.clear_after)
+            p.status = "shown"
+            return True
         ui.display_text(self.t("code_payment", code=code, amount=amount, payee=b.payee, bank=name) if b.amount_poisha
                         else self.t("code", code=code, bank=name), clear_after=self.settings.clear_after)
         p.status = "shown"
@@ -497,7 +559,7 @@ class SimApplet:
         body = bytes([1]) + struct.pack(">I", p.body.reference)
         sig = self._slot_sign(rec.service_id, rec.key_version,
                               sop.mo_signing_message(self.sim_id, rec.service_id, rec.key_version, hdr, body))
-        self._send(ui, hdr + body + sig)
+        self._send(ui, hdr + body + sig, rec)
 
     # ------------------------------------------------------------ move to a new SIM / phone (old endpoint)
     def _on_handover(self, msg: bytes, header: sop.SopHeader, ui) -> None:
@@ -520,7 +582,7 @@ class SimApplet:
         # The service stays on this endpoint until the bank confirms the move with SLOT_STATUS MOVED (v0.3).
         ui.display_text(self.t("move_sent" if decision == sop.Decision.APPROVE else "move_blocked", bank=name))
         self._send(ui, sop.plain(sop.SopHeader(sop.MsgType.HANDOVER_RESPONSE, header.slot, header.counter, 0),
-                                 bytes([decision]) + sig))
+                                 bytes([decision]) + sig), rec)
 
     # ------------------------------------------------------------ Pending requests menu
     def _refresh(self, ui) -> list[Pending]:
@@ -635,5 +697,8 @@ class SimApplet:
         ui.display_text(self.t("saved"))
 
     # ------------------------------------------------------------ MO
-    def _send(self, ui, sop_message: bytes) -> None:
+    def _send(self, ui, sop_message: bytes, rec: Record | None = None) -> None:
+        """2.1: every SOP message from the card carries a MAC under its slot's pre-shared key."""
+        if rec is not None:
+            sop_message = sop.with_mac(self._slot_psk(rec.service_id, rec.key_version), self.sim_id, sop_message)
         ui.send_short_message(tpdu.submit_tpdus(self.short_code, sop_message))
