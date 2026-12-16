@@ -13,6 +13,7 @@ import bd.secureotp.smppsim.PcscChannel;
  * Where a lab SIM comes from, chosen without changing code:
  * <pre>
  *   -Dsotp.card=jcardsim            the applet in jCardSim (default)
+ *   -Dsotp.card=uicc                the SIM Toolkit applet in the simulated UICC (uicc.toolkit, ENVELOPE/FETCH)
  *   -Dsotp.card=pcsc                the first PC/SC reader with a card
  *   -Dsotp.card=pcsc:Identiv        the reader whose name contains "Identiv"
  * </pre>
@@ -37,6 +38,11 @@ public final class Cards {
         return spec().startsWith("pcsc");
     }
 
+    /** A card for further subscribers: one real card is enough, the rest are simulated (uicc stays uicc). */
+    public static ApduChannel virtual() {
+        return spec().equals("uicc") ? SimCard.uicc() : SimCard.jcardsim();
+    }
+
     /** Opens the card named by {@code -Dsotp.card}, with the SecureOTP applet selected. */
     public static ApduChannel open() {
         ApduChannel c = openRaw();
@@ -54,7 +60,8 @@ public final class Cards {
     private static ApduChannel openRaw() {
         String spec = spec();
         if (spec.equals("jcardsim")) return SimCard.jcardsim();
-        if (!spec.startsWith("pcsc")) throw new IllegalArgumentException("sotp.card must be jcardsim, pcsc or pcsc:<reader name part>");
+        if (spec.equals("uicc")) return SimCard.uicc();
+        if (!spec.startsWith("pcsc")) throw new IllegalArgumentException("sotp.card must be jcardsim, uicc, pcsc or pcsc:<reader name part>");
         String reader = spec.startsWith("pcsc:") ? spec.substring(5) : null;
         reinstallIfConfigured();
         try {

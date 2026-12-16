@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>bd.secureotp</groupId>
+    <artifactId>secureotp-parent</artifactId>
+    <version>0.6.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>sotp-uicc-sim</artifactId>
+  <name>SecureOTP UICC toolkit simulator</name>
+  <description>
+    SIM Toolkit on the PC: a source-compatible subset of the ETSI TS 102 241 uicc.toolkit API (package uicc.toolkit)
+    and a simulated card OS / toolkit framework on top of jCardSim (UiccSimulator). It lets the SecureOTP toolkit shell
+    compile in Maven and run with real ENVELOPE, FETCH and TERMINAL RESPONSE APDUs before any SIM is bought.
+    Never goes into a CAP file: on a card the vendor's framework provides uicc.toolkit.
+  </description>
+
+  <properties>
+    <!-- Same level as the applet, which compiles against this API. -->
+    <maven.compiler.release>8</maven.compiler.release>
+    <!-- The tests are plain Java 17. -->
+    <maven.compiler.testRelease>17</maven.compiler.testRelease>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.klinec</groupId>
+      <artifactId>jcardsim</artifactId>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <compilerArgs><arg>-Xlint:-options</arg></compilerArgs>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

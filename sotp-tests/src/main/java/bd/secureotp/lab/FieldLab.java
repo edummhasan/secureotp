@@ -64,7 +64,7 @@ public final class FieldLab implements AutoCloseable {
         String msisdn = msisdn(phone);
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
-        SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : SimCard.jcardsim(), simId,
+        SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : Cards.virtual(), simId,
                 platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         VirtualPhoneBridge radio = new VirtualPhoneBridge(host, 4246 + phone, t -> {

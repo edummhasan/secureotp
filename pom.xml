@@ -17,6 +17,7 @@
 
   <modules>
     <module>sotp-protocol</module>
+    <module>sotp-uicc-sim</module>
     <module>sotp-applet</module>
     <module>sotp-platform</module>
     <module>sotp-mockbank</module>
@@ -55,6 +56,11 @@
       <dependency>
         <groupId>bd.secureotp</groupId>
         <artifactId>sotp-mockbank</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>bd.secureotp</groupId>
+        <artifactId>sotp-uicc-sim</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

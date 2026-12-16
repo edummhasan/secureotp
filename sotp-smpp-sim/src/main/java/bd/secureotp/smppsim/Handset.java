@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 
 import bd.secureotp.protocol.Hex;
@@ -18,6 +20,10 @@ import bd.secureotp.protocol.Tpdu;
  *   <li>when the SIM answers 91 xx it fetches the proactive command, shows it to the person, and returns
  *       a TERMINAL RESPONSE; SEND SHORT MESSAGE goes to the network;</li>
  *   <li>the SIM menu entry and the clock (timer expiration) are ENVELOPEs too.</li>
+ *   <li>TIMER MANAGEMENT starts a terminal timer; {@link #advance(int)} then sends TIMER EXPIRATION when it runs out,
+ *       as a phone does for a real SIM Toolkit applet (the lab applet, which never starts a timer, gets the elapsed
+ *       time instead);</li>
+ *   <li>SET UP MENU (after {@link #powerOn()}) is remembered as the phone's SIM menu.</li>
  * </ul>
  */
 public final class Handset {
@@ -27,6 +33,11 @@ public final class Handset {
     private Consumer<byte[]> network = t -> {};
     private final List<String> inbox = new ArrayList<>();
     private final String smscAddress;
+    private final Map<Integer, Integer> timers = new TreeMap<>();      // terminal timers: id -> seconds left
+    private final Map<Integer, Integer> timerStart = new TreeMap<>();  // id -> seconds it was started with
+    private boolean timersUsed;
+    private final Map<Integer, String> simMenu = new LinkedHashMap<>();
+    private Consumer<byte[]> commandTrace = c -> {};
 
     public Handset(String msisdn, ApduChannel card, HandsetUser user) {
         this(msisdn, card, user, "+8801700000000");
@@ -48,6 +59,21 @@ public final class Handset {
         this.network = moToNetwork;
     }
 
+    /** Sees every proactive command the phone fetches (for tests that compare cards). */
+    public void traceCommands(Consumer<byte[]> trace) {
+        this.commandTrace = trace;
+    }
+
+    /** The SIM menu from SET UP MENU (item id to text); empty until {@link #powerOn()} with a toolkit SIM. */
+    public synchronized Map<Integer, String> simMenu() {
+        return new LinkedHashMap<>(simMenu);
+    }
+
+    /** Switch-on: TERMINAL PROFILE, after which a toolkit SIM sends SET UP MENU. */
+    public synchronized int powerOn() {
+        return run(Hex.decode("801000000AFFFFFFFF7F0000DFFF00"));
+    }
+
     public synchronized List<String> inbox() {
         return new ArrayList<>(inbox);
     }
@@ -67,14 +93,42 @@ public final class Handset {
         run(Hex.decode("80C2000009D30782020181900101"));
     }
 
-    /** Time passes: TIMER EXPIRATION envelope with the elapsed time (lab simplification of TIMER MANAGEMENT). */
+    /**
+     * Time passes. With a SIM that started terminal timers (TIMER MANAGEMENT), each timer that runs out gets its
+     * TIMER EXPIRATION envelope, in order, and the SIM may start it again. With the lab applet, which keeps no
+     * terminal timer, one TIMER EXPIRATION envelope carries the elapsed time (lab simplification).
+     */
     public synchronized void advance(int seconds) {
+        if (timersUsed) {
+            int left = seconds;
+            while (!timers.isEmpty()) {
+                Map.Entry<Integer, Integer> next = timers.entrySet().stream().min(Map.Entry.comparingByValue()).get();
+                int due = next.getValue();
+                if (due > left) break;
+                left -= due;
+                timers.replaceAll((id, s) -> s - due);
+                int id = next.getKey();
+                timers.remove(id);
+                run(Hex.concat(Hex.decode("80C200000ED70C82028281A401"), new byte[] {(byte) id}, Hex.decode("A503"),
+                        bcdTime(timerStart.getOrDefault(id, due))));
+            }
+            int rest = left;
+            timers.replaceAll((id, s) -> s - rest);
+            return;
+        }
         while (seconds > 0) {
             int s = Math.min(seconds, 9 * 3600);
-            int h = s / 3600, m = (s % 3600) / 60, sec = s % 60;
-            run(Hex.concat(Hex.decode("80C200000ED70C82028281A40101A503"), new byte[] {swapBcd(h), swapBcd(m), swapBcd(sec)}));
+            run(Hex.concat(Hex.decode("80C200000ED70C82028281A40101A503"), bcdTime(s)));
             seconds -= s;
         }
+    }
+
+    private static byte[] bcdTime(int s) {
+        return new byte[] {swapBcd(s / 3600), swapBcd((s % 3600) / 60), swapBcd(s % 60)};
+    }
+
+    private static int fromBcd(byte b) {
+        return (b & 0x0F) * 10 + ((b >> 4) & 0x0F);
     }
 
     private static byte swapBcd(int v) {
@@ -88,7 +142,9 @@ public final class Handset {
         while ((sw & 0xFF00) == 0x9100) {
             byte[] cmd = card.transmit(new byte[] {(byte) 0x80, 0x12, 0, 0, (byte) (sw & 0xFF)});
             if (sw(cmd) != 0x9000) throw new IllegalStateException(String.format("FETCH failed: %04X", sw(cmd)));
-            byte[] tr = handle(Hex.slice(cmd, 0, cmd.length - 2));
+            byte[] c = Hex.slice(cmd, 0, cmd.length - 2);
+            commandTrace.accept(c);
+            byte[] tr = handle(c);
             r = card.transmit(Hex.concat(new byte[] {(byte) 0x80, 0x14, 0, 0, (byte) tr.length}, tr));
             sw = sw(r);
         }
@@ -114,6 +170,8 @@ public final class Handset {
         String alpha = null;
         int min = 0, max = 0;
         byte[] tpdu = null;
+        int timerId = -1;
+        byte[] timerValue = null;
         LinkedHashMap<Integer, String> items = new LinkedHashMap<>();
         while (p < end) {
             int tag = c[p] & 0x7F;
@@ -131,6 +189,8 @@ public final class Handset {
                 case 0x0F -> items.put(val[0] & 0xFF, decodeAlpha(Hex.slice(val, 1, val.length)));
                 case 0x11 -> { min = val[0] & 0xFF; max = val[1] & 0xFF; }
                 case 0x0B -> tpdu = val;
+                case 0x24 -> timerId = val[0] & 0xFF;
+                case 0x25 -> timerValue = val;
                 default -> { }
             }
             p = v + l;
@@ -168,6 +228,27 @@ public final class Handset {
             case 0x13 -> { // SEND SHORT MESSAGE
                 network.accept(tpdu);
                 tr.writeBytes(new byte[] {(byte) 0x83, 1, 0x00});
+            }
+            case 0x25 -> { // SET UP MENU
+                simMenu.clear();
+                simMenu.putAll(items);
+                tr.writeBytes(new byte[] {(byte) 0x83, 1, 0x00});
+            }
+            case 0x27 -> { // TIMER MANAGEMENT: 00 start, 01 deactivate, 02 get current value
+                timersUsed = true;
+                int q = qualifier & 0x03;
+                if (q == 0 && timerValue != null) {
+                    int secs = fromBcd(timerValue[0]) * 3600 + fromBcd(timerValue[1]) * 60 + fromBcd(timerValue[2]);
+                    timers.put(timerId, secs);
+                    timerStart.put(timerId, secs);
+                    tr.writeBytes(new byte[] {(byte) 0x83, 1, 0x00, (byte) 0xA4, 1, (byte) timerId});
+                } else if (timers.containsKey(timerId)) {
+                    int left = q == 1 ? timers.remove(timerId) : timers.get(timerId);
+                    tr.writeBytes(new byte[] {(byte) 0x83, 1, 0x00, (byte) 0xA4, 1, (byte) timerId, (byte) 0xA5, 3});
+                    tr.writeBytes(bcdTime(left));
+                } else {
+                    tr.writeBytes(new byte[] {(byte) 0x83, 2, 0x24, 0x00});   // action in contradiction with timer state
+                }
             }
             default -> tr.writeBytes(new byte[] {(byte) 0x83, 1, 0x30});   // command beyond terminal's capabilities
         }

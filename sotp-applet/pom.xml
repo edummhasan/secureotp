@@ -12,9 +12,10 @@
   <name>SecureOTP SIM applet (Java Card)</name>
   <description>
     The SIM applet. src/main/java is plain Java Card 3.0.5 Classic code (no int, no String, no long) and runs in
-    jCardSim for the tests. src/toolkit/java is the ETSI uicc.toolkit shell, built only into the CAP file by build.xml
-    with the SIM vendor's toolkit export files. Its tests live in sotp-tests (AppletTest), so this project stays
-    pure Java 8 / Java Card and imports into Eclipse without mixed compliance levels.
+    jCardSim for the tests. src/toolkit/java is the ETSI uicc.toolkit shell: Maven compiles it against the uicc.toolkit
+    API of sotp-uicc-sim and the tests run it in the toolkit simulator (UiccSimulator); build.xml builds it into the CAP
+    file against the official toolkit export files. Tests live in sotp-tests, so this project stays pure Java 8 /
+    Java Card and imports into Eclipse without mixed compliance levels.
   </description>
 
   <properties>
@@ -29,13 +30,19 @@
       <artifactId>jcardsim</artifactId>
       <scope>provided</scope>
     </dependency>
-
+    <dependency>
+      <!-- uicc.toolkit API for compiling src/toolkit/java; the SIM's toolkit framework provides it at run time. -->
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-uicc-sim</artifactId>
+      <scope>provided</scope>
+    </dependency>
   </dependencies>
 
   <build>
     <plugins>
       <plugin>
-        <!-- src/probe/java: the card compatibility probe applet (own CAP, ant probe-cap), compiled here for jCardSim -->
+        <!-- src/probe/java: the card compatibility probe applet (own CAP, ant probe-cap); src/toolkit/java: the SIM
+             Toolkit shell (ant cap). Both compiled here for jCardSim and the toolkit simulator. -->
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>build-helper-maven-plugin</artifactId>
         <version>3.6.0</version>
@@ -45,7 +52,7 @@
             <phase>generate-sources</phase>
             <goals><goal>add-source</goal></goals>
             <configuration>
-              <sources><source>src/probe/java</source></sources>
+              <sources><source>src/probe/java</source><source>src/toolkit/java</source></sources>
             </configuration>
           </execution>
         </executions>

@@ -25,6 +25,8 @@ jobs:
           echo "SOFTHSM2_LIB=/usr/lib/softhsm/libsofthsm2.so" >> "$GITHUB_ENV"
       - name: Build and test (all modules, SoftHSM2 included)
         run: mvn -B install
+      - name: Same journeys on the SIM Toolkit applet (uicc.toolkit shell in the simulated UICC)
+        run: mvn -B test -pl sotp-tests -Dsotp.card=uicc
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -73,6 +75,8 @@ jobs:
         run: lab/virtual-gsm/run-lab.sh 2
       - name: Journeys over the network
         run: SOTP_VGSM=1 mvn -B install -Dtest=VirtualGsmTest -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Journeys over the network with the SIM Toolkit applet
+        run: SOTP_VGSM=1 mvn -B test -pl sotp-tests -Dtest=VirtualGsmTest -Dsotp.card=uicc
       - name: Network logs
         if: always()
         uses: actions/upload-artifact@v4

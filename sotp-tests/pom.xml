@@ -37,6 +37,10 @@
       <artifactId>sotp-smpp-sim</artifactId>
     </dependency>
     <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-uicc-sim</artifactId>
+    </dependency>
+    <dependency>
       <groupId>com.klinec</groupId>
       <artifactId>jcardsim</artifactId>
     </dependency>

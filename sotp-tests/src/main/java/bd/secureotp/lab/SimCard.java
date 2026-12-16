@@ -6,6 +6,8 @@ import com.licel.jcardsim.smartcardio.CardSimulator;
 import com.licel.jcardsim.utils.AIDUtil;
 
 import bd.secureotp.applet.SecureOtpApplet;
+import bd.secureotp.applet.SecureOtpToolkitApplet;
+import bd.secureotp.uiccsim.UiccSimulator;
 import bd.secureotp.protocol.Hex;
 import bd.secureotp.protocol.Tpdu;
 import bd.secureotp.smppsim.ApduChannel;
@@ -19,6 +21,8 @@ import javacard.framework.AID;
  */
 public final class SimCard implements ApduChannel {
     public static final String AID_HEX = "F0534F545001";
+    /** The SIM Toolkit applet's AID and TAR, as in build.xml (ant cap) and the OTA command packets. */
+    public static final String TOOLKIT_AID_HEX = "F0534F545002", TAR_HEX = "534F54";
     private final ApduChannel card;
 
     /** The applet in jCardSim. */
@@ -48,6 +52,18 @@ public final class SimCard implements ApduChannel {
         sim.installApplet(aid, SecureOtpApplet.class, params, (short) 0, (byte) params.length);
         sim.selectApplet(aid);
         return apdu -> sim.transmitCommand(new CommandAPDU(apdu)).getBytes();
+    }
+
+    /**
+     * A fresh simulated UICC with the SIM Toolkit applet (the toolkit shell around the same applet logic): the phone
+     * talks to it only through ENVELOPE, FETCH and TERMINAL RESPONSE, and the applet answers through uicc.toolkit,
+     * as on a real SIM. The lab personalisation APDUs still go to the applet's process().
+     */
+    public static ApduChannel uicc() {
+        UiccSimulator u = new UiccSimulator();
+        AID aid = u.install(TOOLKIT_AID_HEX, SecureOtpToolkitApplet.class, TAR_HEX);
+        u.select(aid);
+        return u::transmit;
     }
 
     private void put(int p1, int p2, byte[] data) {

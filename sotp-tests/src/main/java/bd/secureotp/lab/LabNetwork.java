@@ -61,7 +61,7 @@ public final class LabNetwork implements AutoCloseable {
     public Subscriber addSubscriber(String msisdn, String iccid, HandsetUser user) {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
-        SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : SimCard.jcardsim(), simId,
+        SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : Cards.virtual(), simId,
                 platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         smsc.attach(h);

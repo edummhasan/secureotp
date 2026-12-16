@@ -21,6 +21,7 @@ One-time codes delivered to the SIM card, not the SMS inbox. Protocol 2.0 (desig
 | `sotp-applet` | The SIM applet (Java Card 3.0.5) and `build.xml` for CAP files |
 | `sotp-platform` | The SecureOTP platform, HSM interface, SMPP client |
 | `sotp-mockbank` | A fictional bank |
+| `sotp-uicc-sim` | SIM Toolkit simulator: our `uicc.toolkit` API copy and a simulated UICC on jCardSim (docs/STK_SIMULATOR.md) |
 | `sotp-smpp-sim` | Lab SMSC (SMPP server) and virtual handsets |
 | `sotp-tests` | Applet tests in jCardSim, end-to-end tests, `LabDemo`, field lab (`FieldLabDemo`, `CardProbe`, `CardBenchmark`) |
 | `lab/virtual-gsm` | Virtual GSM network (Osmocom, no radio): scripts, configs, lab patches, Docker image |
