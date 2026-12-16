@@ -30,6 +30,11 @@ public final class PcscChannel implements ApduChannel, AutoCloseable {
         if (sw != 0x9000) throw new CardException(String.format("SELECT failed: %04X", sw));
     }
 
+    /** The card's answer to reset, in hex: identifies the card model in reports. */
+    public String atr() {
+        return bd.secureotp.protocol.Hex.encode(card.getATR().getBytes());
+    }
+
     @Override
     public byte[] transmit(byte[] apdu) {
         try {

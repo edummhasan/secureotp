@@ -1,0 +1,40 @@
+! Virtual phone (OsmocomBB "mobile") with a built-in test SIM, on the virtual air interface via virtphy.
+! start-phone.sh fills in @N@ (phone index), @IMSI@, @RUN@, @BIND@ and @VTYPORT@.
+line vty
+ no login
+ bind @BIND@ @VTYPORT@
+no gps enable
+no hide-default
+ms 1
+ layer2-socket @RUN@/l2_@N@
+ sap-socket @RUN@/sap_@N@
+ mncc-socket @RUN@/mncc_@N@
+ mncc-handler dummy
+ sim test
+ network-selection-mode auto
+ imei 35000000000000@N@ 0
+ imei-fixed
+ no emergency-imsi
+ sms-service-center 8801700000000
+ tx-power auto
+ no simulated-delay
+ location-updating
+ neighbour-measurement
+ support
+  sms
+  no a5/1
+  no a5/2
+  p-gsm
+  e-gsm
+  r-gsm
+  dcs
+  class-dcs 1
+  channel-capability sdcch+tchf+tchh
+  full-speech-v1
+  min-rxlev -106
+ test-sim
+  imsi @IMSI@
+  ki comp128 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  no barred-access
+  rplmn 001 01
+ no shutdown

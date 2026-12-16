@@ -55,7 +55,7 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 ## 4. Run the tests
 
 - All of them: right-click `secureotp-parent` > **Run As > Maven build...**, Goals `install`, **Run**.
-  The Console ends with `BUILD SUCCESS`. 77 tests run (`Pkcs11HsmTest` is skipped unless SoftHSM2 is installed):
+  The Console ends with `BUILD SUCCESS`. 86 tests run (`Pkcs11HsmTest` is skipped unless SoftHSM2 is installed, and `VirtualGsmTest` unless the virtual GSM network is running):
   - `VectorsTest` (15): the Java port reproduces the Python reference's 2.0 and 2.1 test vectors.
   - `AppletTest` (20): the real applet in jCardSim, driven through a virtual phone like a real handset drives
     a SIM. It opens the Python reference's 2.1 sealed code byte for byte.

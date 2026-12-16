@@ -1,0 +1,14 @@
+# docker compose up --build   then run FieldLabDemo / VirtualGsmTest on the host (Eclipse or Maven).
+services:
+  virtual-gsm:
+    build: .
+    image: secureotp/virtual-gsm:lab
+    cap_add: [NET_ADMIN]          # multicast route on the container's loopback (the virtual air interface)
+    environment:
+      PHONES: "2"
+    ports:
+      - "127.0.0.1:2775:2775"     # SMPP (OsmoMSC)
+      - "127.0.0.1:4247:4247"     # phone 1 VTY
+      - "127.0.0.1:4248:4248"     # phone 2 VTY
+      - "127.0.0.1:4249:4249"
+      - "127.0.0.1:4250:4250"

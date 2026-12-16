@@ -75,6 +75,16 @@ What the Java code does today, and what is next, in order. Python reference = `r
 - `reference-python/` 0.6.0: hybrid keys, MACs and per-bank wording, matching the Java code. 109 Python tests.
 - Frozen `v21_hybrid` vectors; `VectorsTest` (15) and `AppletTest` reproduce them byte for byte.
 
+## Done (16 December 2026): field lab (docs/FIELD_LAB.md)
+
+- **Virtual GSM network** (lab/virtual-gsm): OsmoMSC with SMPP, OsmoBSC, osmo-bts-virtual, OsmoHLR and OsmocomBB
+  phones, no radio; one-command build and start, Docker image. `VirtualPhoneBridge` joins a virtual phone to the
+  applet. `VirtualGsmTest` (setup, code, receipt; moving a bank to a second SIM) passes, also in CI.
+- **Found and fixed on the real MSC**: receipts as GSM 7-bit or UCS-2 (Latin-1 refused), destination TON/NPI,
+  alphanumeric sender IDs (a failed one blocked the subscriber's SMS queue).
+- **Card probe** (`SotpProbe.cap`, `CardProbe`): algorithms, P-256 checked against BouncyCastle (#19), memory,
+  timing; `CardBenchmark` for #18. `-Dsotp.card=pcsc` runs any journey on a real card.
+
 ## Next, in order
 
 1. **Post-quantum follow-ups** (docs/SECURITY_PQ_AI.md section 3): hybrid ML-KEM TLS for the bank API, LMS for

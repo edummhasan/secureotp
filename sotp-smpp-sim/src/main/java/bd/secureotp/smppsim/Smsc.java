@@ -9,6 +9,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import bd.secureotp.protocol.Gsm7;
 import bd.secureotp.protocol.Hex;
 import bd.secureotp.protocol.Tpdu;
 
@@ -61,7 +62,11 @@ public final class Smsc implements AutoCloseable {
         seen.add(Hex.concat(udh, payload));
         Handset h = handsets.get(to);
         if (h == null) return;                     // absent subscriber: dropped in the lab
-        byte[] tpdu = Tpdu.deliver(from, new Tpdu.Segment(udh, payload), pid, dcs);
+        // data_coding 0 (SMSC default alphabet): one septet per byte from the ESME; packed into the TP-UD like a
+        // real SMSC. Other codings (8-bit, UCS-2) go through as they are.
+        byte[] tpdu = dcs == 0 && udh.length == 0
+                ? Tpdu.deliverText7(from, Gsm7.fromSeptets(payload))
+                : Tpdu.deliver(from, new Tpdu.Segment(udh, payload), pid, dcs);
         radio.submit(() -> {
             try {
                 h.receiveSms(tpdu);

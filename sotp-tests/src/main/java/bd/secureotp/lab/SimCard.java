@@ -12,19 +12,23 @@ import bd.secureotp.smppsim.ApduChannel;
 import javacard.framework.AID;
 
 /**
- * A test SIM: the real SecureOTP applet in jCardSim, personalised like a SIM vendor would (sim_id, the platform's
- * root key, the signed catalog, the short code, the SIM's pre-shared key). Each card gets its own random card secret at install.
+ * A test SIM: the real SecureOTP applet, personalised like a SIM vendor would (sim_id, the platform's root key, the
+ * signed catalog, the short code, the SIM's pre-shared key). By default the applet runs in jCardSim, with its own
+ * random card secret; give a {@link bd.secureotp.smppsim.PcscChannel} instead to use a real card in a USB reader
+ * (the lab CAP freshly installed, see docs/LAB_SETUP.md).
  */
 public final class SimCard implements ApduChannel {
     public static final String AID_HEX = "F0534F545001";
-    private final CardSimulator sim = new CardSimulator();
+    private final ApduChannel card;
 
+    /** The applet in jCardSim. */
     public SimCard(byte[] simId, byte[] simPsk, byte[] rootPub, byte[] catalog, byte[] catalogSig, String shortCode) {
-        AID aid = AIDUtil.create(AID_HEX);
-        byte[] a = Hex.decode(AID_HEX);
-        byte[] params = Hex.concat(new byte[] {(byte) a.length}, a, new byte[] {0, 0});
-        sim.installApplet(aid, SecureOtpApplet.class, params, (short) 0, (byte) params.length);
-        sim.selectApplet(aid);
+        this(jcardsim(), simId, simPsk, rootPub, catalog, catalogSig, shortCode);
+    }
+
+    /** The applet on any card: jCardSim, or a real card over PC/SC with the lab CAP installed and selected. */
+    public SimCard(ApduChannel card, byte[] simId, byte[] simPsk, byte[] rootPub, byte[] catalog, byte[] catalogSig, String shortCode) {
+        this.card = card;
         put(1, 0, simId);
         put(2, 0, rootPub);
         put(3, 0, Tpdu.encodeAddress(shortCode));
@@ -35,14 +39,28 @@ public final class SimCard implements ApduChannel {
         put(6, 0, catalogSig);
     }
 
+    /** A fresh jCardSim card with the applet installed and selected. */
+    public static ApduChannel jcardsim() {
+        CardSimulator sim = new CardSimulator();
+        AID aid = AIDUtil.create(AID_HEX);
+        byte[] a = Hex.decode(AID_HEX);
+        byte[] params = Hex.concat(new byte[] {(byte) a.length}, a, new byte[] {0, 0});
+        sim.installApplet(aid, SecureOtpApplet.class, params, (short) 0, (byte) params.length);
+        sim.selectApplet(aid);
+        return apdu -> sim.transmitCommand(new CommandAPDU(apdu)).getBytes();
+    }
+
     private void put(int p1, int p2, byte[] data) {
         byte[] r = transmit(Hex.concat(new byte[] {(byte) 0x80, 0x20, (byte) p1, (byte) p2, (byte) data.length}, data));
-        if (r[r.length - 2] != (byte) 0x90) throw new IllegalStateException("personalisation step " + p1 + " failed");
+        if (r[r.length - 2] != (byte) 0x90) {
+            throw new IllegalStateException(String.format("personalisation step %d failed: %02X%02X%s", p1, r[r.length - 2], r[r.length - 1],
+                    r[r.length - 2] == 0x69 && r[r.length - 1] == (byte) 0x86 ? " (card already personalised: reinstall the lab CAP)" : ""));
+        }
     }
 
     @Override
     public synchronized byte[] transmit(byte[] apdu) {
-        return sim.transmitCommand(new CommandAPDU(apdu)).getBytes();
+        return card.transmit(apdu);
     }
 
     /** Lab state of a slot: {status, counter, pinTries, pinSet, codesHeld, keepMinutes}. Never a secret. */

@@ -1,0 +1,100 @@
+diff --git a/src/host/layer23/src/mobile/gsm411_sms.c b/src/host/layer23/src/mobile/gsm411_sms.c
+index 76355c0d..830c3417 100644
+--- a/src/host/layer23/src/mobile/gsm411_sms.c
++++ b/src/host/layer23/src/mobile/gsm411_sms.c
+@@ -385,6 +385,9 @@ static int gsm411_rx_rp_ud(struct msgb *msg, struct gsm_trans *trans,
+ 	LOGP(DLSMS, LOGL_INFO, "TPDU(%ti,%s)\n", msg->tail-msg->l4h,
+ 		osmo_hexdump(msg->l4h, msg->tail-msg->l4h));
+ 
++	/* SecureOTP lab patch: hand every MT TPDU, byte for byte, to VTY listeners (the Java SIM bridge). */
++	vty_notify(trans->ms, "SOTP-MT %s\n", osmo_hexdump_nospc(msg->l4h, msg->tail - msg->l4h));
++
+ 	rc = gsm340_rx_tpdu(trans, msg, rph->msg_ref);
+ 	if (rc == 0)
+ 		return gsm411_send_rp_ack(trans, rph->msg_ref);
+diff --git a/src/host/layer23/src/mobile/vty_interface.c b/src/host/layer23/src/mobile/vty_interface.c
+index 16eedf24..318bd905 100644
+--- a/src/host/layer23/src/mobile/vty_interface.c
++++ b/src/host/layer23/src/mobile/vty_interface.c
+@@ -899,6 +899,73 @@ DEFUN(call_dtmf, call_dtmf_cmd, "call MS_NAME dtmf DIGITS",
+ 	return CMD_SUCCESS;
+ }
+ 
++
++/* SecureOTP lab patch: send an SMS-SUBMIT TPDU exactly as the SIM built it (SEND SHORT MESSAGE).
++ * The TPDU is parsed into a gsm_sms and re-encoded by gsm340_gen_tpdu(): TP-UDHI, TP-PID, TP-DCS, TP-DA and
++ * TP-UD are kept; TP-VP is dropped (this stack only sends VPF=none). */
++DEFUN(sms_tpdu, sms_tpdu_cmd, "sms-tpdu MS_NAME HEX",
++	"Send an SMS-SUBMIT TPDU given in hex\nName of MS (see \"show ms\")\nTPDU in hex\n")
++{
++	struct osmocom_ms *ms;
++	struct gsm_settings *set;
++	struct gsm_sms *sms;
++	uint8_t t[200];
++	int len, off, da_digits, vpf, i;
++	char *sms_sca = NULL;
++
++	ms = get_ms(argv[0], vty);
++	if (!ms)
++		return CMD_WARNING;
++	set = &ms->settings;
++	if (ms->subscr.sms_sca[0])
++		sms_sca = ms->subscr.sms_sca;
++	else if (set->sms_sca[0])
++		sms_sca = set->sms_sca;
++	if (!sms_sca) {
++		vty_out(vty, "%% no sms-service-center%s", VTY_NEWLINE);
++		return CMD_WARNING;
++	}
++	len = osmo_hexparse(argv[1], t, sizeof(t));
++	if (len < 7 || (t[0] & 0x03) != 0x01) {
++		vty_out(vty, "%% not an SMS-SUBMIT TPDU%s", VTY_NEWLINE);
++		return CMD_WARNING;
++	}
++	sms = sms_alloc();
++	sms->ud_hdr_ind = t[0] & 0x40;
++	sms->status_rep_req = t[0] & 0x20;
++	vpf = (t[0] >> 3) & 0x03;
++	sms->msg_ref = t[1];
++	da_digits = t[2];
++	off = 4;
++	i = 0;
++	if (((t[3] >> 4) & 0x07) == 1)
++		sms->address[i++] = '+';
++	for (int d = 0; d < da_digits && i < (int)sizeof(sms->address) - 1; d++) {
++		uint8_t v = t[off + d / 2];
++		v = (d % 2 == 0) ? (v & 0x0f) : (v >> 4);
++		sms->address[i++] = "0123456789*#abc"[v > 14 ? 14 : v];
++	}
++	sms->address[i] = '\0';
++	off += (da_digits + 1) / 2;
++	sms->protocol_id = t[off++];
++	sms->data_coding_scheme = t[off++];
++	off += (vpf == 2) ? 1 : (vpf == 0 ? 0 : 7);
++	if (off >= len) {
++		sms_free(sms);
++		vty_out(vty, "%% truncated TPDU%s", VTY_NEWLINE);
++		return CMD_WARNING;
++	}
++	sms->user_data_len = t[off++];
++	if (sms->user_data_len > len - off || sms->user_data_len > sizeof(sms->user_data)) {
++		sms_free(sms);
++		vty_out(vty, "%% bad TP-UDL%s", VTY_NEWLINE);
++		return CMD_WARNING;
++	}
++	memcpy(sms->user_data, t + off, sms->user_data_len);
++	gsm411_tx_sms_submit(ms, sms_sca, sms);
++	return CMD_SUCCESS;
++}
++
+ DEFUN(sms, sms_cmd, "sms MS_NAME NUMBER .LINE",
+ 	"Send an SMS\nName of MS (see \"show ms\")\nPhone number to send SMS "
+ 	"(Use digits '0123456789*#abc', and '+' to dial international)\n"
+@@ -3057,6 +3124,7 @@ int ms_vty_init(void)
+ 	install_element(ENABLE_NODE, &call_retr_cmd);
+ 	install_element(ENABLE_NODE, &call_dtmf_cmd);
+ 	install_element(ENABLE_NODE, &sms_cmd);
++	install_element(ENABLE_NODE, &sms_tpdu_cmd);
+ 	install_element(ENABLE_NODE, &service_cmd);
+ 	install_element(ENABLE_NODE, &test_reselection_cmd);
+ 	install_element(ENABLE_NODE, &delete_forbidden_plmn_cmd);
