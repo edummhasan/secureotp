@@ -29,13 +29,16 @@ class AppletTest {
     static final byte[] BOX_PUB = hex("v20_sim_only.box_pub");
     static final byte[] SIGN_PUB = hex("v20_sim_only.sign_pub");
     static final String CODE = Vectors.text("v20_sim_only.slot_proof.setup_code");
+    /** Hybrid 2.1: the SIM's pre-shared key (lab value) and the slot's share of it. */
+    static final byte[] SIM_PSK = SotpCrypto.sha256("SecureOTP lab SIM psk".getBytes());
+    static final byte[] PSK = SotpCrypto.slotPsk(SIM_PSK, SID, VER);
 
     final SotpCrypto.KeyPair root = SotpCrypto.KeyPair.generate();
     LabCard card;
 
     @BeforeEach
     void setUp() {
-        card = new LabCard("+8801711000001", SIM_ID, CARD_SECRET, root,
+        card = new LabCard("+8801711000001", SIM_ID, CARD_SECRET, SIM_PSK, root,
                 List.of(new Sop.CatalogEntry("Demo Bank", SotpCrypto.h16(BANK.pub())),
                         new Sop.CatalogEntry("Demo Wallet", SotpCrypto.h16(SotpCrypto.KeyPair.generate().pub()))));
     }
@@ -43,12 +46,12 @@ class AppletTest {
     // ------------------------------------------------------------------ helpers
     static byte[] activate(SotpCrypto.KeyPair bank, int nameIdx, int slot, long counter, String hint) {
         byte[] sig = SotpCrypto.sign(bank.d(), Sop.activationSigningMessage(SIM_ID, SID, VER, nameIdx, slot, hint, Sop.DEFAULT_POLICY));
-        return Sop.plain(new Sop.Header(Sop.ACTIVATE_SLOT, slot, counter, TS, SID, VER),
-                Sop.activateBody(nameIdx, bank.pub(), sig, hint, Sop.DEFAULT_POLICY));
+        return Sop.withMac(PSK, SIM_ID, Sop.plain(new Sop.Header(Sop.ACTIVATE_SLOT, slot, counter, TS, SID, VER),
+                Sop.activateBody(nameIdx, bank.pub(), sig, hint, Sop.DEFAULT_POLICY)));
     }
 
     static byte[] sealed(int type, long counter, byte[] body) {
-        return Sop.boxSeal(BOX_PUB, new Sop.Header(type, SLOT, counter, TS + counter), body, null);
+        return Sop.boxSeal(BOX_PUB, PSK, new Sop.Header(type, SLOT, counter, TS + counter), body, null);
     }
 
     static byte[] otp(long counter, String code, long poisha, String payee) {
@@ -77,11 +80,16 @@ class AppletTest {
         assertEquals("Setup sent. Waiting for Demo Bank to confirm. You can close this screen.", s.get(3));
 
         byte[] proof = card.takeMo().get(0);
-        assertEquals(157, proof.length);
+        assertEquals(173, proof.length);
         assertArrayEquals(Hex.decode("020203" + "00000028" + "6b1507f0"), Hex.slice(proof, 0, 11));
-        assertArrayEquals(SIGN_PUB, Hex.slice(proof, 11, 76), "K_sign public key from the card secret");
-        assertArrayEquals(BOX_PUB, Hex.slice(proof, 76, 141), "K_box public key from the card secret");
-        assertArrayEquals(hex("v20_sim_only.slot_proof.tag"), Hex.slice(proof, 141, 157), "setup proof tag");
+        assertArrayEquals(SIGN_PUB, Hex.slice(proof, 11, 76), "K_sign public key from the card secret (reference vector)");
+        assertArrayEquals(BOX_PUB, Hex.slice(proof, 76, 141), "K_box public key from the card secret (reference vector)");
+        // Hybrid 2.1: the tag needs the bank's ECDH, the setup code AND the slot's pre-shared key (HKDF-SHA-384).
+        byte[] k = SotpCrypto.slotProofKey3(SotpCrypto.ecdh(BANK.d(), BOX_PUB), PSK, CODE);
+        assertArrayEquals(SotpCrypto.proof3(k, Sop.slotProofMessage(SIM_ID, SID, VER, SIGN_PUB, BOX_PUB)),
+                Hex.slice(proof, 141, 157), "setup proof tag");
+        assertNotNull(Sop.checkMac(PSK, SIM_ID, proof), "MO MAC under the slot's pre-shared key");
+        assertNull(Sop.checkMac(SotpCrypto.slotPsk(SIM_PSK, SID, 2), SIM_ID, proof));
 
         LabCard.State st = card.state(SLOT);
         assertEquals(1, st.status(), "pending until the bank confirms");
@@ -94,8 +102,8 @@ class AppletTest {
         card.deliver(activate(BANK, 0, SLOT, 40, "4821"));
         byte[] proof = card.takeMo().get(0);
         // The bank recomputes the tag with its own key and the code it issued.
-        byte[] k = SotpCrypto.slotProofKey(SotpCrypto.ecdh(BANK.d(), Hex.slice(proof, 76, 141)), CODE);
-        byte[] expected = SotpCrypto.proof(k, Sop.slotProofMessage(SIM_ID, SID, VER, Hex.slice(proof, 11, 76), Hex.slice(proof, 76, 141)));
+        byte[] k = SotpCrypto.slotProofKey3(SotpCrypto.ecdh(BANK.d(), Hex.slice(proof, 76, 141)), PSK, CODE);
+        byte[] expected = SotpCrypto.proof3(k, Sop.slotProofMessage(SIM_ID, SID, VER, Hex.slice(proof, 11, 76), Hex.slice(proof, 76, 141)));
         assertFalse(java.util.Arrays.equals(expected, Hex.slice(proof, 141, 157)));
         card.deliver(sealed(Sop.SLOT_STATUS, 41, new byte[] {Sop.ST_FAILED}));
         assertEquals("The setup code did not match. Nothing was added. Ask Demo Bank for a new code.", card.user.lastScreen());
@@ -123,7 +131,7 @@ class AppletTest {
     void secondBankAsksOnlyForTheCodeNotANewPin() {
         setUpBank();
         SotpCrypto.KeyPair wallet = SotpCrypto.KeyPair.generate();
-        LabCard c2 = new LabCard("+8801711000002", SIM_ID, CARD_SECRET, root,
+        LabCard c2 = new LabCard("+8801711000002", SIM_ID, CARD_SECRET, SIM_PSK, root,
                 List.of(new Sop.CatalogEntry("Demo Bank", SotpCrypto.h16(BANK.pub())),
                         new Sop.CatalogEntry("Demo Wallet", SotpCrypto.h16(wallet.pub()))));
         c2.user.type(CODE).type("1234").type("1234");
@@ -131,7 +139,8 @@ class AppletTest {
         c2.takeMo();
         c2.user.type("123456");
         byte[] sig = SotpCrypto.sign(wallet.d(), Sop.activationSigningMessage(SIM_ID, 2002, 1, 1, 4, "", Sop.DEFAULT_POLICY));
-        c2.deliver(Sop.plain(new Sop.Header(Sop.ACTIVATE_SLOT, 4, 1, TS, 2002, 1), Sop.activateBody(1, wallet.pub(), sig, "", Sop.DEFAULT_POLICY)));
+        c2.deliver(Sop.withMac(SotpCrypto.slotPsk(SIM_PSK, 2002, 1), SIM_ID,
+                Sop.plain(new Sop.Header(Sop.ACTIVATE_SLOT, 4, 1, TS, 2002, 1), Sop.activateBody(1, wallet.pub(), sig, "", Sop.DEFAULT_POLICY))));
         List<String> s = c2.user.screens();
         assertEquals("Add Demo Wallet to SecureOTP. Enter the setup code from Demo Wallet.", s.get(s.size() - 2));
         assertEquals("Setup sent. Waiting for Demo Wallet to confirm. You can close this screen.", s.get(s.size() - 1));
@@ -140,13 +149,14 @@ class AppletTest {
 
     // ------------------------------------------------------------------ codes
     @Test
-    void readyThenTheVectorOtpIsShownAfterThePin() {
+    void readyThenAnOtpIsShownAfterThePin() {
         setUpBank();
         assertEquals("Demo Bank is ready. Codes from Demo Bank will now come here.", card.user.lastScreen());
         assertEquals(2, card.state(SLOT).status());
 
         card.user.choose("Show code").type("1234");
-        card.deliver(hex("v20_sim_only.otp_deliver.message"));     // sealed by the Python reference
+        // The Python reference's 2.0 message (v20_sim_only.otp_deliver) no longer opens: 2.1 seals need the PSK too.
+        card.deliver(otp(42, "004817", 500_000, "ABC Store"));
         List<String> s = card.user.screens();
         assertEquals("SecureOTP: Demo Bank payment code [Show code, Later, I didn't request this]", s.get(s.size() - 3));
         assertEquals("Demo Bank: pay Tk 5,000.00 to ABC Store. Enter your SecureOTP PIN to see your code.", s.get(s.size() - 2));
@@ -215,7 +225,7 @@ class AppletTest {
         long ctr = 51;
         byte[] sig = SotpCrypto.sign(BANK.d(), Sop.unlockSigningMessage(SIM_ID, SLOT, ctr));
         card.user.type("5678").type("5678");
-        card.deliver(Sop.plain(new Sop.Header(Sop.UNLOCK, SLOT, ctr, TS), Hex.concat(BANK.pub(), sig)));
+        card.deliver(Sop.withMac(PSK, SIM_ID, Sop.plain(new Sop.Header(Sop.UNLOCK, SLOT, ctr, TS), Hex.concat(BANK.pub(), sig))));
         assertEquals("PIN changed.", card.user.lastScreen());
         assertEquals(3, card.state(SLOT).pinTries());
 
@@ -230,7 +240,7 @@ class AppletTest {
         SotpCrypto.KeyPair other = SotpCrypto.KeyPair.generate();
         byte[] sig = SotpCrypto.sign(other.d(), Sop.unlockSigningMessage(SIM_ID, SLOT, 51));
         card.user.type("5678").type("5678");
-        card.deliver(Sop.plain(new Sop.Header(Sop.UNLOCK, SLOT, 51, TS), Hex.concat(other.pub(), sig)));
+        card.deliver(Sop.withMac(PSK, SIM_ID, Sop.plain(new Sop.Header(Sop.UNLOCK, SLOT, 51, TS), Hex.concat(other.pub(), sig))));
         assertNotEquals("PIN changed.", card.user.lastScreen());
         assertEquals(2, card.user.pendingAnswers());
     }
@@ -288,7 +298,8 @@ class AppletTest {
         card.user.choose("I didn't request this");
         card.deliver(otp(42, "004817", 0, "ABC Store"));
         assertEquals("Reported to Demo Bank. Do not share any code.", card.user.lastScreen());
-        byte[] r = card.takeMo().get(0);
+        byte[] r = Sop.checkMac(PSK, SIM_ID, card.takeMo().get(0));
+        assertNotNull(r, "MO MAC under the slot's pre-shared key");
         assertEquals(80, r.length);
         byte[] hdr = Hex.slice(r, 0, 11), body = Hex.slice(r, 11, 16), sig = Hex.slice(r, 16, 80);
         byte[] signed = Sop.moSigningMessage(SIM_ID, SID, VER, hdr, body);
@@ -310,7 +321,7 @@ class AppletTest {
 
     @Test
     void cardSecretIsNotTheVectorWhenNotSet() {
-        LabCard fresh = new LabCard("+8801711000003", SIM_ID, null, root,
+        LabCard fresh = new LabCard("+8801711000003", SIM_ID, null, SIM_PSK, root,
                 List.of(new Sop.CatalogEntry("Demo Bank", SotpCrypto.h16(BANK.pub()))));
         fresh.user.type(CODE).type("1234").type("1234");
         fresh.deliver(activate(BANK, 0, SLOT, 40, "4821"));
@@ -318,9 +329,33 @@ class AppletTest {
         assertFalse(java.util.Arrays.equals(SIGN_PUB, Hex.slice(proof, 11, 76)), "random card secret at install");
         // and the bank's own check still passes with the right code
         byte[] box = Hex.slice(proof, 76, 141);
-        byte[] k = SotpCrypto.slotProofKey(SotpCrypto.ecdh(BANK.d(), box), CODE);
-        assertArrayEquals(SotpCrypto.proof(k, Sop.slotProofMessage(SIM_ID, SID, VER, Hex.slice(proof, 11, 76), box)),
+        byte[] k = SotpCrypto.slotProofKey3(SotpCrypto.ecdh(BANK.d(), box), PSK, CODE);
+        assertArrayEquals(SotpCrypto.proof3(k, Sop.slotProofMessage(SIM_ID, SID, VER, Hex.slice(proof, 11, 76), box)),
                 Hex.slice(proof, 141, 157));
         assertNotNull(new BigInteger(1, box));
+    }
+    // ------------------------------------------------------------------ hybrid 2.1
+    @Test
+    void codeSealedWithoutTheSimsPreSharedKeyIsDropped() {
+        // An attacker who breaks P-256 (a quantum computer on recorded SMS) knows box_pub's ECDH but not the PSK.
+        setUpBank();
+        int before = card.user.screens().size();
+        byte[] wrongPsk = SotpCrypto.slotPsk(SotpCrypto.sha256("another SIM".getBytes()), SID, VER);
+        card.deliver(Sop.boxSeal(BOX_PUB, wrongPsk, new Sop.Header(Sop.OTP_DELIVER, SLOT, 50, TS),
+                new Sop.OtpBody("482615", 180, 0, "", 1).encode(), null));
+        card.deliver(Sop.boxSeal(BOX_PUB, new Sop.Header(Sop.OTP_DELIVER, SLOT, 51, TS),
+                new Sop.OtpBody("482615", 180, 0, "", 1).encode(), null));        // protocol 2.0 seal, no PSK
+        assertEquals(before, card.user.screens().size(), "nothing shown");
+        assertEquals(0, card.state(SLOT).codesHeld());
+        assertEquals(41, card.state(SLOT).counter(), "counter not advanced by forged messages");
+    }
+
+    @Test
+    void activationWithoutThePlatformMacIsIgnored() {
+        byte[] m = activate(BANK, 0, SLOT, 40, "4821");
+        m[m.length - 1] ^= 1;          // inside the MAC: the bank's signature alone is not enough
+        card.user.type(CODE);
+        card.deliver(m);
+        assertTrue(card.user.screens().isEmpty());
     }
 }

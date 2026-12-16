@@ -260,3 +260,16 @@ The SIM checks the signature with the institution key it stored from ACTIVATE_SL
 record), and drops the whole message if it fails. The code screen is "<catalog name>: " followed by the wording
 with the placeholders filled in. The PIN screen does not change. Without wording, the built-in screen is used.
 
+## Addendum (Java, 16 December 2026): protocol 2.1, hybrid post-quantum
+
+Header version byte stays 2. Changes, details and reasons in [SECURITY_PQ_AI.md](SECURITY_PQ_AI.md):
+
+- New personalisation item: SIM PSK (32 bytes) = HMAC-SHA-384(HSM master, "SOTP v3 SIM psk" || sim_id)[0..32].
+- slot PSK = HKDF-SHA-384(SIM PSK, "SOTP v3 slot psk" || sid(4) || ver(1), 32).
+- Sealed MT: K = HKDF-SHA-384(salt = slot PSK, ikm = ECDH X, "SOTP v3 box" || eph_pub || box_pub, 32), AES-256-CCM,
+  same nonce and 8-byte tag.
+- SLOT_PROOF tag = HMAC-SHA-384(HKDF-SHA-384(salt = setup code, ikm = ECDH(K_box, bank) || slot PSK,
+  "SOTP v3 slot proof", 32), "SOTP-SLOT-2" || sim_id || sid || ver || sign_pub || box_pub)[0..16].
+- ACTIVATE_SLOT, UNLOCK and every MO end with MAC(16) = HMAC-SHA-384(slot PSK, "SOTP-MAC" || sim_id || message)[0..16].
+  Lengths: ACTIVATE 168, UNLOCK 156, SLOT_PROOF 173, FRAUD_REPORT 96, HANDOVER_RESPONSE 92.
+

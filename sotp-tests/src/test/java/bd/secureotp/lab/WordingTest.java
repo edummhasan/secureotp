@@ -114,7 +114,9 @@ class WordingTest {
         byte[] sig = SotpCrypto.sign(SotpCrypto.KeyPair.generate().d(),
                 Sop.wordingSigningMessage(Sop.simIdFromIccid(ICCID), 1001, 1, t.header(), body));
         int before = user.screens().size(), seen = lab.smsc.trafficSeen().size();
-        lab.platform.deliverPrepared("demobank", t.id(), Sop.boxSeal(t.boxPub(), Sop.Header.decode(t.header()), Hex.concat(body, sig), null));
+        // Insider: has the slot's pre-shared key (the platform derives it), so the seal opens; the signature does not check.
+        byte[] psk = SotpCrypto.slotPsk(lab.platform.personalisationPsk(Sop.simIdFromIccid(ICCID)), 1001, 1);
+        lab.platform.deliverPrepared("demobank", t.id(), Sop.boxSeal(t.boxPub(), psk, Sop.Header.decode(t.header()), Hex.concat(body, sig), null));
         await("the forged message reaches the phone (2 SMS)", () -> lab.smsc.trafficSeen().size() >= seen + 2);
         lab.smsc.drain();
         assertEquals(before, user.screens().size(), "no alert, nothing shown");

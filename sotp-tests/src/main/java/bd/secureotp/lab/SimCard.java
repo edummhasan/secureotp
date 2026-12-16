@@ -13,13 +13,13 @@ import javacard.framework.AID;
 
 /**
  * A test SIM: the real SecureOTP applet in jCardSim, personalised like a SIM vendor would (sim_id, the platform's
- * root key, the signed catalog, the short code). Each card gets its own random card secret at install.
+ * root key, the signed catalog, the short code, the SIM's pre-shared key). Each card gets its own random card secret at install.
  */
 public final class SimCard implements ApduChannel {
     public static final String AID_HEX = "F0534F545001";
     private final CardSimulator sim = new CardSimulator();
 
-    public SimCard(byte[] simId, byte[] rootPub, byte[] catalog, byte[] catalogSig, String shortCode) {
+    public SimCard(byte[] simId, byte[] simPsk, byte[] rootPub, byte[] catalog, byte[] catalogSig, String shortCode) {
         AID aid = AIDUtil.create(AID_HEX);
         byte[] a = Hex.decode(AID_HEX);
         byte[] params = Hex.concat(new byte[] {(byte) a.length}, a, new byte[] {0, 0});
@@ -28,6 +28,7 @@ public final class SimCard implements ApduChannel {
         put(1, 0, simId);
         put(2, 0, rootPub);
         put(3, 0, Tpdu.encodeAddress(shortCode));
+        put(7, 0, simPsk);                       // hybrid 2.1: the SIM's AES-256 pre-shared key from the platform HSM
         for (int i = 0, chunk = 0; i < catalog.length; i += 200, chunk++) {
             put(5, chunk, Hex.slice(catalog, i, Math.min(catalog.length, i + 200)));
         }

@@ -36,7 +36,7 @@ public final class LabCard {
     private long otaCounter = 1;
 
     /** Installs and personalises a card. cardSecret null = keep the card's own random secret. */
-    public LabCard(String msisdn, byte[] simId, byte[] cardSecret, SotpCrypto.KeyPair root, List<Sop.CatalogEntry> catalog) {
+    public LabCard(String msisdn, byte[] simId, byte[] cardSecret, byte[] simPsk, SotpCrypto.KeyPair root, List<Sop.CatalogEntry> catalog) {
         this.simId = simId;
         AID aid = AIDUtil.create(AID_HEX);
         // GlobalPlatform-style install parameters: AID length || AID || control info (none) || applet data (none)
@@ -48,6 +48,7 @@ public final class LabCard {
         put(2, root.pub());
         put(3, Tpdu.encodeAddress(SHORT_CODE));
         if (cardSecret != null) put(4, cardSecret);
+        put(7, simPsk);
         byte[] cat = Sop.encodeCatalog(catalog);
         for (int i = 0, chunk = 0; i < cat.length; i += 200, chunk++) {
             put(5, chunk, Hex.slice(cat, i, Math.min(cat.length, i + 200)));

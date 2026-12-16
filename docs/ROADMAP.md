@@ -45,12 +45,21 @@ What the Java code does today, and what is next, in order. Python reference = `r
   The platform refuses a code message bigger than the bank's setting allows.
 - RAM on the SIM grew by about 340 bytes (3-part reassembly, one wording buffer); only the newest held code keeps
   its bank wording, older held codes fall back to the built-in wording. Measure on real cards (tier 2a).
-- `WordingTest`: 6 tests. 44 tests in all.
+- `WordingTest`: 6 tests.
+
+## Done (16 December 2026): hybrid post-quantum (protocol 2.1)
+
+- Per-SIM AES-256 pre-shared key derived in the HSM (`Hsm.simPsk`, SoftHsm and PKCS#11), loaded at personalisation,
+  diversified per bank slot. Codes are sealed with AES-256-CCM under HKDF-SHA-384(ECDH, slot PSK): both are needed.
+- Setup proof uses HMAC-SHA-384 and the slot PSK; ACTIVATE, UNLOCK and every MO carry a 16-byte MAC under it.
+- Applet: SHA-384 HMAC/HKDF and AES-256 in the Kit; converts to a CAP file. 2 new applet tests (no PSK, no MAC).
+- docs/SECURITY_PQ_AI.md: threat table, what is not post-quantum yet, AI-driven attacks, patent note.
+- 47 tests run locally (plus the SoftHSM2 test in CI).
 
 ## Next, in order
 
-1. **Hybrid post-quantum**: a per-SIM AES-256 key from the HSM combined with the SIM's own ECDH keys (both needed
-   to open a code), AES-256-CCM, HKDF-SHA-384, PQ TLS for bank links; write-up on AI-driven attacks.
+1. **Post-quantum follow-ups** (docs/SECURITY_PQ_AI.md section 3): hybrid ML-KEM TLS for the bank API, LMS for
+   the catalog root, 2.1 in the Python reference and frozen 2.1 vectors, fixed-length padding.
 2. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu
    "Add a bank or service", the SMS keyword route, settings for alert style, screen time and code format,
    Bangla screens (#20).

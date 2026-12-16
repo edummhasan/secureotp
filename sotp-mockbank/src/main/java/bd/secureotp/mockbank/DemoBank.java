@@ -44,9 +44,9 @@ public final class DemoBank implements Platform.Webhook {
     private record Issued(String msisdn, String otp, long issuedAt, int ttl, long amount, String payee, int[] attempts, boolean[] used) {}
 
     /** Keys the bank accepted for an account, on one SIM. */
-    private record Keys(byte[] simId, String msisdn, byte[] signPub, byte[] boxPub, int keyVersion, long limitedUntil) {
+    private record Keys(byte[] simId, String msisdn, byte[] signPub, byte[] boxPub, int keyVersion, byte[] slotKey, long limitedUntil) {
         Keys limited(long until) {
-            return new Keys(simId, msisdn, signPub, boxPub, keyVersion, until);
+            return new Keys(simId, msisdn, signPub, boxPub, keyVersion, slotKey, until);
         }
     }
 
@@ -127,23 +127,27 @@ public final class DemoBank implements Platform.Webhook {
         }
     }
 
-    /** Checks the SIM's setup proof with the bank's own key and the code it issued (one try per code). */
-    public boolean checkSetupProof(byte[] simId, int keyVersion, byte[] signPub, byte[] boxPub, byte[] tag, String code) {
-        byte[] k = SotpCrypto.slotProofKey(SotpCrypto.ecdh(key.d(), boxPub), code);
-        byte[] expected = SotpCrypto.proof(k, Sop.slotProofMessage(simId, serviceId, keyVersion, signPub, boxPub));
+    /**
+     * Checks the SIM's setup proof with the bank's own key, the code it issued (one try per code) and the slot's
+     * pre-shared key (hybrid 2.1).
+     */
+    public boolean checkSetupProof(byte[] simId, int keyVersion, byte[] signPub, byte[] boxPub, byte[] tag, String code, byte[] slotKey) {
+        if (slotKey == null || slotKey.length != 32) return false;
+        byte[] k = SotpCrypto.slotProofKey3(SotpCrypto.ecdh(key.d(), boxPub), slotKey, code);
+        byte[] expected = SotpCrypto.proof3(k, Sop.slotProofMessage(simId, serviceId, keyVersion, signPub, boxPub));
         return MessageDigest.isEqual(expected, tag);
     }
 
     private void onSlotActivated(Platform.Event e) {
         PendingSetup s = setups.remove(Hex.encode(e.simId()));      // one try per code, only for a SIM we signed for
         if (s == null || !s.accountNo().equals(e.accountRef())
-                || !checkSetupProof(e.simId(), e.keyVersion(), e.signPub(), e.boxPub(), e.tag(), s.code())) {
+                || !checkSetupProof(e.simId(), e.keyVersion(), e.signPub(), e.boxPub(), e.tag(), s.code(), e.slotKey())) {
             log.add("setup.rejected " + (s == null ? e.msisdn() : s.accountNo()));
             platform.rejectSlot(senderId, e.simId(), serviceId);
             return;
         }
         String acct = s.accountNo();
-        Keys k = new Keys(e.simId(), e.msisdn(), e.signPub(), e.boxPub(), e.keyVersion(), 0);
+        Keys k = new Keys(e.simId(), e.msisdn(), e.signPub(), e.boxPub(), e.keyVersion(), e.slotKey().clone(), 0);
         Keys old = current.get(acct);
         boolean move = old != null && !Arrays.equals(old.simId(), e.simId());
         if (move) pending.put(acct, k);
@@ -249,7 +253,7 @@ public final class DemoBank implements Platform.Webhook {
             byte[] sig = SotpCrypto.sign(key.d(), Sop.wordingSigningMessage(k.simId(), serviceId, k.keyVersion(), t.header(), body));
             body = Hex.concat(body, sig);
         }
-        byte[] msg = Sop.boxSeal(k.boxPub(), Sop.Header.decode(t.header()), body, null);
+        byte[] msg = Sop.boxSeal(k.boxPub(), k.slotKey(), Sop.Header.decode(t.header()), body, null);
         platform.deliverPrepared(senderId, t.id(), msg);
         log.add("otp.sent " + accountNo + " ref " + reference);
     }

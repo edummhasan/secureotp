@@ -136,6 +136,40 @@ public final class Sop {
                 Hex.slice(message, off + EPH_LEN, message.length), Hex.concat(hdr, eph));
     }
 
+    /** Hybrid seal (2.1): AES-256-CCM under a key that needs ECDH with box_pub AND the slot's pre-shared key. */
+    public static byte[] boxSeal(byte[] boxPub, byte[] slotPsk, Header header, byte[] body, SotpCrypto.KeyPair eph) {
+        SotpCrypto.KeyPair e = eph != null ? eph : SotpCrypto.KeyPair.generate();
+        byte[] hdr = header.encode();
+        byte[] key = SotpCrypto.boxKey3(SotpCrypto.ecdh(e.d(), boxPub), slotPsk, e.pub(), boxPub);
+        byte[] ct = SotpCrypto.ccmEncrypt(key, nonce(DIR_MT, header.slot(), header.counter(), header.type()), body,
+                Hex.concat(hdr, e.pub()));
+        return Hex.concat(hdr, e.pub(), ct);
+    }
+
+    /** Open a hybrid-sealed message (tests; the SIM does this itself). Null = bad tag. */
+    public static byte[] boxOpen(BigInteger boxScalar, byte[] boxPub, byte[] slotPsk, byte[] message) {
+        Header h = Header.decode(message);
+        int off = h.length();
+        byte[] hdr = Hex.slice(message, 0, off);
+        byte[] eph = Hex.slice(message, off, off + EPH_LEN);
+        byte[] key = SotpCrypto.boxKey3(SotpCrypto.ecdh(boxScalar, eph), slotPsk, eph, boxPub);
+        return SotpCrypto.ccmDecrypt(key, nonce(DIR_MT, h.slot(), h.counter(), h.type()),
+                Hex.slice(message, off + EPH_LEN, message.length), Hex.concat(hdr, eph));
+    }
+
+    /** A plain or MO message with its 16-byte MAC under the slot's pre-shared key appended (2.1). */
+    public static byte[] withMac(byte[] slotPsk, byte[] simId, byte[] message) {
+        return Hex.concat(message, SotpCrypto.mac(slotPsk, simId, message));
+    }
+
+    /** Strips and checks the MAC; null if it does not verify. */
+    public static byte[] checkMac(byte[] slotPsk, byte[] simId, byte[] messageWithMac) {
+        if (messageWithMac.length < 16) return null;
+        byte[] m = Hex.slice(messageWithMac, 0, messageWithMac.length - 16);
+        byte[] tag = Hex.slice(messageWithMac, messageWithMac.length - 16, messageWithMac.length);
+        return java.security.MessageDigest.isEqual(tag, SotpCrypto.mac(slotPsk, simId, m)) ? m : null;
+    }
+
     public static byte[] plain(Header header, byte[] body) {
         return Hex.concat(header.encode(), body);
     }

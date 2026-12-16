@@ -7,6 +7,7 @@ import java.security.SecureRandom;
 
 import org.bouncycastle.asn1.x9.X9ECParameters;
 import org.bouncycastle.crypto.digests.SHA256Digest;
+import org.bouncycastle.crypto.digests.SHA384Digest;
 import org.bouncycastle.crypto.ec.CustomNamedCurves;
 import org.bouncycastle.crypto.engines.AESEngine;
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator;
@@ -171,7 +172,69 @@ public final class SotpCrypto {
         return hkdf(sharedWithBank, LBL_SLOT_PROOF2, 32, ascii(setupCode));
     }
 
-    // ------------------------------------------------------------------ AES-128-CCM, 8-byte tag, 13-byte nonce
+    // ------------------------------------------------------------------ hybrid (protocol 2.1): SIM keys + per-SIM AES-256 key
+    /*
+     * Every slot key now needs BOTH secrets:
+     *   - the SIM's own ECDH key (never leaves the SIM; the platform does not have it), and
+     *   - a 256-bit pre-shared key per SIM, derived in the platform HSM and loaded at personalisation
+     *     (a quantum computer that breaks P-256 on recorded SMS still lacks it).
+     * Derivations use HKDF/HMAC-SHA-384; messages use AES-256-CCM. A bank gets only its own slot's key.
+     */
+    public static final byte[] LBL_SIM_PSK = ascii("SOTP v3 SIM psk");
+    public static final byte[] LBL_SLOT_PSK = ascii("SOTP v3 slot psk");
+    public static final byte[] LBL_BOX3 = ascii("SOTP v3 box");
+    public static final byte[] LBL_SLOT_PROOF3 = ascii("SOTP v3 slot proof");
+    public static final byte[] CTX_MAC = ascii("SOTP-MAC");
+
+    /** RFC 5869 HKDF-SHA-384. salt null = 48 zero bytes. */
+    public static byte[] hkdf384(byte[] ikm, byte[] info, int length, byte[] salt) {
+        HKDFBytesGenerator g = new HKDFBytesGenerator(new SHA384Digest());
+        g.init(new HKDFParameters(ikm, salt, info));
+        byte[] out = new byte[length];
+        g.generateBytes(out, 0, length);
+        return out;
+    }
+
+    public static byte[] hmacSha384(byte[] key, byte[] data) {
+        HMac m = new HMac(new SHA384Digest());
+        m.init(new KeyParameter(key));
+        m.update(data, 0, data.length);
+        byte[] out = new byte[48];
+        m.doFinal(out, 0);
+        return out;
+    }
+
+    /** The per-SIM key, computed INSIDE the HSM: HMAC-SHA-384(master, "SOTP v3 SIM psk" || sim_id)[0..32]. */
+    public static byte[] simPsk(byte[] master, byte[] simId) {
+        return Hex.slice(hmacSha384(master, Hex.concat(LBL_SIM_PSK, simId)), 0, 32);
+    }
+
+    /** A slot's share of it, the only part a bank ever gets: HKDF-SHA-384(sim_psk, label || sid || ver, 32). */
+    public static byte[] slotPsk(byte[] simPsk, long serviceId, int keyVersion) {
+        return hkdf384(simPsk, svcInfo(LBL_SLOT_PSK, serviceId, keyVersion), 32, null);
+    }
+
+    /** AES-256 message key: HKDF-SHA-384(salt = slot psk, ikm = ECDH, "SOTP v3 box" || eph_pub || box_pub, 32). */
+    public static byte[] boxKey3(byte[] shared, byte[] slotPsk, byte[] ephPub, byte[] boxPub) {
+        return hkdf384(shared, Hex.concat(LBL_BOX3, ephPub, boxPub), 32, slotPsk);
+    }
+
+    /** Setup proof key: HKDF-SHA-384(salt = setup code, ikm = ECDH(K_box, bank) || slot psk, "SOTP v3 slot proof", 32). */
+    public static byte[] slotProofKey3(byte[] sharedWithBank, byte[] slotPsk, String setupCode) {
+        return hkdf384(Hex.concat(sharedWithBank, slotPsk), LBL_SLOT_PROOF3, 32, ascii(setupCode));
+    }
+
+    /** 16-byte truncated HMAC-SHA-384. */
+    public static byte[] proof3(byte[] key, byte[] data) {
+        return Hex.slice(hmacSha384(key, data), 0, 16);
+    }
+
+    /** MAC on every plain or MO message: HMAC-SHA-384(slot psk, "SOTP-MAC" || sim_id || message)[0..16]. */
+    public static byte[] mac(byte[] slotPsk, byte[] simId, byte[] message) {
+        return proof3(slotPsk, Hex.concat(CTX_MAC, simId, message));
+    }
+
+    // ------------------------------------------------------------------ AES-CCM (128 or 256), 8-byte tag, 13-byte nonce
     public static byte[] ccmEncrypt(byte[] key, byte[] nonce, byte[] plaintext, byte[] aad) {
         return ccm(true, key, nonce, plaintext, aad);
     }

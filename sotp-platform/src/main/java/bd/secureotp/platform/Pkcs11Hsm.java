@@ -27,6 +27,7 @@ public final class Pkcs11Hsm implements Hsm {
     private final Provider provider;
     private final PrivateKey key;
     private final byte[] pub;
+    private final java.security.Key pskMaster;
 
     public Pkcs11Hsm(String library, int slotIndex, String pin, String alias) throws Exception {
         Path cfg = Files.createTempFile("sotp-pkcs11", ".cfg");
@@ -39,6 +40,29 @@ public final class Pkcs11Hsm implements Hsm {
         if (key == null || cert == null) throw new IllegalStateException("no key/certificate '" + alias + "' in the token");
         ECPublicKey ec = (ECPublicKey) cert.getPublicKey();
         pub = Hex.concat(new byte[] {4}, fixed(ec.getW().getAffineX()), fixed(ec.getW().getAffineY()));
+        // Hybrid 2.1: the PSK master is a generic secret in the token, used only through HMAC-SHA-384 inside it.
+        String pskAlias = alias + "-psk";
+        java.security.Key m = ks.getKey(pskAlias, null);
+        if (m == null) {
+            javax.crypto.KeyGenerator g = javax.crypto.KeyGenerator.getInstance("HmacSHA384", provider);
+            g.init(384);
+            javax.crypto.SecretKey fresh = g.generateKey();
+            ks.setEntry(pskAlias, new KeyStore.SecretKeyEntry(fresh), null);
+            m = ks.getKey(pskAlias, null);
+            if (m == null) m = fresh;
+        }
+        pskMaster = m;
+    }
+
+    @Override
+    public byte[] simPsk(byte[] simId) {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA384", provider);
+            mac.init(pskMaster);
+            return Hex.slice(mac.doFinal(Hex.concat(bd.secureotp.protocol.SotpCrypto.LBL_SIM_PSK, simId)), 0, 32);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static byte[] fixed(BigInteger v) {

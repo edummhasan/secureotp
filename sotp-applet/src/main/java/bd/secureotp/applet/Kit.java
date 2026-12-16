@@ -2,7 +2,8 @@
  * SecureOTP SIM applet: crypto kit. Java Card 3.0.5 Classic subset only (byte and short, no int).
  *
  * Everything a card does not offer natively is built here from AES-ECB, SHA-256, ECDH and ECDSA:
- * HMAC-SHA-256, HKDF (RFC 5869), AES-128-CCM decrypt (8-byte tag, 13-byte nonce), AES-CTR for the record table,
+ * HMAC-SHA-256, HKDF (RFC 5869), HMAC/HKDF-SHA-384 for the hybrid keys (2.1), AES-128/256-CCM decrypt (8-byte tag,
+ * 13-byte nonce), AES-CTR for the record table,
  * reduction of a 40-byte HKDF output mod (n-1), and DER <-> raw r||s for ECDSA.
  * Every value it produces is checked against testvectors/vectors.json by KitTest and AppletTest.
  */
@@ -23,7 +24,12 @@ final class Kit {
     static final short HASH = 32;
     static final short BLOCK = 64;          // SHA-256 block size, for HMAC
 
+    static final short HASH384 = 48;
+    static final short BLOCK384 = 128;      // SHA-384 block size
+
     private final MessageDigest md;
+    private final MessageDigest md384;
+    private final AESKey tmpKey256;         // hybrid (2.1) message keys
     private final Cipher ecb;
     private final AESKey tmpKey;            // CCM message keys
     final AESKey storageKey;                // record table key, derived once at LOCK
@@ -42,6 +48,8 @@ final class Kit {
 
     Kit() {
         md = MessageDigest.getInstance(MessageDigest.ALG_SHA_256, false);
+        md384 = MessageDigest.getInstance(MessageDigest.ALG_SHA_384, false);
+        tmpKey256 = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES_TRANSIENT_RESET, KeyBuilder.LENGTH_AES_256, false);
         ecb = Cipher.getInstance(Cipher.ALG_AES_BLOCK_128_ECB_NOPAD, false);
         tmpKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES_TRANSIENT_RESET, KeyBuilder.LENGTH_AES_128, false);
         storageKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES, KeyBuilder.LENGTH_AES_128, false);
@@ -55,8 +63,8 @@ final class Kit {
         // Open issue #19: needs Java Card 3.0.5 ALG_EC_SVDP_DH_PLAIN_XY or a vendor API on the chosen card.
         kaXY = KeyAgreement.getInstance(KeyAgreement.ALG_EC_SVDP_DH_PLAIN_XY, false);
         ecdsa = Signature.getInstance(Signature.ALG_ECDSA_SHA_256, false);
-        hk = JCSystem.makeTransientByteArray((short) 96, JCSystem.CLEAR_ON_RESET);
-        t = JCSystem.makeTransientByteArray((short) 96, JCSystem.CLEAR_ON_RESET);
+        hk = JCSystem.makeTransientByteArray(BLOCK384, JCSystem.CLEAR_ON_RESET);
+        t = JCSystem.makeTransientByteArray((short) 160, JCSystem.CLEAR_ON_RESET);
         mac = JCSystem.makeTransientByteArray((short) 16, JCSystem.CLEAR_ON_RESET);
         blk = JCSystem.makeTransientByteArray((short) 16, JCSystem.CLEAR_ON_RESET);
         st = JCSystem.makeTransientShortArray((short) 2, JCSystem.CLEAR_ON_RESET);
@@ -124,6 +132,61 @@ final class Kit {
         }
         Util.arrayFillNonAtomic(t, (short) 0, (short) 64, (byte) 0);
         Util.arrayFillNonAtomic(hk, (short) 0, BLOCK, (byte) 0);
+    }
+
+    // ------------------------------------------------------------------ HMAC-SHA-384 (keys up to 128 bytes)
+    void hmac384Init(byte[] key, short off, short len) {
+        Util.arrayFillNonAtomic(hk, (short) 0, BLOCK384, (byte) 0);
+        Util.arrayCopyNonAtomic(key, off, hk, (short) 0, len);
+        md384.reset();
+        for (short i = 0; i < BLOCK384; i++) hk[i] ^= (byte) 0x36;
+        md384.update(hk, (short) 0, BLOCK384);
+        for (short i = 0; i < BLOCK384; i++) hk[i] ^= (byte) (0x36 ^ 0x5C);
+    }
+
+    void hmac384Update(byte[] in, short off, short len) {
+        if (len > 0) md384.update(in, off, len);
+    }
+
+    /** Writes the 48-byte MAC to out[outOff]. Uses t[96..144]. */
+    void hmac384Final(byte[] out, short outOff) {
+        md384.doFinal(t, (short) 0, (short) 0, t, (short) 96);
+        md384.reset();
+        md384.update(hk, (short) 0, BLOCK384);
+        md384.doFinal(t, (short) 96, HASH384, out, outOff);
+    }
+
+    /**
+     * out = HKDF-SHA-384(salt, ikm, info, len). salt null means 48 zero bytes. len up to 96.
+     * T(i) in t[0..48], PRK in t[48..96]. info must not overlap out.
+     */
+    void hkdf384(byte[] salt, short saltOff, short saltLen, byte[] ikm, short ikmOff, short ikmLen,
+                 byte[] info, short infoOff, short infoLen, byte[] out, short outOff, short len) {
+        if (salt == null) {
+            Util.arrayFillNonAtomic(t, HASH384, HASH384, (byte) 0);
+            hmac384Init(t, HASH384, HASH384);
+        } else {
+            hmac384Init(salt, saltOff, saltLen);
+        }
+        hmac384Update(ikm, ikmOff, ikmLen);
+        hmac384Final(t, HASH384);
+        short done = 0;
+        byte i = 1;
+        while (done < len) {
+            hmac384Init(t, HASH384, HASH384);
+            if (i > 1) hmac384Update(t, (short) 0, HASH384);
+            hmac384Update(info, infoOff, infoLen);
+            t[150] = i;
+            hmac384Update(t, (short) 150, (short) 1);
+            hmac384Final(t, (short) 0);
+            short n = (short) (len - done);
+            if (n > HASH384) n = HASH384;
+            Util.arrayCopyNonAtomic(t, (short) 0, out, (short) (outOff + done), n);
+            done += n;
+            i++;
+        }
+        Util.arrayFillNonAtomic(t, (short) 0, (short) 160, (byte) 0);
+        Util.arrayFillNonAtomic(hk, (short) 0, BLOCK384, (byte) 0);
     }
 
     // ------------------------------------------------------------------ scalar from 40 bytes
@@ -298,12 +361,14 @@ final class Kit {
      * nonce (13 bytes) and aad. Plaintext (ctLen - 8 bytes) goes to out[outOff]. Returns the plaintext length,
      * or -1 if the tag is wrong (out is then zeroed).
      */
-    short ccmOpen(byte[] key, short kOff, byte[] nonce, short nOff, byte[] aad, short aadOff, short aadLen,
+    /** kLen 16 (AES-128) or 32 (AES-256, hybrid 2.1). */
+    short ccmOpen(byte[] key, short kOff, short kLen, byte[] nonce, short nOff, byte[] aad, short aadOff, short aadLen,
                   byte[] ct, short ctOff, short ctLen, byte[] out, short outOff) {
         short pLen = (short) (ctLen - 8);
         if (pLen < 0) return -1;
-        tmpKey.setKey(key, kOff);
-        ecb.init(tmpKey, Cipher.MODE_ENCRYPT);
+        AESKey k = kLen == 32 ? tmpKey256 : tmpKey;
+        k.setKey(key, kOff);
+        ecb.init(k, Cipher.MODE_ENCRYPT);
         // CTR: A_i = 01 || nonce || i(2); S_0 masks the tag, S_1.. the payload.
         for (short i = 0; i < pLen; i += 16) {
             ctrBlock(nonce, nOff, (short) ((short) (i / 16) + 1));
@@ -331,7 +396,7 @@ final class Kit {
         for (short j = 0; j < 8; j++) {
             diff |= (short) ((byte) ((byte) (mac[j] ^ t[(short) (16 + j)]) ^ ct[(short) (ctOff + pLen + j)]) & 0xFF);
         }
-        tmpKey.clearKey();
+        k.clearKey();
         if (diff != 0) {
             Util.arrayFillNonAtomic(out, outOff, pLen, (byte) 0);
             return -1;

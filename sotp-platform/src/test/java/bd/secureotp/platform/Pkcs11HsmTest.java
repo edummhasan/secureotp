@@ -61,6 +61,16 @@ class Pkcs11HsmTest {
             assertTrue(SotpCrypto.verify(pub, msg, hsm.signWithRoot(msg)));
         }
         assertFalse(SotpCrypto.verify(pub, "other".getBytes(), hsm.signWithRoot(msg)));
+
+        // Hybrid 2.1: the PSK master lives in the token; per-SIM keys are stable, distinct and 32 bytes.
+        byte[] simA = bd.secureotp.protocol.Hex.decode("0102030405060708"), simB = bd.secureotp.protocol.Hex.decode("0102030405060709");
+        byte[] pskA = hsm.simPsk(simA);
+        assertEquals(32, pskA.length);
+        assertArrayEquals(pskA, hsm.simPsk(simA));
+        assertArrayEquals(pskA, new Pkcs11Hsm(lib, slot, PIN, alias).simPsk(simA), "same key after a restart");
+        assertFalse(java.util.Arrays.equals(pskA, hsm.simPsk(simB)));
+        ks.load(null, PIN.toCharArray());
+        ks.deleteEntry(alias + "-psk");
         ks.deleteEntry(alias);
     }
 }

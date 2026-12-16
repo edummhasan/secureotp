@@ -114,13 +114,16 @@ class EndToEndTest {
         // The SIM's proof binds both public keys and needs the setup code: swapped keys fail the bank's check.
         SotpCrypto.KeyPair sign = SotpCrypto.KeyPair.generate(), box = SotpCrypto.KeyPair.generate();
         byte[] simId = Sop.simIdFromIccid("8988011234567890123");
-        byte[] k = SotpCrypto.slotProofKey(SotpCrypto.ecdh(box.d(), bank.publicKey()), "123456");
-        byte[] tag = SotpCrypto.proof(k, Sop.slotProofMessage(simId, 1001, 1, sign.pub(), box.pub()));
-        assertTrue(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123456"));
+        byte[] psk = SotpCrypto.slotPsk(new byte[32], 1001, 1);
+        byte[] k = SotpCrypto.slotProofKey3(SotpCrypto.ecdh(box.d(), bank.publicKey()), psk, "123456");
+        byte[] tag = SotpCrypto.proof3(k, Sop.slotProofMessage(simId, 1001, 1, sign.pub(), box.pub()));
+        assertTrue(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123456", psk));
         byte[] attackerBox = SotpCrypto.KeyPair.generate().pub();
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), attackerBox, tag, "123456"));
-        assertFalse(bank.checkSetupProof(simId, 1, SotpCrypto.KeyPair.generate().pub(), box.pub(), tag, "123456"));
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123457"));
+        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), attackerBox, tag, "123456", psk));
+        assertFalse(bank.checkSetupProof(simId, 1, SotpCrypto.KeyPair.generate().pub(), box.pub(), tag, "123456", psk));
+        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123457", psk));
+        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123456", SotpCrypto.slotPsk(new byte[32], 1001, 2)),
+                "hybrid: without the slot's pre-shared key the proof does not check");
     }
 
     @Test

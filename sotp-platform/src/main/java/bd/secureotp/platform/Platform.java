@@ -54,12 +54,14 @@ public final class Platform {
      * @param simId    the SIM the event is about (the new SIM for a move)
      * @param tag      setup proof tag (slot.activated) for the bank to check
      * @param replaces slot.activated: the SIM this account was on before, or null for a first setup
+     * @param slotKey  slot.activated: the slot's share of the SIM's pre-shared key (hybrid 2.1). The bank needs it
+     *                 to check the setup proof and to seal codes. Production: only over the PQ-TLS bank link.
      */
     public record Event(String type, String msisdn, long serviceId, int keyVersion, byte[] simId,
                         byte[] signPub, byte[] boxPub, byte[] tag, long reference,
-                        String accountRef, byte[] replaces, long coolingUntil, HandoverProof handover) {
+                        String accountRef, byte[] replaces, long coolingUntil, HandoverProof handover, byte[] slotKey) {
         Event(String type, String msisdn, long serviceId, int keyVersion, byte[] simId, String accountRef) {
-            this(type, msisdn, serviceId, keyVersion, simId, null, null, null, 0, accountRef, null, 0, null);
+            this(type, msisdn, serviceId, keyVersion, simId, null, null, null, 0, accountRef, null, 0, null, null);
         }
     }
 
@@ -209,6 +211,14 @@ public final class Platform {
         if (before != null && !before.equals(k)) log("sim.swapped", msisdn, 0);
     }
 
+    /**
+     * LAB: the SIM's pre-shared key for personalisation. Production: the HSM exports it wrapped for the
+     * personalisation bureau (or loads it over SCP03); it never exists in clear outside an HSM or the SIM.
+     */
+    public byte[] personalisationPsk(byte[] simId) {
+        return hsm.simPsk(simId);
+    }
+
     /** The SIM serving a number now (sim id), or null. */
     public byte[] currentSim(String msisdn) {
         String k = current.get(msisdn);
@@ -279,7 +289,7 @@ public final class Platform {
             slot.replaces = null;
             long ctr = ++slot.counter;
             Sop.Header h = new Sop.Header(Sop.ACTIVATE_SLOT, r.slot(), ctr, now(), r.serviceId(), r.keyVersion());
-            send(sim, Sop.plain(h, Sop.activateBody(s.nameIdx(), s.instPub(), signature, hint, policy)));
+            send(sim, Sop.withMac(slotPsk(slot), sim.simId(), Sop.plain(h, Sop.activateBody(s.nameIdx(), s.instPub(), signature, hint, policy))));
         }
         log("activate.sent", sim.msisdn(), r.serviceId());
     }
@@ -322,7 +332,7 @@ public final class Platform {
             old.state = SlotState.MOVED;
             sendStatus(slot, Sop.ST_COOLING);
             notify(senderId, new Event("account.endpoint_changed", sim.msisdn(), serviceId, slot.keyVersion,
-                    sim.simId().clone(), null, null, null, 0, slot.accountRef, Hex.decode(old.simId), slot.coolingUntil, null));
+                    sim.simId().clone(), null, null, null, 0, slot.accountRef, Hex.decode(old.simId), slot.coolingUntil, null, null));
         }
         log("slot." + slot.state.name().toLowerCase(), sim.msisdn(), serviceId);
         return slot.state;
@@ -411,7 +421,7 @@ public final class Platform {
         if (t == null) throw new IllegalArgumentException("unknown or used ticket");
         Slot slot = (Slot) t[0];
         if (!slot.senderId.equals(senderId)) throw new IllegalArgumentException("not your ticket");
-        byte[] msg = Sop.boxSeal(slot.boxPub, Sop.Header.decode((byte[]) t[1]), body, null);
+        byte[] msg = Sop.boxSeal(slot.boxPub, slotPsk(slot), Sop.Header.decode((byte[]) t[1]), body, null);
         checkSize(senderId, msg.length);
         Sim sim = sims.get(slot.simId);
         send(sim, msg);
@@ -459,7 +469,9 @@ public final class Platform {
         authorise(senderId, serviceId);
         Slot slot = activeSlot(msisdn, serviceId);
         Sender s = senders.get(senderId);
-        send(sims.get(slot.simId), Sop.plain(new Sop.Header(Sop.UNLOCK, slot.index, counter, now()), Hex.concat(s.instPub(), signature)));
+        Sim sim = sims.get(slot.simId);
+        send(sim, Sop.withMac(slotPsk(slot), sim.simId(),
+                Sop.plain(new Sop.Header(Sop.UNLOCK, slot.index, counter, now()), Hex.concat(s.instPub(), signature))));
         log("unlock.sent", msisdn, serviceId);
     }
 
@@ -522,6 +534,12 @@ public final class Platform {
         }
         Slot slot = sim.slots().get(h.slot());
         if (slot == null) return;
+        byte[] withMac = m;
+        m = Sop.checkMac(slotPsk(slot), sim.simId(), withMac);   // hybrid 2.1: only the SIM holding the key
+        if (m == null) {
+            log("mo.bad_mac", msisdn, slot.serviceId);
+            return;
+        }
         if (h.type() == Sop.SLOT_PROOF && m.length == 157 && slot.state == SlotState.WAITING_PROOF) {
             onSlotProof(sim, slot, m);
         } else if (h.type() == Sop.FRAUD_REPORT && m.length == 80 && slot.signPub != null) {
@@ -532,7 +550,7 @@ public final class Platform {
             }
             log("fraud.reported", msisdn, slot.serviceId);
             notify(slot.senderId, new Event("fraud.reported", msisdn, slot.serviceId, slot.keyVersion, sim.simId().clone(),
-                    null, null, null, Hex.readU32(body, 1), slot.accountRef, null, 0, null));
+                    null, null, null, Hex.readU32(body, 1), slot.accountRef, null, 0, null, null));
         } else if (h.type() == Sop.HANDOVER_RESPONSE && m.length == 76 && slot.signPub != null) {
             onHandoverResponse(slot, h.counter(), m[11] & 0xFF, Hex.slice(m, 12, 76));
         }
@@ -548,7 +566,7 @@ public final class Platform {
         // The bank gets the new keys and decides; the SIM says "ready" only after confirmSlot.
         notify(slot.senderId, new Event("slot.activated", sim.msisdn(), slot.serviceId, slot.keyVersion, sim.simId().clone(),
                 slot.signPub.clone(), slot.boxPub.clone(), Hex.slice(m, 141, 157), 0, slot.accountRef,
-                slot.replaces == null ? null : Hex.decode(slot.replaces), 0, null));
+                slot.replaces == null ? null : Hex.decode(slot.replaces), 0, null, slotPsk(slot)));
     }
 
     // ------------------------------------------------------------------ HANDOVER (move a bank to another SIM)
@@ -558,7 +576,7 @@ public final class Platform {
         long ctr;
         synchronized (old) {
             ctr = ++old.counter;
-            msg = Sop.boxSeal(old.boxPub, new Sop.Header(Sop.HANDOVER_REQUEST, old.index, ctr, now()), body, null);
+            msg = Sop.boxSeal(old.boxPub, slotPsk(old), new Sop.Header(Sop.HANDOVER_REQUEST, old.index, ctr, now()), body, null);
         }
         handovers.add(new Handover(old, neu, ctr, body));
         send(sims.get(old.simId), msg);
@@ -588,13 +606,13 @@ public final class Platform {
             sendStatus(neu, Sop.ST_READY);
             sendStatus(old, Sop.ST_MOVED);
             notify(neu.senderId, new Event("account.handover_approved", newSim.msisdn(), neu.serviceId, neu.keyVersion,
-                    newSim.simId().clone(), null, null, null, 0, neu.accountRef, oldSim.simId().clone(), 0, proof));
+                    newSim.simId().clone(), null, null, null, 0, neu.accountRef, oldSim.simId().clone(), 0, proof, null));
         } else {
             h.result = "not_me";
             neu.state = SlotState.BLOCKED;
             sendStatus(neu, Sop.ST_BLOCKED);
             notify(neu.senderId, new Event("fraud.endpoint_change_rejected", newSim.msisdn(), neu.serviceId, neu.keyVersion,
-                    newSim.simId().clone(), null, null, null, 0, neu.accountRef, oldSim.simId().clone(), 0, proof));
+                    newSim.simId().clone(), null, null, null, 0, neu.accountRef, oldSim.simId().clone(), 0, proof, null));
         }
         log("handover." + h.result, newSim.msisdn(), old.serviceId);
     }
@@ -607,7 +625,7 @@ public final class Platform {
     private void sendSealed(Slot slot, int type, byte[] body) {
         byte[] msg;
         synchronized (slot) {
-            msg = Sop.boxSeal(slot.boxPub, new Sop.Header(type, slot.index, ++slot.counter, now()), body, null);
+            msg = Sop.boxSeal(slot.boxPub, slotPsk(slot), new Sop.Header(type, slot.index, ++slot.counter, now()), body, null);
         }
         send(sims.get(slot.simId), msg);
     }
@@ -620,6 +638,11 @@ public final class Platform {
         }
         byte[] cp = Ota.commandPacket(Ota.SECUREOTP_TAR, otaCounter.getAndIncrement(), sop);
         sms.sendDataDownload(shortCode, sim.msisdn(), Tpdu.commandPacketSegments(cp));
+    }
+
+    /** The slot's share of the SIM's pre-shared key: HKDF-SHA-384(sim psk from the HSM, sid, ver). */
+    private byte[] slotPsk(Slot slot) {
+        return SotpCrypto.slotPsk(hsm.simPsk(sims.get(slot.simId).simId()), slot.serviceId, slot.keyVersion);
     }
 
     private boolean reachable(Sim sim) {
