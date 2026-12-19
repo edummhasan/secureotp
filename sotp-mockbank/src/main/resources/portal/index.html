@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo Bank: SecureOTP</title>
+<link rel="stylesheet" href="portal.css">
+</head>
+<body>
+<h1>Demo Bank internet banking: SecureOTP</h1>
+<p class="muted">Lab page. In a real bank this sits behind the bank's own login and second factor.</p>
+
+<section id="signin" class="card">
+  <label for="account">Account number (lab sign-in)</label>
+  <input id="account" value="7001000045821" autocomplete="off">
+  <button id="btn-signin" class="primary">Sign in</button>
+</section>
+
+<section id="main" hidden>
+  <div class="card">
+    <h2>Status</h2>
+    <p id="status-text"></p>
+    <p class="muted">Codes go to the SIM in the phone with number <span id="number"></span>.</p>
+    <button id="btn-on" class="primary">Turn on SecureOTP</button>
+    <button id="btn-refresh">Refresh</button>
+  </div>
+
+  <div id="setup" class="card" hidden>
+    <h2>Your setup code</h2>
+    <div class="code" id="code"></div>
+    <p id="instructions"></p>
+    <p class="muted">Never type your SecureOTP PIN on this page or tell it to anyone.</p>
+  </div>
+
+  <div class="card">
+    <h2>Phone lost or SecureOTP not wanted</h2>
+    <button id="btn-lost" class="danger">My phone is lost or stolen</button>
+    <button id="btn-off" class="danger">Turn off SecureOTP</button>
+    <p class="muted" id="help"></p>
+  </div>
+  <button id="btn-signout">Sign out</button>
+</section>
+
+<p id="error" class="error" role="alert"></p>
+<script src="app.js"></script>
+</body>
+</html>

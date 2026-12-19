@@ -11,7 +11,9 @@ One-time codes delivered to the SIM card, not the SMS inbox. Protocol 2.0 (desig
 - **Codes arrive by SIM data download** (TP-PID 7F, class 2), never in the Messages inbox, and are wiped from
   the SIM 5 minutes after arrival (10 by choice).
 - **Bank-led setup** with a 6-digit setup code that only the bank and the customer see.
-- **No phone app.**
+- **No phone app.** The bank's own app or internet banking can still turn SecureOTP on and off (route R8, no USSD
+  needed, built for foreign residents): it is a control panel; keys, setup code entry and PIN stay on the SIM
+  (docs/JOURNEYS_R8_PORTAL.md).
 
 ## Modules
 
@@ -20,9 +22,9 @@ One-time codes delivered to the SIM card, not the SMS inbox. Protocol 2.0 (desig
 | `sotp-protocol` | SOP messages, crypto, SMS / OTA / ENVELOPE codecs |
 | `sotp-applet` | The SIM applet (Java Card 3.0.5) and `build.xml` for CAP files |
 | `sotp-platform` | The SecureOTP platform, HSM interface, SMPP client |
-| `sotp-mockbank` | A fictional bank |
+| `sotp-mockbank` | A fictional bank, and its SecureOTP web app (`BankPortal`, `PortalServer`, route R8) |
 | `sotp-smpp-sim` | Lab SMSC (SMPP server) and virtual handsets |
-| `sotp-tests` | Applet tests in jCardSim, end-to-end tests, `LabDemo`, field lab (`FieldLabDemo`, `CardProbe`, `CardBenchmark`) |
+| `sotp-tests` | Applet tests in jCardSim, end-to-end tests, `LabDemo`, `PortalLabDemo` (R8 in a browser), field lab (`FieldLabDemo`, `CardProbe`, `CardBenchmark`) |
 | `lab/virtual-gsm` | Virtual GSM network (Osmocom, no radio): scripts, configs, lab patches, Docker image |
 | `reference-python` | The v0.6.0 Python reference implementation (protocol 2.1) and its 109 tests |
 | `testvectors` | Shared test vectors (test keys only) |
