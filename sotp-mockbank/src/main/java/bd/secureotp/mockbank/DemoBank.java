@@ -40,7 +40,37 @@ public final class DemoBank implements Platform.Webhook {
     private final SecureRandom rng = new SecureRandom();
     private PlatformApi platform;
 
-    private record PendingSetup(String code, String accountNo) {}
+    /** Setup codes shown on the customer's own phone (bank USSD menu, bank app) last this long. */
+    public static final long SETUP_CODE_TTL_S = 600;
+    /** Setup codes shown on another screen (internet banking on a laptop) or handed over in person last this long. */
+    public static final long LONG_SETUP_CODE_TTL_S = 1800;
+
+    /** The identity document the bank verified the customer with. Foreign residents have a passport, not an NID. */
+    public enum IdDocument { NID, PASSPORT }
+
+    /**
+     * How the bank re-verified the customer in person before a SIM recovery or a PIN unlock. NID checks (branch, or
+     * an agent's NID biometric match) cannot verify a passport holder: they go to a branch with passport and visa.
+     */
+    public enum InPersonCheck {
+        BRANCH_NID(IdDocument.NID), AGENT_NID_BIOMETRIC(IdDocument.NID), BRANCH_PASSPORT_AND_VISA(IdDocument.PASSPORT);
+
+        public final IdDocument document;
+
+        InPersonCheck(IdDocument document) {
+            this.document = document;
+        }
+
+        /** The branch check that fits a customer's document. */
+        public static InPersonCheck branchFor(IdDocument d) {
+            return d == IdDocument.PASSPORT ? BRANCH_PASSPORT_AND_VISA : BRANCH_NID;
+        }
+    }
+
+    /** What the bank's own screens (app, internet banking, USSD) can say about SecureOTP on an account. */
+    public enum Status { OFF, WAITING_FOR_SIM, ACTIVE, LIMITED_AFTER_SIM_CHANGE, WAITING_FOR_OLD_SIM }
+
+    private record PendingSetup(String code, String accountNo, long expiresAt) {}
 
     private record Issued(String msisdn, String otp, long issuedAt, int ttl, long amount, String payee, int[] attempts, boolean[] used) {}
 
@@ -52,6 +82,7 @@ public final class DemoBank implements Platform.Webhook {
     }
 
     private final Map<String, String> accounts = new ConcurrentHashMap<>();       // account -> registered number
+    private final Map<String, IdDocument> documents = new ConcurrentHashMap<>();  // account -> verified document
     private final Map<String, PendingSetup> setups = new ConcurrentHashMap<>();   // by sim id (hex)
     private final Map<String, Keys> current = new ConcurrentHashMap<>();          // account -> keys in use
     private final Map<String, Keys> pending = new ConcurrentHashMap<>();          // account -> new SIM awaiting the move
@@ -87,8 +118,36 @@ public final class DemoBank implements Platform.Webhook {
         platform.setWordingMode(senderId, template == null ? Platform.WordingMode.BUILT_IN : Platform.WordingMode.BANK_WORDING);
     }
 
+    /** An account opened with an NID (Bangladeshi customer). */
     public void addAccount(String accountNo, String msisdn) {
+        addAccount(accountNo, msisdn, IdDocument.NID);
+    }
+
+    /** An account whose holder the bank verified with this document (PASSPORT for a foreign resident). */
+    public void addAccount(String accountNo, String msisdn, IdDocument document) {
         accounts.put(accountNo, msisdn);
+        documents.put(accountNo, document);
+    }
+
+    /** The number the bank has on file for the account (changed only after the bank's own checks). */
+    public String registeredNumber(String accountNo) {
+        String m = accounts.get(accountNo);
+        if (m == null) throw new IllegalArgumentException("unknown account");
+        return m;
+    }
+
+    public IdDocument idDocument(String accountNo) {
+        IdDocument d = documents.get(accountNo);
+        if (d == null) throw new IllegalArgumentException("unknown account");
+        return d;
+    }
+
+    /** The registered number, masked for the bank's screens: "+880 17** ***001". */
+    public String maskedNumber(String accountNo) {
+        String m = accounts.get(accountNo);
+        if (m == null) throw new IllegalArgumentException("unknown account");
+        if (m.length() < 8) return "***";
+        return "+" + m.substring(0, 3) + " " + m.substring(3, 5) + "** ***" + m.substring(m.length() - 3);
     }
 
     /** The customer changed their registered number at the bank (after the bank's own checks). */
@@ -105,13 +164,24 @@ public final class DemoBank implements Platform.Webhook {
      * For an account that already has SecureOTP on another SIM, this starts a move to the number's current SIM.
      */
     public String enableSecureOtp(String accountNo) {
+        return enableSecureOtp(accountNo, 6, SETUP_CODE_TTL_S);
+    }
+
+    /**
+     * As {@link #enableSecureOtp(String)}, with a code of 6 to 8 digits that the SIM must use within ttlSeconds.
+     * Internet banking and in-person routes use 8 digits and {@link #LONG_SETUP_CODE_TTL_S}, because the code is read
+     * off another screen or a slip rather than seconds later on the same phone.
+     */
+    public String enableSecureOtp(String accountNo, int digits, long ttlSeconds) {
+        if (digits < 6 || digits > 8) throw new IllegalArgumentException("setup codes have 6 to 8 digits");
         String msisdn = accounts.get(accountNo);
         if (msisdn == null) throw new IllegalArgumentException("unknown account");
-        String code = String.format("%06d", rng.nextInt(1_000_000));
+        int bound = (int) Math.pow(10, digits);
+        String code = String.format("%0" + digits + "d", rng.nextInt(bound));
         String hint = accountNo.substring(accountNo.length() - 4);
         long reg = platform.startRegistration(senderId, msisdn, serviceId, accountNo);
         byte[] sig = SotpCrypto.sign(key.d(), platform.activationToSign(reg, hint, Sop.DEFAULT_POLICY));
-        setups.put(Hex.encode(platform.registrationSim(reg)), new PendingSetup(code, accountNo));
+        setups.put(Hex.encode(platform.registrationSim(reg)), new PendingSetup(code, accountNo, clock.millis() / 1000 + ttlSeconds));
         platform.institutionConfirm(senderId, reg, sig, hint, Sop.DEFAULT_POLICY);
         log.add("setup.code_issued " + accountNo);
         return code;
@@ -153,7 +223,7 @@ public final class DemoBank implements Platform.Webhook {
 
     private void onSlotActivated(Platform.Event e) {
         PendingSetup s = setups.remove(Hex.encode(e.simId()));      // one try per code, only for a SIM we signed for
-        if (s == null || !s.accountNo().equals(e.accountRef())
+        if (s == null || !s.accountNo().equals(e.accountRef()) || clock.millis() / 1000 > s.expiresAt()
                 || !checkSetupProof(e.simId(), e.keyVersion(), e.signPub(), e.boxPub(), e.tag(), s.code(), e.slotKey())) {
             log.add("setup.rejected " + (s == null ? e.msisdn() : s.accountNo()));
             platform.rejectSlot(senderId, e.simId(), serviceId);
@@ -213,6 +283,12 @@ public final class DemoBank implements Platform.Webhook {
 
     /** The old SIM is lost or never answered: branch staff re-verified the customer in person. */
     public void approveReplacementAfterCheck(String accountNo) {
+        approveReplacementAfterCheck(accountNo, InPersonCheck.branchFor(idDocument(accountNo)));
+    }
+
+    /** As above, naming the check. A check that cannot verify this customer's document is refused. */
+    public void approveReplacementAfterCheck(String accountNo, InPersonCheck check) {
+        requireFits(accountNo, check);
         Keys neu = pending.get(accountNo);
         Keys cur = current.get(accountNo);
         Keys target = neu != null ? neu : cur;
@@ -294,12 +370,63 @@ public final class DemoBank implements Platform.Webhook {
 
     /** Branch staff re-verified the customer in person: let the locked SIM take a new PIN. */
     public void unlockPinAfterCheck(String accountNo) {
+        unlockPinAfterCheck(accountNo, InPersonCheck.branchFor(idDocument(accountNo)));
+    }
+
+    /** As above, naming the check. A check that cannot verify this customer's document is refused. */
+    public void unlockPinAfterCheck(String accountNo, InPersonCheck check) {
+        requireFits(accountNo, check);
         Keys k = current.get(accountNo);
         if (k == null) throw new IllegalStateException("SecureOTP not set up for this customer");
         String msisdn = k.msisdn();
         Object[] u = platform.unlockToSign(senderId, msisdn, serviceId);
         byte[] sig = SotpCrypto.sign(key.d(), (byte[]) u[1]);
         platform.sendUnlock(senderId, msisdn, serviceId, (long) u[0], sig);
+    }
+
+    private void requireFits(String accountNo, InPersonCheck check) {
+        if (check.document != idDocument(accountNo)) {
+            log.add("check.refused " + accountNo + " " + check);
+            throw new IllegalArgumentException(check + " cannot verify a customer who holds a " + idDocument(accountNo));
+        }
+    }
+
+    // ------------------------------------------------------------------ self-service (no USSD needed)
+    /** SecureOTP's state on this account, for the bank's own app, internet banking or USSD screens. */
+    public Status status(String accountNo) {
+        if (!accounts.containsKey(accountNo)) throw new IllegalArgumentException("unknown account");
+        if (pending.containsKey(accountNo)) return Status.WAITING_FOR_OLD_SIM;
+        if (current.containsKey(accountNo)) return limited(accountNo) ? Status.LIMITED_AFTER_SIM_CHANGE : Status.ACTIVE;
+        long now = clock.millis() / 1000;
+        boolean waiting = setups.values().stream().anyMatch(s -> s.accountNo().equals(accountNo) && now <= s.expiresAt());
+        return waiting ? Status.WAITING_FOR_SIM : Status.OFF;
+    }
+
+    /**
+     * The customer turns SecureOTP off, or reports the phone lost, from the bank's own signed-in channel. The bank
+     * removes itself from the SIM (the SIM says so if it is still reachable), forgets the keys and goes back to its
+     * own method. Turning off only ever lowers what the SIM can do, so it needs no SIM approval; the bank tells the
+     * registered number by plain SMS so a customer whose online login was stolen notices.
+     */
+    public void turnOff(String accountNo, String reason) {
+        if (!accounts.containsKey(accountNo)) throw new IllegalArgumentException("unknown account");
+        boolean hadSetup = setups.values().removeIf(s -> s.accountNo().equals(accountNo));
+        pending.remove(accountNo);
+        Keys k = current.remove(accountNo);
+        if (k == null) {
+            if (!hadSetup) throw new IllegalStateException("SecureOTP not set up for this customer");
+            log.add("setup.cancelled " + accountNo);             // a SIM that answers now is rejected: no code on file
+            return;
+        }
+        try {
+            platform.revoke(senderId, k.msisdn(), serviceId);
+        } catch (IllegalArgumentException | IllegalStateException unreachable) {
+            log.add("revoke.sim_unreachable " + accountNo);   // e.g. the number now has another SIM
+        }
+        platform.sendInboxText(name.replace(" ", "").toUpperCase(), accounts.get(accountNo),
+                name + ": SecureOTP was turned off for account ending " + accountNo.substring(accountNo.length() - 4)
+                        + ". Not you? Call " + name + " now.");
+        log.add("secureotp.turned_off " + accountNo + " " + reason);
     }
 
     public List<String> log() {
