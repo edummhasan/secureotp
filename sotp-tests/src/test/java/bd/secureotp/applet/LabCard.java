@@ -87,7 +87,7 @@ public class LabCard {
         }
     }
 
-    private void onMo(byte[] submitTpdu) {
+    void onMo(byte[] submitTpdu) {
         Tpdu.Submit s = Tpdu.parseSubmit(submitTpdu);
         if (!SHORT_CODE.equals(s.destination())) throw new IllegalStateException("MO to " + s.destination());
         int[] c = s.concat();

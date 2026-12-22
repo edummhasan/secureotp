@@ -31,6 +31,7 @@ public final class Handset {
     private final ApduChannel card;
     private final HandsetUser user;
     private Consumer<byte[]> network = t -> {};
+    private int refuseSms;
     private final List<String> inbox = new ArrayList<>();
     private final String smscAddress;
     private final Map<Integer, Integer> timers = new TreeMap<>();      // terminal timers: id -> seconds left
@@ -86,6 +87,11 @@ public final class Handset {
         } else {
             inbox.add(d.text());
         }
+    }
+
+    /** The network will refuse the next SMS from the SIM, this many of them. */
+    public synchronized void refuseSms(int count) {
+        refuseSms = count;
     }
 
     /** The person writes an ordinary SMS in the phone's Messages screen. */
@@ -232,8 +238,10 @@ public final class Handset {
                 }
             }
             case 0x13 -> { // SEND SHORT MESSAGE
-                network.accept(tpdu);
-                tr.writeBytes(new byte[] {(byte) 0x83, 1, 0x00});
+                boolean refused = refuseSms > 0;
+                if (refused) refuseSms--;
+                else network.accept(tpdu);
+                tr.writeBytes(new byte[] {(byte) 0x83, 1, (byte) (refused ? 0x21 : 0x00)});   // 21: network unable to process now
             }
             case 0x20 -> { // PLAY TONE
                 user.tone();

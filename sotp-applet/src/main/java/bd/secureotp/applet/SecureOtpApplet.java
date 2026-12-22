@@ -76,6 +76,7 @@ public class SecureOtpApplet extends Applet {
     static final short SW_PROACTIVE = (short) 0x9100;     // 91 xx: proactive command of xx bytes pending
     static final byte P_SIM_ID = 1, P_SHORT_CODE = 3, P_CATALOG = 5, P_LOCK = 6, P_ISSUER_KEY = 8;
     static final short TAG_LEN = 16, PROOF_LEN = (short) (HEADER_LEN + SETUP_CT_LEN + 32);
+    static final short PROOF_PARTS = (short) ((short) (PROOF_LEN + 133) / 134);       // SMS
 
     // ---------------------------------------------------------------- persistent state
     // Records 0 to 255 are the slots. The others hold a new setup of a slot in use, until its bank has accepted it.
@@ -134,7 +135,9 @@ public class SecureOtpApplet extends Applet {
             // and, once a text turns out too long for one screen, the seconds each screen stays (-1 before)
             V_BANK = 9, V_CODE = 10, V_STATE = 11, V_PAGES = 12,
             V_FROM = 13, V_NEXT = 14,                       // first line of the list on screen, and of its next part
-            V_DIRECT = 15, V_SET = 16, V_IDLE = 17, V_NUMBER = 18;         // PIN asked without an alert first; setting being changed; count on the idle screen
+            V_DIRECT = 15, V_SET = 16, V_IDLE = 17, V_NUMBER = 18,         // PIN asked without an alert first; setting being changed; count on the idle screen
+            // SLOT_PROOF: V_BIG has a bit for each part still to send; the part in the queue, the part the phone is sending, tries left
+            V_QUEUED = 19, V_SENDING = 20, V_TRIES = 21;
     private static final short NO_BANK = -2, MORE = 99;
     private static final byte F_NONE = 0, F_ACT_CODE = 1, F_ACT_PIN1 = 2, F_ACT_PIN2 = 3, F_ALERT = 4, F_OTP_PIN = 5,
             F_MAIN = 6, F_PENDING = 7, F_SET_PIN = 8, F_SETTINGS = 9, F_UNLOCK_PIN1 = 10, F_UNLOCK_PIN2 = 11,
@@ -167,7 +170,7 @@ public class SecureOtpApplet extends Applet {
         wording = JCSystem.makeTransientByteArray((short) (WORDING_MAX + 2), JCSystem.CLEAR_ON_RESET);
         mo = JCSystem.makeTransientByteArray((short) 80, JCSystem.CLEAR_ON_RESET);
         pend = JCSystem.makeTransientByteArray((short) (PEND_MAX * ENTRY), JCSystem.CLEAR_ON_RESET);
-        v = JCSystem.makeTransientShortArray((short) 19, JCSystem.CLEAR_ON_RESET);
+        v = JCSystem.makeTransientShortArray((short) 22, JCSystem.CLEAR_ON_RESET);
         tl = JCSystem.makeTransientShortArray((short) 1, JCSystem.CLEAR_ON_RESET);
         random.generateData(cardSecret, (short) 0, (short) 32);
     }
@@ -418,7 +421,8 @@ public class SecureOtpApplet extends Applet {
 
     private void onAnswer(byte[] buf, short off, short len) {
         byte type = ui.lastType();
-        if (type != Ui.CMD_GET_INPUT && type != Ui.CMD_SELECT_ITEM) return;   // DISPLAY TEXT, SEND SMS: nothing to do
+        if (type == Ui.CMD_SEND_SMS) onProofPartSent(buf, off, len);
+        if (type != Ui.CMD_GET_INPUT && type != Ui.CMD_SELECT_ITEM) return;   // DISPLAY TEXT: nothing to do
         if (ui.hasCommand()) return;
         short r = Ui.find(buf, off, len, (byte) 0x03, tl);
         byte result = r < 0 ? Ui.RES_TERMINATED : buf[r];
@@ -693,25 +697,47 @@ public class SecureOtpApplet extends Applet {
         v[V_BANK] = catalogEntry(Util.getShort(ctx, (short) 16));
         show(Txt.SETUP_SENT);
         smsRef++;
-        v[V_BIG] = 1;                                              // the 9 SMS follow, one per FETCH (fetchCommand)
+        v[V_BIG] = (short) ((short) (1 << PROOF_PARTS) - 1);       // the 9 SMS follow, one per FETCH (fetchCommand)
+        v[V_QUEUED] = 0;
+        v[V_TRIES] = PROOF_PARTS;
         Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
     }
 
     /** The next proactive command. Parts of a SLOT_PROOF join the queue one at a time: together they would not fit. */
     short fetchCommand(byte[] out, short off) {
         short n = ui.fetch(out, off);
-        if (!ui.hasCommand() && v[V_BIG] != 0) {
-            short seq = v[V_BIG], total = (short) ((short) (PROOF_LEN + 133) / 134);
-            short from = (short) ((short) (seq - 1) * 134);
-            short len = (short) (PROOF_LEN - from);
-            if (len > 134) len = 134;
-            short p = submitHead((byte) 0x41, (short) (len + 6));
-            w[p++] = 5; w[p++] = 0; w[p++] = 3; w[p++] = smsRef; w[p++] = (byte) total; w[p++] = (byte) seq;
-            p = Util.arrayCopyNonAtomic(big, from, w, p, len);
-            ui.sendSms(w, (short) 0, p);
-            v[V_BIG] = seq == total ? 0 : (short) (seq + 1);
-        }
+        v[V_SENDING] = v[V_QUEUED];
+        v[V_QUEUED] = 0;
+        queueProofPart();
         return n;
+    }
+
+    private void queueProofPart() {
+        if (ui.hasCommand() || v[V_BIG] == 0) return;
+        short seq = 1;
+        while ((short) (v[V_BIG] & (short) (1 << (short) (seq - 1))) == 0) seq++;
+        short from = (short) ((short) (seq - 1) * 134);
+        short len = (short) (PROOF_LEN - from);
+        if (len > 134) len = 134;
+        short p = submitHead((byte) 0x41, (short) (len + 6));
+        w[p++] = 5; w[p++] = 0; w[p++] = 3; w[p++] = smsRef; w[p++] = (byte) PROOF_PARTS; w[p++] = (byte) seq;
+        p = Util.arrayCopyNonAtomic(big, from, w, p, len);
+        ui.sendSms(w, (short) 0, p);
+        v[V_BIG] &= (short) ~(short) (1 << (short) (seq - 1));
+        v[V_QUEUED] = seq;
+    }
+
+    /** The phone has tried to send a part. If the network did not take it, it goes again: without all 9 the setup is lost. */
+    private void onProofPartSent(byte[] buf, short off, short len) {
+        short seq = v[V_SENDING];
+        v[V_SENDING] = 0;
+        if (seq == 0) return;
+        short r = Ui.find(buf, off, len, (byte) 0x03, tl);
+        if (r >= 0 && (short) (buf[r] & 0xF0) != 0 && v[V_TRIES] > 0) {       // results 0x are "done"
+            v[V_TRIES]--;
+            v[V_BIG] |= (short) (1 << (short) (seq - 1));
+        }
+        queueProofPart();
     }
 
     // =====================================================================================================

@@ -122,6 +122,39 @@ class AppletTest {
         assertEquals(1, card.takeMo().size());
     }
 
+    /** A setup proof is 9 SMS and useless with one missing, so the SIM sends a part again when the phone could not. */
+    @Test
+    void aPartOfTheProofThatThePhoneCouldNotSendGoesAgain() {
+        for (int refused : new int[] {1, 9}) {
+            setUp();
+            card.handset.refuseSms(refused);
+            setUpBank();
+            assertEquals("Demo Bank is ready. Codes from Demo Bank will now come here.", card.user.lastScreen(), refused + " refused");
+        }
+        setUp();                                                       // only the last part, when nothing else is left to send
+        int[] sent = {0};
+        card.handset.connect(t -> {
+            card.onMo(t);
+            if (++sent[0] == 8) card.handset.refuseSms(1);
+        });
+        setUpBank();
+        assertEquals("Demo Bank is ready. Codes from Demo Bank will now come here.", card.user.lastScreen());
+        assertEquals(9, sent[0], "nothing twice");
+    }
+
+    @Test
+    void withoutANetworkTheSimStopsTryingAndTheNextSetupWorks() {
+        card.handset.refuseSms(18);                                    // 9 parts and 9 more tries
+        card.user.type(CODE).type("1234").type("1234");
+        deliverKey(BANK, 0, SID, SLOT);
+        card.deliver(activate(0, SID, SLOT, 40, "4821"));
+        assertTrue(card.takeMo().isEmpty());
+        card.user.type(CODE);
+        deliverKey(BANK, 0, SID, SLOT);
+        card.deliver(activate(0, SID, SLOT, 42, "4821"));
+        assertEquals(1, card.takeMo().size());
+    }
+
     @Test
     void aWrongSetupCodeGivesAWrongProof() {
         card.user.type("11111111").type("1234").type("1234");

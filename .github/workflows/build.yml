@@ -75,7 +75,10 @@ jobs:
         run: SOTP_VGSM=1 mvn -B test -pl sotp-tests -Dtest=VirtualGsmTest -Dsotp.card=uicc
       - name: What the network said about the messages from the phones
         if: failure()
-        run: sed 's/\x1b\[[0-9;]*m//g' /tmp/vgsm/msc.log | grep -E 'DSMPP|DMSC|CAUSE|ERROR' | tail -300
+        run: |
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/vgsm/msc.log | grep -E 'DSMPP|DMSC|CAUSE|ERROR' | tail -200
+          tail -100 /tmp/vgsm/bsc.log
+          tail -200 /tmp/vgsm/phone_1/mobile.log
       - name: Network logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

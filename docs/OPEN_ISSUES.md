@@ -55,6 +55,7 @@
 | 38 | Anyone who may send SIM-data SMS could show a false setup question, now that no platform key marks the real ones | Limited to 3 in a row; it gives no code and no key. **For the operator agreement:** accept SIM-data SMS to the applet from the platform only | SECURITY_PQ_AI 5; `InsiderTest` |
 | 39 | The Java version lacked parts of v0.5.1: Bangla, alert styles, time on screen, code format, "Add a bank" in the SIM menu, the SMS keyword, the shared USSD code | Built, with the texts of v0.5.1 word for word | PROTOCOL 7, 8; `AppletTest`, `ScreenTextsTest`, `EndToEndTest` |
 | 40 | The 4 spare records added in 3.1 shared a keystream with slots 0 to 3 when both had been written equally often, so someone who read the SIM's stored memory could combine two records. Found while building the P-384 edition | Closed: the record number is two bytes in the keystream. No key or message on the network was affected | PROTOCOL 8; `RecordKeystreamTest` |
+| 41 | A setup proof is 9 SMS. If the phone could not send one of them, the setup was lost | Closed on the SIM: it sends that part again. The virtual phone in the lab also gave up too early when it lost its radio connection, which stopped a journey on GitHub three times; it now waits longer | PROTOCOL 4; `AppletTest` |
 
 ## Cannot be settled on paper (gates with pass criteria)
 

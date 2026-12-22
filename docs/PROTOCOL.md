@@ -90,6 +90,8 @@ A setup is 12 + 1 SMS to the SIM and 9 from it: **22, once per bank**, and one s
    `confirm_tag = HMAC(bank key, "SOTP-READY-4" || who)[0..16]`.
 6. The SIM says "ready" only if that tag is right. A platform that skips the bank cannot produce it.
 
+**A part that the phone could not send goes again,** up to 9 more times in one setup, since the proof is useless with one SMS missing.
+
 **A new setup never disturbs a working one.** The new key waits in one of 4 spare records, and the old key stays in use until the bank's tag for
 the new one arrives. **Setup questions stop after 3** in a row that no bank accepted; the next one shows only when the customer opens the menu.
 
