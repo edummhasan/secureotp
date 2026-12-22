@@ -126,7 +126,7 @@ worst).
 
 | Item | Why | Example |
 |---|---|---|
-| 2 or 3 Java Card 3.0.5 developer cards, SHA-384, AES-256 and P-256, known GP keys | parts B and C (tier 2a) | NXP JCOP4 J3R180 class |
+| 2 or 3 Java Card 3.0.5 developer cards, SHA-384, AES-256 and P-256, at least 5.6 KB of free RAM, known GP keys | parts B and C (tier 2a) | ask for Infineon SECORA ID X samples. Not the NXP J3R180: too little RAM (LAB_SETUP.md, "Which card") |
 | CCID USB reader | parts B and C | any CCID reader |
-| Programmable test USIMs with toolkit and their keys | tier 2b (toolkit shell) | sysmocom sysmoISIM-SJA5 |
+| Programmable test USIMs with toolkit and their keys | tier 2b (toolkit shell) | none confirmed yet, do not buy now. The sysmocom SJA5, SJA2 and SJS1 cannot run protocol 3.1 (LAB_SETUP.md, tier 2b) |
 | Later, for tier 3: SIMtrace2 | traces what a real phone sends to the SIM (TERMINAL PROFILE, ENVELOPE) | sysmocom SIMtrace2 |

@@ -48,7 +48,8 @@ which 0.5.1 needed too.
   up. The step costs 20.4 million bytecodes (counted), since it uses no look-up tables. Opening a code uses only AES and SHA-384 and should be
   faster than in 0.5.1. `CardProbe` estimates both, `CardBenchmark` measures both.
 - **Memory.** About 25 KB of program on the card (the CAP file is 73 KB, but most of it is not loaded onto the SIM), about 28 KB of records, bank
-  list and buffers, and about 5 KB of RAM. All screens of 0.5.1 fit, Bangla included. RAM is the tight one on a SIM.
+  list and buffers, and 5.5 KB of RAM. All screens of 0.5.1 fit, Bangla included. RAM is the tight one: the common J3R180
+  developer card has the algorithms but only about 4 KB (docs/LAB_SETUP.md).
 - **Side channels.** The ML-KEM code has no branch, no table look-up and no division that depends on a secret. `MlKemLeakTest`
   records every step and every memory position for different secrets and compares them; the earlier table version fails it. A test on a
   computer cannot see a chip's power use, so a certification laboratory must still measure a real card. A card whose operating system has ML-KEM built in

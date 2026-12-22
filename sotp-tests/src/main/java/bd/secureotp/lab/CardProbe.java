@@ -39,6 +39,9 @@ public final class CardProbe {
             {"AES-256 key in RAM", "needed"}, {"Secure random", "needed"}, {"SHA3-256 (native)", "optional (the applet brings its own Keccak)"},
             {"ECDH, plain X coordinate", "needed"}, {"P-256 key pair made on the card, and ECDH with it", "needed"}};
 
+    /** The applet reserves 5,554 bytes of clear-on-reset RAM at install; the rest is for the card's own objects. */
+    static final int RAM_NEEDED = 5_600;
+
     /** Thousand-step loops in one ML-KEM-768 encapsulation: 20.4 million bytecodes against 37,000 for the probe's loop, both counted. */
     private static final double ML_KEM_THOUSAND_STEPS = 550;
 
@@ -74,13 +77,17 @@ public final class CardProbe {
         byte[] info = ok(card.transmit(apdu(0x01, 0, 0, null)), "INFO");
         int ver = Hex.readU16(info, 0);
         r.append("## Platform\n\n");
-        boolean simulator = name.startsWith("jCardSim");
-        r.append(String.format("- Java Card version: %d.%d%s%n", ver >> 8, ver & 0xFF,
-                ver >= 0x0305 || simulator ? "" : "  **(SecureOTP needs 3.0.5)**"));
-        if (ver < 0x0305 && !simulator) problems++;
+        boolean simulator = name.startsWith("jCardSim");        // it reports no memory figures
+        // Cards answer with two digits only: a 3.0.5 card and a 3.0.4 card both say 3.0.
+        r.append(String.format("- Java Card version: %d.%d%s%n", ver >> 8, ver & 0xFF, ver < 0x0300 ? "  **(SecureOTP needs 3.0.5)**"
+                : ver == 0x0300 ? " (SecureOTP needs 3.0.5; the card cannot say the third digit, so ask the maker)" : ""));
+        if (ver < 0x0300) problems++;
         r.append(String.format("- Free persistent memory: %,d bytes (the SecureOTP CAP is about 55 KB plus about 29 KB of records, bank list and buffers)%n", Hex.readU32(info, 2)));
-        r.append(String.format("- Free transient memory: %,d bytes clear-on-reset, %,d bytes clear-on-deselect (the applet needs about 5 KB)%n%n",
-                Hex.readU32(info, 6), Hex.readU32(info, 10)));
+        long ram = Hex.readU32(info, 6);
+        boolean enoughRam = simulator || ram >= RAM_NEEDED;
+        r.append(String.format("- Free transient memory: %,d bytes clear-on-reset, %,d bytes clear-on-deselect%s%n%n",
+                ram, Hex.readU32(info, 10), enoughRam ? "" : String.format("  **(SecureOTP needs %,d clear-on-reset)**", RAM_NEEDED)));
+        if (!enoughRam) problems++;
 
         byte[] algs = ok(card.transmit(apdu(0x02, 0, 0, null)), "ALGS");
         r.append("## Algorithms\n\n| Algorithm | Result | SecureOTP |\n|---|---|---|\n");

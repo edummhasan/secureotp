@@ -8,16 +8,17 @@ You have no operator network, so the work climbs these tiers. Each keeps the pre
 | 1 | Java applet in jCardSim, platform, bank, SMPP SMSC sim | laptop | **done** (34 tests) | `mvn install` |
 | 1b | Same journeys over a real GSM core: OsmoMSC, OsmoBSC, virtual BTS, OsmocomBB phones (docs/FIELD_LAB.md) | laptop or Docker | **done** (2 journeys) | `VirtualGsmTest` |
 | 1c | The SIM Toolkit applet (uicc.toolkit shell) in a simulated UICC, on all journeys, also over 1b (docs/STK_SIMULATOR.md) | laptop | **done** | `-Dsotp.card=uicc` |
-| 2a | Lab CAP on a Java Card over a USB reader | Java Card 3.0.5 with SHA-384, AES-256 and P-256 key agreement, about 5 KB of free RAM + reader | next | applet tests pass on the card |
+| 2a | Lab CAP on a Java Card over a USB reader | Java Card 3.0.5 with SHA-384, AES-256 and P-256 key agreement, at least 5.6 KB of free RAM + reader | next | applet tests pass on the card |
 | 2b | SIM CAP (toolkit shell) on a programmable USIM | test USIM + reader | after 2a | ENVELOPE / FETCH flow on the card |
 | 3 | Private 2G network in a shielded box | SDR or small BTS, RF shield box, phones | needs BTRC permission | real SMS-PP to a phone, STK screens |
 | 4 | Operator staging, then pilot | operator lab | needs an operator | operator acceptance |
 
 ## Tier 2a: the applet on a real card, over a cable
 
-1. **Buy**: two or three Java Card 3.0.5 cards with SHA-384, AES-256 and P-256 key agreement, about 5 KB of free RAM,
-   and known GlobalPlatform keys (developer cards, for example NXP JCOP4 J3R180 or similar), and any CCID USB
-   reader. Ask the seller about SHA-384, P-256 and free RAM.
+1. **Buy**: two or three Java Card 3.0.5 cards with SHA-384, AES-256 and P-256 key agreement, at least 5.6 KB of
+   free RAM and known GlobalPlatform keys, and any CCID USB reader. **Do not buy the NXP JCOP4 J3R180 for this
+   version**: it has the algorithms but only about 4 KB of RAM. See "Which card" below, and get the seller's answer on
+   SHA-384, P-256, free RAM and card keys in writing before you pay.
 2. **Install**: [GlobalPlatformPro](https://github.com/martinpaljak/GlobalPlatformPro) (`gp.jar`).
 3. **Build and load**: in `sotp-applet/`, `ant lab-cap`, then
    `java -jar gp.jar --install build/SecureOtpLab.cap` (add `--key` if the card's keys are not the default).
@@ -27,10 +28,33 @@ You have no operator network, so the work climbs these tiers. Each keeps the pre
    (docs/FIELD_LAB.md part C).
 6. **Measure** open issue #18 with `CardBenchmark -Dsotp.card=pcsc` (a code under 1 s; the ML-KEM step at setup under 30 s) on each card model.
 
+### Which card
+
+The applet reserves 5,554 bytes of RAM when it is installed (counted from the source), and a card needs a little more
+for itself. The table is from the public [JCAlgTest results](https://github.com/crocs-muni/jcalgtest_results/tree/main/javacard/Profiles/results),
+read on 22 December 2026. They are measurements by volunteers on single cards; none of these cards has run our applet.
+
+| Card | SHA-384, AES-256, P-256 key agreement | Free RAM (clear-on-reset) | For protocol 3.1 |
+|---|---|---|---|
+| Infineon SECORA ID X (Java Card 3.0.5) | all | 6,605 bytes | the best candidate for tier 2a. Not a SIM. Ask for open samples with known card keys |
+| NXP JCOP4 J3R180 | all | 3,208 to 4,150 bytes | **does not fit: too little RAM** |
+| Taisys SIMoME Vault, 2019 sample | all | 11,202 bytes | the only SIM product found with everything on paper. See tier 2b |
+| Taisys SIMoME Vault, 2016 sample | all | 12,252 bytes | reports Java Card 3.0.4, and our CAP is built for 3.0.5 |
+| Comprion test eUICC | all | 6,598 bytes | an eSIM test chip: applets go in through a profile, not as in this guide |
+| sysmocom sysmoISIM-SJA5 (9FV and S17) | no SHA-384, no elliptic curves | 9,790 and 10,760 bytes | **cannot run it** |
+| sysmocom sysmoISIM-SJA2 | no SHA-384, no P-256 keys | 6,640 bytes | **cannot run it** |
+| sysmocom sysmoUSIM-SJS1 | none of them | 2,724 bytes | **cannot run it** |
+
 ## Tier 2b: the SIM toolkit version
 
-Needs programmable USIMs with toolkit support and their card-manager keys, for example sysmocom sysmoISIM-SJA5
-(check the shop for the current model), plus the `uicc.toolkit` export files and jar for `exports/`.
+**No SIM on sale is confirmed yet, so do not buy SIMs for this tier now.** It needs programmable USIMs with toolkit
+support, their card-manager keys and everything in "Which card", plus the `uicc.toolkit` export files and jar for
+`exports/`. The sysmocom SIMs named here before cannot run protocol 3.1; the
+[SJA5 manual](https://www.sysmocom.de/manuals/sysmoisim-sja5-manual.pdf) also lists Java Card 3.0.4 and hashes only up to
+SHA-256. The Taisys SIMoME Vault is the one to ask about. We found no shop that sells it, and the maker must first confirm
+in writing: Java Card 3.0.5, loading our own toolkit applet with `uicc.toolkit`, the export files, the card keys, and
+5.6 KB of free RAM. Then test one sample with `CardProbe` before ordering more.
+
 `ant cap` builds `SecureOtpSim.cap`. The toolkit shell (`src/toolkit/java`) already runs every journey in the
 toolkit simulator (tier 1c, docs/STK_SIMULATOR.md), but against our own copy of the API: the first build with
 the official export files and the first load on a card are the real check. Install with toolkit parameters (TAR `534F54`,

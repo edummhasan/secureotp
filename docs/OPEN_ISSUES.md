@@ -61,7 +61,7 @@
 
 | # | Issue | Gate and pass criterion | Stage |
 |---|---|---|---|
-| 18 | Speed and memory on the SIM (AES and SHA-384 per code, ML-KEM-768 and P-256 once per setup; about 25 KB of program, 28 KB of data, 5 KB of RAM) | On 3 card models: a sealed code opens in under 1 second, the ML-KEM step takes under 30 seconds, and the applet fits in the RAM. `CardProbe`, `CardBenchmark` | S1 |
+| 18 | Speed and memory on the SIM (AES and SHA-384 per code, ML-KEM-768 and P-256 once per setup; about 25 KB of program, 28 KB of data, 5.5 KB of RAM) | On 3 card models: a sealed code opens in under 1 second, the ML-KEM step takes under 30 seconds, and the applet fits in the RAM. `CardProbe`, `CardBenchmark` | S1 |
 | 19 | Java Card support for P-256 point multiplication | Needed again, once per setup: a P-256 key pair and `KeyAgreement` with the X coordinate as output. SHA-384 and AES-256 are needed too. `CardProbe` tests all of them on 3 card models | S1 |
 | 20 | Bangla screens are built and each fits the SIM's limit. Real phones may still differ, also in the idle-screen count, the tone and the time limit. USSD in Bangla fits about 70 characters | Every Bangla screen readable on the 20 most common handsets; the operator says how it splits long USSD | Validation |
 | 21 | SIM Toolkit display on iPhones, HarmonyOS and eSIM-only phones | Per-operator handset test on the top 20 models; decides who needs the bank's own method (#16) | Validation |
