@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import bd.secureotp.platform.Platform;
+import bd.secureotp.platform.PlatformApi;
 import bd.secureotp.protocol.Hex;
 import bd.secureotp.protocol.Sop;
 import bd.secureotp.protocol.SotpCrypto;
@@ -37,7 +38,7 @@ public final class DemoBank implements Platform.Webhook {
     private final SotpCrypto.KeyPair key;          // in production: the bank's HSM
     private final Clock clock;
     private final SecureRandom rng = new SecureRandom();
-    private Platform platform;
+    private PlatformApi platform;
 
     private record PendingSetup(String code, String accountNo) {}
 
@@ -71,7 +72,7 @@ public final class DemoBank implements Platform.Webhook {
     }
 
     /** Signs the bank up with the platform (adds it to the catalog). */
-    public void join(Platform p) {
+    public void join(PlatformApi p) {
         this.platform = p;
         p.registerSender(senderId, name, key.pub(), List.of(serviceId), this);
     }
@@ -114,6 +115,18 @@ public final class DemoBank implements Platform.Webhook {
         platform.institutionConfirm(senderId, reg, sig, hint, Sop.DEFAULT_POLICY);
         log.add("setup.code_issued " + accountNo);
         return code;
+    }
+
+    /** Event ids already handled (the platform cluster delivers at least once). Production: a table with expiry. */
+    private final java.util.Set<String> handledEvents = ConcurrentHashMap.newKeySet();
+
+    @Override
+    public void onEvent(String eventId, Platform.Event e) {
+        if (!handledEvents.add(eventId)) {
+            log.add("event.repeat_ignored " + e.type());
+            return;
+        }
+        onEvent(e);
     }
 
     @Override

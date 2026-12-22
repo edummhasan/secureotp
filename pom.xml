@@ -21,6 +21,7 @@
     <module>sotp-platform</module>
     <module>sotp-mockbank</module>
     <module>sotp-smpp-sim</module>
+    <module>sotp-cluster</module>
     <module>sotp-tests</module>
   </modules>
 
@@ -50,6 +51,11 @@
       <dependency>
         <groupId>bd.secureotp</groupId>
         <artifactId>sotp-platform</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>bd.secureotp</groupId>
+        <artifactId>sotp-cluster</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

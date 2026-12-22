@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>bd.secureotp</groupId>
+    <artifactId>secureotp-parent</artifactId>
+    <version>0.6.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>sotp-cluster</artifactId>
+  <name>SecureOTP platform cluster (high availability, core Java)</name>
+  <description>
+    Runs the platform on 3 or 5 nodes with Raft consensus written in plain Java (no framework): leader election,
+    a replicated and durable log, exactly-once bank requests, at-least-once SMS and webhooks from the leader,
+    automatic fail-over, TCP between nodes, and an HTTP health/status page. Uses only the JDK.
+  </description>
+
+  <dependencies>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-protocol</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-platform</artifactId>
+    </dependency>
+  </dependencies>
+</project>
