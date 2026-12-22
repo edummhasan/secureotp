@@ -47,8 +47,12 @@ class AppletTest {
     }
 
     static byte[] activate(byte[] pub, SotpCrypto.KeyPair signer, int nameIdx, long sid, int slot, long counter, String hint) {
-        byte[] sig = signer.sign(Sop.activationSigningMessage(SIM_ID, sid, VER, nameIdx, slot, hint, Sop.DEFAULT_POLICY));
-        return Sop.plain(new Sop.Header(Sop.ACTIVATE_SLOT, slot, counter, TS, sid, VER), Sop.activateBody(nameIdx, pub, sig, hint, Sop.DEFAULT_POLICY));
+        return activate(pub, signer, nameIdx, sid, slot, counter, hint, Sop.DEFAULT_POLICY);
+    }
+
+    static byte[] activate(byte[] pub, SotpCrypto.KeyPair signer, int nameIdx, long sid, int slot, long counter, String hint, int policy) {
+        byte[] sig = signer.sign(Sop.activationSigningMessage(SIM_ID, sid, VER, nameIdx, slot, hint, policy));
+        return Sop.plain(new Sop.Header(Sop.ACTIVATE_SLOT, slot, counter, TS, sid, VER), Sop.activateBody(nameIdx, pub, sig, hint, policy));
     }
 
     static byte[] keysOf(byte[] proof) {
@@ -108,7 +112,7 @@ class AppletTest {
         assertEquals(Sop.SLOT_PROOF_LEN, proof.length);
         assertArrayEquals(Hex.decode("c30203" + "00000028" + "6b1507f0"), Hex.slice(proof, 0, 11));
         byte[] k = bankKeyFrom(proof, BANK, SID);
-        assertArrayEquals(SotpCrypto.slotProof(k, CODE, SIM_ID, SID, VER, Hex.slice(proof, 11, KEYS_END)), Hex.slice(proof, KEYS_END, PROOF_END), "setup proof");
+        assertArrayEquals(SotpCrypto.slotProof(k, CODE, SIM_ID, SID, VER, Hex.slice(proof, 11, KEYS_END), "4821", Sop.DEFAULT_POLICY), Hex.slice(proof, KEYS_END, PROOF_END), "setup proof");
         LabCard.State st = card.state(SLOT);
         assertEquals(1, st.status(), "pending until the bank confirms");
         assertTrue(st.pinSet());
@@ -128,7 +132,7 @@ class AppletTest {
         card.deliver(activate(BANK, 0, SID, SLOT, 40, "4821"));
         byte[] proof = card.takeMo().get(0);
         byte[] k = bankKeyFrom(proof, BANK, SID);
-        assertFalse(java.util.Arrays.equals(SotpCrypto.slotProof(k, CODE, SIM_ID, SID, VER, Hex.slice(proof, 11, KEYS_END)), Hex.slice(proof, KEYS_END, PROOF_END)));
+        assertFalse(java.util.Arrays.equals(SotpCrypto.slotProof(k, CODE, SIM_ID, SID, VER, Hex.slice(proof, 11, KEYS_END), "4821", Sop.DEFAULT_POLICY), Hex.slice(proof, KEYS_END, PROOF_END)));
         card.deliver(notice(k, 41, Sop.ST_FAILED));
         assertEquals("The setup code did not match. Nothing was added. Ask Demo Bank for a new code.", card.user.lastScreen());
         assertEquals(4, card.state(SLOT).status(), "revoked");
@@ -421,7 +425,7 @@ class AppletTest {
     @Test
     void customerCanKeepCodesTenMinutes() {
         setUpBank();
-        card.user.choose("Settings").type("1234").choose("10 minutes");
+        card.user.choose("Settings").type("1234").choose("When codes are deleted").choose("10 minutes");
         card.handset.openSimMenu();
         assertEquals("Saved.", card.user.lastScreen());
         assertEquals(10, card.state(SLOT).keepMinutes());
@@ -439,7 +443,7 @@ class AppletTest {
         card.user.choose("Later");
         card.deliver(otp(50, "482615", 0, ""));
         // menu, then the list; choose the code, then PIN
-        card.user.choose("Pending requests").choose("Demo Bank sign-in: waiting for you").type("1234");
+        card.user.choose("Pending requests").choose("Demo Bank sign-in: waiting for you").choose("Show code").type("1234");
         card.handset.openSimMenu();
         assertTrue(card.user.lastScreen().startsWith("482 615"));
         card.handset.advance(181);                                 // TTL 180 s, keep time 5 min
@@ -473,6 +477,185 @@ class AppletTest {
         assertEquals("Demo Bank was removed from SecureOTP.", card.user.lastScreen());
         assertEquals(4, card.state(SLOT).status());
         assertEquals(0, card.state(SLOT).codesHeld());
+    }
+
+    // ------------------------------------------------------------------ settings, as in the finalized v0.5.1
+    /** SecureOTP > Settings > setting > value. */
+    private void set(String setting, String value) {
+        card.user.choose("Settings").type("1234").choose(setting).choose(value);
+        card.handset.openSimMenu();
+        assertEquals("Saved.", card.user.lastScreen());
+    }
+
+    @Test
+    void alertStyleStraightToThePinScreen() {
+        setUpBank();
+        set("How requests appear", "Go straight to the PIN screen");
+        int before = card.user.screens().size();
+        card.user.type("1234");
+        card.deliver(otp(50, "482615", 125075, "ABC Store"));
+        assertEquals("Demo Bank: pay Tk 1,250.75 to ABC Store. Enter your SecureOTP PIN to see your code.", card.user.screens().get(before));
+        assertEquals(before + 2, card.user.screens().size(), "one action");
+        // closing the PIN screen brings up what the alert would have offered
+        card.user.cancel().choose("I didn't request this");
+        card.deliver(otp(51, "482615", 0, ""));
+        assertEquals("Reported to Demo Bank. Do not share any code.", card.user.lastScreen());
+        assertEquals(3, card.state(SLOT).pinTries());
+        assertEquals(1, card.takeMo().size());
+        card.user.cancel().choose("Later");
+        card.deliver(otp(52, "482615", 0, ""));
+        assertEquals("SecureOTP: 1 waiting", card.user.idleText());
+    }
+
+    @Test
+    void alertStyleWithDetailsOnlyIfTheBankAllowsIt() {
+        setUpBank();
+        set("How requests appear", "Show bank, amount and payee");
+        card.user.choose("Later");
+        card.deliver(otp(50, "482615", 125075, "ABC Store"));
+        assertTrue(card.user.lastScreen().startsWith("SecureOTP: Demo Bank, pay Tk 1,250.75 to ABC Store ["), card.user.lastScreen());
+        // the same bank sets up again, this time without the permission
+        card.user.type(CODE);
+        card.deliver(activate(BANK.pub(), BANK, 0, SID, SLOT, 60, "4821", 0));
+        byte[] proof = card.takeMo().get(0);
+        bankKey = bankKeyFrom(proof, BANK, SID);
+        simKeys = keysOf(proof);
+        assertArrayEquals(SotpCrypto.slotProof(bankKey, CODE, SIM_ID, SID, VER, Hex.slice(proof, 11, KEYS_END), "4821", 0), Hex.slice(proof, KEYS_END, PROOF_END),
+                "the bank sees which permission the SIM was told");
+        card.deliver(ready(61));
+        card.user.choose("Later");
+        card.deliver(otp(62, "482615", 125075, "ABC Store"));
+        assertTrue(card.user.lastScreen().startsWith("SecureOTP: Demo Bank payment code ["), card.user.lastScreen());
+    }
+
+    @Test
+    void alertStyleSilentOnlyShowsTheNumberWaiting() {
+        setUpBank();
+        set("How requests appear", "Silently");
+        int screens = card.user.screens().size(), tones = card.user.tones();
+        card.deliver(otp(50, "482615", 0, ""));
+        card.deliver(otp(51, "123456", 0, ""));
+        assertEquals(screens, card.user.screens().size(), "nothing pops up");
+        assertEquals(tones, card.user.tones(), "and nothing sounds");
+        assertEquals("SecureOTP: 2 waiting", card.user.idleText());
+        card.user.choose("Pending requests").choose("Demo Bank sign-in").choose("Show code").type("1234");
+        card.handset.openSimMenu();
+        assertEquals("SecureOTP: 1 waiting", card.user.idleText());
+        card.handset.advance(300);
+        assertNull(card.user.idleText(), "gone with the codes");
+    }
+
+    @Test
+    void timeOnScreenAndCodeFormat() {
+        setUpBank();
+        card.user.choose("Show code").type("1234");
+        card.deliver(otp(50, "482615", 0, ""));
+        assertEquals(0, card.user.lastSeconds(), "until the customer closes it");
+        set("How long codes stay", "30 seconds");
+        set("Code format", "482615");
+        card.user.choose("Show code").type("1234");
+        card.deliver(otp(51, "482615", 0, ""));
+        assertEquals("482615\nEnter this code on the Demo Bank screen. Never tell anyone this code.", card.user.lastScreen());
+        assertEquals(30, card.user.lastSeconds());
+    }
+
+    @Test
+    void customerChangesThePin() {
+        setUpBank();
+        card.user.choose("Settings").type("1234").choose("Change PIN").type("5678").type("5679");
+        card.handset.openSimMenu();
+        assertEquals("The PINs did not match. Nothing was set up. Start again from SecureOTP.", card.user.lastScreen());
+        card.user.choose("Settings").type("1234").choose("Change PIN").type("5678").type("5678");
+        card.handset.openSimMenu();
+        assertEquals("PIN changed.", card.user.lastScreen());
+        card.user.choose("Show code").type("5678");
+        card.deliver(otp(50, "482615", 0, ""));
+        assertTrue(card.user.lastScreen().startsWith("482 615"));
+    }
+
+    @Test
+    void everyScreenInBangla() {
+        // before the first bank there is no PIN yet, and the customer can already choose the language
+        card.user.choose("Settings").choose("Language").choose("বাংলা");
+        card.handset.openSimMenu();
+        assertEquals("সংরক্ষিত হয়েছে।", card.user.lastScreen());
+        int at = card.user.screens().size();
+        setUpBank();
+        assertEquals("Demo Bank (অ্যাকাউন্ট শেষ ৪৮২১)-এর জন্য SecureOTP চালু করুন। Demo Bank-এর দেওয়া সেটআপ কোড দিন। এটি আপনার পিন নয়।", card.user.screens().get(at));
+        assertEquals("৪-৬ অঙ্কের একটি SecureOTP পিন বেছে নিন। কাউকে বলবেন না।", card.user.screens().get(at + 1));
+        assertEquals("Demo Bank প্রস্তুত। এখন থেকে Demo Bank-এর কোড এখানে আসবে।", card.user.lastScreen());
+        at = card.user.screens().size();
+        card.user.choose("কোড দেখুন").type("9999").type("1234");
+        card.deliver(otp(50, "482615", 125075, "ABC Store"));
+        assertEquals("SecureOTP: Demo Bank পেমেন্ট কোড [কোড দেখুন, পরে, আমি চাইনি]", card.user.screens().get(at));
+        assertEquals("Demo Bank: ABC Store-কে ১,২৫০.৭৫ টাকা। কোড দেখতে আপনার SecureOTP পিন দিন।", card.user.screens().get(at + 1));
+        assertEquals("ভুল পিন। আর ২ বার চেষ্টা করা যাবে।", card.user.screens().get(at + 2));
+        assertEquals("482 615\nDemo Bank-এ ABC Store-কে ১,২৫০.৭৫ টাকা-এর জন্য। এই কোড কাউকে বলবেন না।", card.user.lastScreen());
+        card.user.choose("পরে");
+        card.deliver(otp(51, "482615", 0, ""));
+        assertEquals("SecureOTP: ১টি অপেক্ষমাণ", card.user.idleText());
+        card.user.choose("অপেক্ষমাণ").cancel();
+        card.handset.openSimMenu();
+        assertTrue(card.user.lastScreen().startsWith("SecureOTP: অপেক্ষমাণ অনুরোধ [Demo Bank সাইন-ইন: আপনার অপেক্ষায়, Demo Bank পেমেন্ট ১,২৫০.৭৫ টাকা: কোড দেখানো হয়েছে]"), card.user.lastScreen());
+        card.user.choose("সেটিংস").type("1234").choose("অনুরোধ").choose("নীরবে");
+        card.handset.openSimMenu();
+        assertEquals("সংরক্ষিত হয়েছে।", card.user.lastScreen());
+        // the bank's own English wording is shown as the bank wrote it
+        card.user.choose("সেটিংস").type("1234").choose("অনুরোধ").choose("আগে");
+        card.handset.openSimMenu();
+        card.user.choose("কোড দেখুন").type("1234");
+        card.deliver(otp(52, "482615", 125075, "ABC Store", "{code} is your code to pay {amount} to {payee}."));
+        assertEquals("Demo Bank: 482 615 is your code to pay Tk 1,250.75 to ABC Store.", card.user.lastScreen());
+        card.user.choose("সেটিংস").type("1234").choose("Language").choose("English");
+        card.handset.openSimMenu();
+        assertEquals("Saved.", card.user.lastScreen());
+    }
+
+    @Test
+    void aTextTooLongForOneScreenGoesOnWhereASentenceEnds() {
+        String bank = "Bangladesh Commerce and Industry Bank";
+        card = new LabCard("+8801711000001", SIM_ID, List.of(entry(bank, BANK), entry("Demo Wallet", WALLET)));
+        card.user.choose("Settings").choose("Language").choose("বাংলা");
+        card.handset.openSimMenu();
+        int at = card.user.screens().size();
+        setUpBank();
+        List<String> s = card.user.screens();
+        assertEquals(bank + " (অ্যাকাউন্ট শেষ ৪৮২১)-এর জন্য SecureOTP চালু করুন।", s.get(at));
+        assertEquals(bank + "-এর দেওয়া সেটআপ কোড দিন।", s.get(at + 1));
+        assertEquals("এটি আপনার পিন নয়।", s.get(at + 2), "with the setup code asked for here");
+    }
+
+    @Test
+    void aFullListOfCodesGoesOnToTheNextScreen() {
+        setUpBank();
+        set("How requests appear", "Silently");
+        for (int i = 0; i < 16; i++) card.deliver(otp(50 + i, "482615", 125075 + i * 100, "ABC Store"));
+        assertEquals("SecureOTP: 16 waiting", card.user.idleText());
+        card.user.choose("Pending requests").choose("More").choose("More").choose("More").choose("Demo Bank payment Tk 1,265.75").choose("Later");
+        card.handset.openSimMenu();
+        assertEquals(0, card.user.pendingAnswers());
+        assertTrue(card.user.lastScreen().startsWith("SecureOTP: Demo Bank payment code"));
+    }
+
+    // ------------------------------------------------------------------ route R5
+    @Test
+    void theCustomerAsksABankFromTheSimMenu() {
+        card.user.choose("Add a bank").choose("Demo Wallet");
+        card.handset.openSimMenu();
+        assertEquals("Request sent to Demo Wallet. Demo Wallet will give you a setup code in its app, by a call to your registered number, or at a branch.",
+                card.user.lastScreen());
+        assertArrayEquals(Sop.registerRequest(1, Sop.CH_SIM_MENU), card.takeMo().get(0), "no account number and no secret");
+    }
+
+    @Test
+    void aLongListOfBanksGoesOnToTheNextScreen() {
+        List<Sop.CatalogEntry> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 256; i++) many.add(entry("Bank " + i, BANK));
+        card = new LabCard("+8801711000001", SIM_ID, many);
+        card.user.choose("Add a bank").choose("More").choose("More").choose("Bank 50");
+        card.handset.openSimMenu();
+        assertArrayEquals(Sop.registerRequest(50, Sop.CH_SIM_MENU), card.takeMo().get(0));
+        assertEquals("Request sent to Bank 50.", card.user.lastScreen().substring(0, 24));
     }
 
     // ------------------------------------------------------------------ who can do what

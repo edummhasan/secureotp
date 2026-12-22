@@ -117,10 +117,8 @@ Entries above this one describe older versions (P-256, HSM); they are history.
 2. **A SIM vendor** that confirms P-384 in writing, with `uicc.toolkit` export files.
 3. **Toolkit shell on a card**: build `ant cap` against the official exports, run tier 2b.
 4. **Outside review** of the applet and the protocol.
-5. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu, the SMS keyword route, settings for alert
-   style, screen time and code format, Bangla screens (#20).
-6. **Personalisation** through the card issuer's secure channel (`CardIssuer` shows the checks it must make).
-7. **Tier 3** private network, after BTRC permission.
+5. **Personalisation** through the card issuer's secure channel (`CardIssuer` shows the checks it must make).
+6. **Tier 3** private network, after BTRC permission.
 
 ## Not settled on paper (gates)
 

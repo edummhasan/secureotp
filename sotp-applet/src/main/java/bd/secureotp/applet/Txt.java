@@ -1,159 +1,401 @@
 /*
- * Screen text (English). Same wording as reference-python/secureotp/screens.py.
- * Bangla (UCS2) is a TODO: open issue #20 decides what fits on a screen.
+ * Screen texts in English and Bangla. Made by bd.secureotp.lab.ScreenTexts from sotp-applet/screens/en.txt and bn.txt:
+ * change those, not this file. Each text is its length and then one byte for each character (see ScreenTexts).
  */
 package bd.secureotp.applet;
 
 final class Txt {
     private Txt() {}
 
-    /** Set up SecureOTP for  */
-    static final byte[] SETUP1 = {'S', 'e', 't', ' ', 'u', 'p', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 'f', 'o', 'r', ' '};
-    /**  account ending  */
-    static final byte[] ACCT = {' ', 'a', 'c', 'c', 'o', 'u', 'n', 't', ' ', 'e', 'n', 'd', 'i', 'n', 'g', ' '};
-    /** . Enter the setup code from  */
-    static final byte[] SETUP2 = {'.', ' ', 'E', 'n', 't', 'e', 'r', ' ', 't', 'h', 'e', ' ', 's', 'e', 't', 'u', 'p', ' ', 'c', 'o', 'd', 'e', ' ', 'f', 'r', 'o', 'm', ' '};
-    /** . It is not your PIN. */
-    static final byte[] SETUP3 = {'.', ' ', 'I', 't', ' ', 'i', 's', ' ', 'n', 'o', 't', ' ', 'y', 'o', 'u', 'r', ' ', 'P', 'I', 'N', '.'};
-    /** Add  */
-    static final byte[] ADD1 = {'A', 'd', 'd', ' '};
-    /**  to SecureOTP. Enter the setup code from  */
-    static final byte[] ADD2 = {' ', 't', 'o', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', '.', ' ', 'E', 'n', 't', 'e', 'r', ' ', 't', 'h', 'e', ' ', 's', 'e', 't', 'u', 'p', ' ', 'c', 'o', 'd', 'e', ' ', 'f', 'r', 'o', 'm', ' '};
-    /** . */
-    static final byte[] DOT = {'.'};
-    /** Choose a 4-6 digit SecureOTP PIN. Keep it secret. */
-    static final byte[] CHOOSE_PIN = {'C', 'h', 'o', 'o', 's', 'e', ' ', 'a', ' ', '4', '-', '6', ' ', 'd', 'i', 'g', 'i', 't', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 'P', 'I', 'N', '.', ' ', 'K', 'e', 'e', 'p', ' ', 'i', 't', ' ', 's', 'e', 'c', 'r', 'e', 't', '.'};
-    /** Enter the same PIN again */
-    static final byte[] PIN_AGAIN = {'E', 'n', 't', 'e', 'r', ' ', 't', 'h', 'e', ' ', 's', 'a', 'm', 'e', ' ', 'P', 'I', 'N', ' ', 'a', 'g', 'a', 'i', 'n'};
-    /** The PINs did not match. Nothing was set up. Start again from  */
-    static final byte[] PIN_MISMATCH = {'T', 'h', 'e', ' ', 'P', 'I', 'N', 's', ' ', 'd', 'i', 'd', ' ', 'n', 'o', 't', ' ', 'm', 'a', 't', 'c', 'h', '.', ' ', 'N', 'o', 't', 'h', 'i', 'n', 'g', ' ', 'w', 'a', 's', ' ', 's', 'e', 't', ' ', 'u', 'p', '.', ' ', 'S', 't', 'a', 'r', 't', ' ', 'a', 'g', 'a', 'i', 'n', ' ', 'f', 'r', 'o', 'm', ' '};
-    /** Setup sent. Waiting for  */
-    static final byte[] SETUP_SENT1 = {'S', 'e', 't', 'u', 'p', ' ', 's', 'e', 'n', 't', '.', ' ', 'W', 'a', 'i', 't', 'i', 'n', 'g', ' ', 'f', 'o', 'r', ' '};
-    /**  to confirm. You can close this screen. */
-    static final byte[] SETUP_SENT2 = {' ', 't', 'o', ' ', 'c', 'o', 'n', 'f', 'i', 'r', 'm', '.', ' ', 'Y', 'o', 'u', ' ', 'c', 'a', 'n', ' ', 'c', 'l', 'o', 's', 'e', ' ', 't', 'h', 'i', 's', ' ', 's', 'c', 'r', 'e', 'e', 'n', '.'};
-    /**  is ready. Codes from  */
-    static final byte[] READY1 = {' ', 'i', 's', ' ', 'r', 'e', 'a', 'd', 'y', '.', ' ', 'C', 'o', 'd', 'e', 's', ' ', 'f', 'r', 'o', 'm', ' '};
-    /**  will now come here. */
-    static final byte[] READY2 = {' ', 'w', 'i', 'l', 'l', ' ', 'n', 'o', 'w', ' ', 'c', 'o', 'm', 'e', ' ', 'h', 'e', 'r', 'e', '.'};
-    /**  is ready. Because your SIM changed,  */
-    static final byte[] COOL1 = {' ', 'i', 's', ' ', 'r', 'e', 'a', 'd', 'y', '.', ' ', 'B', 'e', 'c', 'a', 'u', 's', 'e', ' ', 'y', 'o', 'u', 'r', ' ', 'S', 'I', 'M', ' ', 'c', 'h', 'a', 'n', 'g', 'e', 'd', ',', ' '};
-    /**  may ask for extra checks for 48 hours. */
-    static final byte[] COOL2 = {' ', 'm', 'a', 'y', ' ', 'a', 's', 'k', ' ', 'f', 'o', 'r', ' ', 'e', 'x', 't', 'r', 'a', ' ', 'c', 'h', 'e', 'c', 'k', 's', ' ', 'f', 'o', 'r', ' ', '4', '8', ' ', 'h', 'o', 'u', 'r', 's', '.'};
-    /** Approve this change on your old SIM. If you no longer have it, contact  */
-    static final byte[] WAIT_OLD = {'A', 'p', 'p', 'r', 'o', 'v', 'e', ' ', 't', 'h', 'i', 's', ' ', 'c', 'h', 'a', 'n', 'g', 'e', ' ', 'o', 'n', ' ', 'y', 'o', 'u', 'r', ' ', 'o', 'l', 'd', ' ', 'S', 'I', 'M', '.', ' ', 'I', 'f', ' ', 'y', 'o', 'u', ' ', 'n', 'o', ' ', 'l', 'o', 'n', 'g', 'e', 'r', ' ', 'h', 'a', 'v', 'e', ' ', 'i', 't', ',', ' ', 'c', 'o', 'n', 't', 'a', 'c', 't', ' '};
-    /**  was not added to this SIM. If this was you, contact  */
-    static final byte[] BLOCKED1 = {' ', 'w', 'a', 's', ' ', 'n', 'o', 't', ' ', 'a', 'd', 'd', 'e', 'd', ' ', 't', 'o', ' ', 't', 'h', 'i', 's', ' ', 'S', 'I', 'M', '.', ' ', 'I', 'f', ' ', 't', 'h', 'i', 's', ' ', 'w', 'a', 's', ' ', 'y', 'o', 'u', ',', ' ', 'c', 'o', 'n', 't', 'a', 'c', 't', ' '};
-    /** The setup code did not match. Nothing was added. Ask  */
-    static final byte[] FAILED1 = {'T', 'h', 'e', ' ', 's', 'e', 't', 'u', 'p', ' ', 'c', 'o', 'd', 'e', ' ', 'd', 'i', 'd', ' ', 'n', 'o', 't', ' ', 'm', 'a', 't', 'c', 'h', '.', ' ', 'N', 'o', 't', 'h', 'i', 'n', 'g', ' ', 'w', 'a', 's', ' ', 'a', 'd', 'd', 'e', 'd', '.', ' ', 'A', 's', 'k', ' '};
-    /**  for a new code. */
-    static final byte[] FAILED2 = {' ', 'f', 'o', 'r', ' ', 'a', ' ', 'n', 'e', 'w', ' ', 'c', 'o', 'd', 'e', '.'};
-    /**  has moved to your new SIM. This SIM no longer gets  */
-    static final byte[] MOVED1 = {' ', 'h', 'a', 's', ' ', 'm', 'o', 'v', 'e', 'd', ' ', 't', 'o', ' ', 'y', 'o', 'u', 'r', ' ', 'n', 'e', 'w', ' ', 'S', 'I', 'M', '.', ' ', 'T', 'h', 'i', 's', ' ', 'S', 'I', 'M', ' ', 'n', 'o', ' ', 'l', 'o', 'n', 'g', 'e', 'r', ' ', 'g', 'e', 't', 's', ' '};
-    /**  codes. */
-    static final byte[] MOVED2 = {' ', 'c', 'o', 'd', 'e', 's', '.'};
-    /**  was removed from SecureOTP. */
-    static final byte[] REMOVED = {' ', 'w', 'a', 's', ' ', 'r', 'e', 'm', 'o', 'v', 'e', 'd', ' ', 'f', 'r', 'o', 'm', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', '.'};
-    /** SecureOTP:  */
-    static final byte[] NOTIFY = {'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ':', ' '};
-    /**  request */
-    static final byte[] REQUEST = {' ', 'r', 'e', 'q', 'u', 'e', 's', 't'};
-    /**  payment code */
-    static final byte[] PAYMENT_CODE = {' ', 'p', 'a', 'y', 'm', 'e', 'n', 't', ' ', 'c', 'o', 'd', 'e'};
-    /** Show code */
-    static final byte[] SHOW = {'S', 'h', 'o', 'w', ' ', 'c', 'o', 'd', 'e'};
-    /** Later */
-    static final byte[] LATER = {'L', 'a', 't', 'e', 'r'};
-    /** I didn't request this */
-    static final byte[] NOT_ME = {'I', ' ', 'd', 'i', 'd', 'n', '\'', 't', ' ', 'r', 'e', 'q', 'u', 'e', 's', 't', ' ', 't', 'h', 'i', 's'};
-    /**  sign-in. Enter your SecureOTP PIN to see your code. */
-    static final byte[] PIN_SIGNIN = {' ', 's', 'i', 'g', 'n', '-', 'i', 'n', '.', ' ', 'E', 'n', 't', 'e', 'r', ' ', 'y', 'o', 'u', 'r', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 'P', 'I', 'N', ' ', 't', 'o', ' ', 's', 'e', 'e', ' ', 'y', 'o', 'u', 'r', ' ', 'c', 'o', 'd', 'e', '.'};
-    /** : pay  */
-    static final byte[] PAY = {':', ' ', 'p', 'a', 'y', ' '};
-    /**  to  */
-    static final byte[] TO = {' ', 't', 'o', ' '};
-    /** . Enter your SecureOTP PIN to see your code. */
-    static final byte[] PIN_PAY2 = {'.', ' ', 'E', 'n', 't', 'e', 'r', ' ', 'y', 'o', 'u', 'r', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 'P', 'I', 'N', ' ', 't', 'o', ' ', 's', 'e', 'e', ' ', 'y', 'o', 'u', 'r', ' ', 'c', 'o', 'd', 'e', '.'};
-    /** \nEnter this code on the  */
-    static final byte[] CODE1 = {'\n', 'E', 'n', 't', 'e', 'r', ' ', 't', 'h', 'i', 's', ' ', 'c', 'o', 'd', 'e', ' ', 'o', 'n', ' ', 't', 'h', 'e', ' '};
-    /**  screen. Never tell anyone this code. */
-    static final byte[] CODE2 = {' ', 's', 'c', 'r', 'e', 'e', 'n', '.', ' ', 'N', 'e', 'v', 'e', 'r', ' ', 't', 'e', 'l', 'l', ' ', 'a', 'n', 'y', 'o', 'n', 'e', ' ', 't', 'h', 'i', 's', ' ', 'c', 'o', 'd', 'e', '.'};
-    /** \nFor  */
-    static final byte[] FOR = {'\n', 'F', 'o', 'r', ' '};
-    /**  at  */
-    static final byte[] AT = {' ', 'a', 't', ' '};
-    /** . Never tell anyone this code. */
-    static final byte[] NEVER = {'.', ' ', 'N', 'e', 'v', 'e', 'r', ' ', 't', 'e', 'l', 'l', ' ', 'a', 'n', 'y', 'o', 'n', 'e', ' ', 't', 'h', 'i', 's', ' ', 'c', 'o', 'd', 'e', '.'};
-    /** This code request expired. Ask  */
-    static final byte[] EXPIRED = {'T', 'h', 'i', 's', ' ', 'c', 'o', 'd', 'e', ' ', 'r', 'e', 'q', 'u', 'e', 's', 't', ' ', 'e', 'x', 'p', 'i', 'r', 'e', 'd', '.', ' ', 'A', 's', 'k', ' '};
-    /** Reported to  */
-    static final byte[] REPORTED = {'R', 'e', 'p', 'o', 'r', 't', 'e', 'd', ' ', 't', 'o', ' '};
-    /** . Do not share any code. */
-    static final byte[] REPORTED2 = {'.', ' ', 'D', 'o', ' ', 'n', 'o', 't', ' ', 's', 'h', 'a', 'r', 'e', ' ', 'a', 'n', 'y', ' ', 'c', 'o', 'd', 'e', '.'};
-    /** Wrong PIN.  */
-    static final byte[] WRONG_PIN = {'W', 'r', 'o', 'n', 'g', ' ', 'P', 'I', 'N', '.', ' '};
-    /**  tries left. */
-    static final byte[] TRIES_LEFT = {' ', 't', 'r', 'i', 'e', 's', ' ', 'l', 'e', 'f', 't', '.'};
-    /** SecureOTP locked. Contact your bank. */
-    static final byte[] LOCKED = {'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 'l', 'o', 'c', 'k', 'e', 'd', '.', ' ', 'C', 'o', 'n', 't', 'a', 'c', 't', ' ', 'y', 'o', 'u', 'r', ' ', 'b', 'a', 'n', 'k', '.'};
-    /** SecureOTP */
-    static final byte[] MAIN = {'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P'};
-    /** Pending requests */
-    static final byte[] PENDING = {'P', 'e', 'n', 'd', 'i', 'n', 'g', ' ', 'r', 'e', 'q', 'u', 'e', 's', 't', 's'};
-    /** Settings */
-    static final byte[] SETTINGS = {'S', 'e', 't', 't', 'i', 'n', 'g', 's'};
-    /** No requests. */
-    static final byte[] NO_PENDING = {'N', 'o', ' ', 'r', 'e', 'q', 'u', 'e', 's', 't', 's', '.'};
-    /** SecureOTP: pending requests */
-    static final byte[] PENDING_TITLE = {'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ':', ' ', 'p', 'e', 'n', 'd', 'i', 'n', 'g', ' ', 'r', 'e', 'q', 'u', 'e', 's', 't', 's'};
-    /**  sign-in:  */
-    static final byte[] SIGNIN_KIND = {' ', 's', 'i', 'g', 'n', '-', 'i', 'n', ':', ' '};
-    /**  payment:  */
-    static final byte[] PAYMENT_KIND = {' ', 'p', 'a', 'y', 'm', 'e', 'n', 't', ':', ' '};
-    /** waiting for you */
-    static final byte[] ST_NEW = {'w', 'a', 'i', 't', 'i', 'n', 'g', ' ', 'f', 'o', 'r', ' ', 'y', 'o', 'u'};
-    /** code shown */
-    static final byte[] ST_SHOWN = {'c', 'o', 'd', 'e', ' ', 's', 'h', 'o', 'w', 'n'};
-    /** expired */
-    static final byte[] ST_EXPIRED = {'e', 'x', 'p', 'i', 'r', 'e', 'd'};
-    /** reported */
-    static final byte[] ST_REPORTED = {'r', 'e', 'p', 'o', 'r', 't', 'e', 'd'};
-    /** Enter your SecureOTP PIN to change settings. */
-    static final byte[] PIN_SETTINGS = {'E', 'n', 't', 'e', 'r', ' ', 'y', 'o', 'u', 'r', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 'P', 'I', 'N', ' ', 't', 'o', ' ', 'c', 'h', 'a', 'n', 'g', 'e', ' ', 's', 'e', 't', 't', 'i', 'n', 'g', 's', '.'};
-    /** When codes are deleted from the SIM */
-    static final byte[] SET_KEEP = {'W', 'h', 'e', 'n', ' ', 'c', 'o', 'd', 'e', 's', ' ', 'a', 'r', 'e', ' ', 'd', 'e', 'l', 'e', 't', 'e', 'd', ' ', 'f', 'r', 'o', 'm', ' ', 't', 'h', 'e', ' ', 'S', 'I', 'M'};
-    /** 5 minutes after they arrive */
-    static final byte[] KP_5 = {'5', ' ', 'm', 'i', 'n', 'u', 't', 'e', 's', ' ', 'a', 'f', 't', 'e', 'r', ' ', 't', 'h', 'e', 'y', ' ', 'a', 'r', 'r', 'i', 'v', 'e'};
-    /** 10 minutes after they arrive */
-    static final byte[] KP_10 = {'1', '0', ' ', 'm', 'i', 'n', 'u', 't', 'e', 's', ' ', 'a', 'f', 't', 'e', 'r', ' ', 't', 'h', 'e', 'y', ' ', 'a', 'r', 'r', 'i', 'v', 'e'};
-    /** Saved. */
-    static final byte[] SAVED = {'S', 'a', 'v', 'e', 'd', '.'};
-    /**  has checked it's you. Choose a new 4-6 digit SecureOTP PIN. */
-    static final byte[] UNLOCK1 = {' ', 'h', 'a', 's', ' ', 'c', 'h', 'e', 'c', 'k', 'e', 'd', ' ', 'i', 't', '\'', 's', ' ', 'y', 'o', 'u', '.', ' ', 'C', 'h', 'o', 'o', 's', 'e', ' ', 'a', ' ', 'n', 'e', 'w', ' ', '4', '-', '6', ' ', 'd', 'i', 'g', 'i', 't', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 'P', 'I', 'N', '.'};
-    /** PIN changed. */
-    static final byte[] PIN_CHANGED = {'P', 'I', 'N', ' ', 'c', 'h', 'a', 'n', 'g', 'e', 'd', '.'};
-    /** Tk  */
-    static final byte[] TK = {'T', 'k', ' '};
+    static final byte ACCT = 0;
+    static final byte SETUP_CODE = 1;
+    static final byte ADD_CODE = 2;
+    static final byte CHOOSE_PIN = 3;
+    static final byte PIN_AGAIN = 4;
+    static final byte PIN_MISMATCH = 5;
+    static final byte SETUP_SENT = 6;
+    static final byte READY = 7;
+    static final byte READY_COOLING = 8;
+    static final byte WAIT_OLD = 9;
+    static final byte BLOCKED = 10;
+    static final byte FAILED = 11;
+    static final byte MOVED = 12;
+    static final byte REMOVED = 13;
+    static final byte MOVE_Q = 14;
+    static final byte APPROVE_MOVE = 15;
+    static final byte PIN_MOVE = 16;
+    static final byte MOVE_SENT = 17;
+    static final byte MOVE_BLOCKED = 18;
+    static final byte NOTIFY_SIGNIN = 19;
+    static final byte NOTIFY_PAYMENT = 20;
+    static final byte NOTIFY_DETAILS_SIGNIN = 21;
+    static final byte NOTIFY_DETAILS_PAYMENT = 22;
+    static final byte SHOW_CODE = 23;
+    static final byte LATER = 24;
+    static final byte NOT_ME = 25;
+    static final byte PIN_SIGNIN = 26;
+    static final byte PIN_OTP_PAYMENT = 27;
+    static final byte CODE = 28;
+    static final byte CODE_PAYMENT = 29;
+    static final byte EXPIRED_CODE = 30;
+    static final byte REPORTED = 31;
+    static final byte MAIN_TITLE = 32;
+    static final byte PENDING_MENU = 33;
+    static final byte ADD_BANK = 34;
+    static final byte SETTINGS = 35;
+    static final byte PENDING_TITLE = 36;
+    static final byte NO_PENDING = 37;
+    static final byte IDLE = 38;
+    static final byte ST_NEW = 39;
+    static final byte ST_SHOWN = 40;
+    static final byte ST_EXPIRED = 41;
+    static final byte ST_REPORTED = 42;
+    static final byte CHOOSE_BANK = 43;
+    static final byte REQUEST_SENT = 44;
+    static final byte SETTINGS_TITLE = 45;
+    static final byte SET_ALERT = 46;
+    static final byte SET_CLEAR = 47;
+    static final byte SET_KEEP = 48;
+    static final byte SET_FORMAT = 49;
+    static final byte SET_LANG = 50;
+    static final byte CHANGE_PIN = 51;
+    static final byte AL_ASK = 52;
+    static final byte AL_DIRECT = 53;
+    static final byte AL_DETAILS = 54;
+    static final byte AL_SILENT = 55;
+    static final byte CL_CLOSE = 56;
+    static final byte CL_30 = 57;
+    static final byte CL_60 = 58;
+    static final byte KP_5 = 59;
+    static final byte KP_10 = 60;
+    static final byte FMT_GROUP = 61;
+    static final byte FMT_PLAIN = 62;
+    static final byte PIN_SETTINGS = 63;
+    static final byte SAVED = 64;
+    static final byte UNLOCK_NEW_PIN = 65;
+    static final byte NEW_PIN = 66;
+    static final byte PIN_CHANGED = 67;
+    static final byte WRONG_PIN = 68;
+    static final byte LOCKED = 69;
+    static final byte LINE_SIGNIN = 70;
+    static final byte LINE_PAYMENT = 71;
+    static final byte LANG_EN = 72;
+    static final byte LANG_BN = 73;
+    static final byte MORE = 74;
+    static final byte AMOUNT_BEFORE = 75;
+    static final byte AMOUNT_AFTER = 76;
 
-    // move to a new SIM (old SIM)
-    /** : move SecureOTP to  */
-    static final byte[] MOVE_Q = {':', ' ', 'm', 'o', 'v', 'e', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 't', 'o', ' '};
-    /** ? */
-    static final byte[] Q = {'?'};
-    /** Approve move */
-    static final byte[] APPROVE_MOVE = {'A', 'p', 'p', 'r', 'o', 'v', 'e', ' ', 'm', 'o', 'v', 'e'};
-    /** Approve moving  */
-    static final byte[] PIN_MOVE1 = {'A', 'p', 'p', 'r', 'o', 'v', 'e', ' ', 'm', 'o', 'v', 'i', 'n', 'g', ' '};
-    /** . Enter your SecureOTP PIN. */
-    static final byte[] PIN_MOVE3 = {'.', ' ', 'E', 'n', 't', 'e', 'r', ' ', 'y', 'o', 'u', 'r', ' ', 'S', 'e', 'c', 'u', 'r', 'e', 'O', 'T', 'P', ' ', 'P', 'I', 'N', '.'};
-    /** Approved. Waiting for  */
-    static final byte[] MOVE_SENT1 = {'A', 'p', 'p', 'r', 'o', 'v', 'e', 'd', '.', ' ', 'W', 'a', 'i', 't', 'i', 'n', 'g', ' ', 'f', 'o', 'r', ' '};
-    /**  to confirm the move. */
-    static final byte[] MOVE_SENT2 = {' ', 't', 'o', ' ', 'c', 'o', 'n', 'f', 'i', 'r', 'm', ' ', 't', 'h', 'e', ' ', 'm', 'o', 'v', 'e', '.'};
-    /** Blocked.  */
-    static final byte[] MOVE_BLOCKED1 = {'B', 'l', 'o', 'c', 'k', 'e', 'd', '.', ' '};
-    /**  has been told this was not you. */
-    static final byte[] MOVE_BLOCKED2 = {' ', 'h', 'a', 's', ' ', 'b', 'e', 'e', 'n', ' ', 't', 'o', 'l', 'd', ' ', 't', 'h', 'i', 's', ' ', 'w', 'a', 's', ' ', 'n', 'o', 't', ' ', 'y', 'o', 'u', '.'};
+    static final byte[] EN = {
+        // acct:  account ending {hint}
+        17, 32, 97, 99, 99, 111, 117, 110, 116, 32, 101, 110, 100, 105, 110, 103, 32, 11,
+        // setup_code: Set up SecureOTP for {bank}{acct}.| Enter the setup code from {bank}.| It is not your PIN.
+        75, 83, 101, 116, 32, 117, 112, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 102, 111, 114, 32, 1, 2, 46, 12, 32, 69, 110, 116, 101, 114, 32, 116, 104, 101, 32, 115, 101, 116, 117, 112, 32, 99, 111, 100, 101, 32, 102, 114, 111, 109, 32, 1, 46, 12, 32, 73, 116, 32, 105, 115, 32, 110, 111, 116, 32, 121, 111, 117, 114, 32, 80, 73, 78, 46,
+        // add_code: Add {bank}{acct} to SecureOTP.| Enter the setup code from {bank}.
+        50, 65, 100, 100, 32, 1, 2, 32, 116, 111, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 46, 12, 32, 69, 110, 116, 101, 114, 32, 116, 104, 101, 32, 115, 101, 116, 117, 112, 32, 99, 111, 100, 101, 32, 102, 114, 111, 109, 32, 1, 46,
+        // choose_pin: Choose a 4-6 digit SecureOTP PIN.| Keep it secret.
+        50, 67, 104, 111, 111, 115, 101, 32, 97, 32, 52, 45, 54, 32, 100, 105, 103, 105, 116, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 80, 73, 78, 46, 12, 32, 75, 101, 101, 112, 32, 105, 116, 32, 115, 101, 99, 114, 101, 116, 46,
+        // pin_again: Enter the same PIN again
+        24, 69, 110, 116, 101, 114, 32, 116, 104, 101, 32, 115, 97, 109, 101, 32, 80, 73, 78, 32, 97, 103, 97, 105, 110,
+        // pin_mismatch: The PINs did not match.| Nothing was set up.| Start again from {bank}.
+        65, 84, 104, 101, 32, 80, 73, 78, 115, 32, 100, 105, 100, 32, 110, 111, 116, 32, 109, 97, 116, 99, 104, 46, 12, 32, 78, 111, 116, 104, 105, 110, 103, 32, 119, 97, 115, 32, 115, 101, 116, 32, 117, 112, 46, 12, 32, 83, 116, 97, 114, 116, 32, 97, 103, 97, 105, 110, 32, 102, 114, 111, 109, 32, 1, 46,
+        // setup_sent: Setup sent.| Waiting for {bank} to confirm.| You can close this screen.
+        66, 83, 101, 116, 117, 112, 32, 115, 101, 110, 116, 46, 12, 32, 87, 97, 105, 116, 105, 110, 103, 32, 102, 111, 114, 32, 1, 32, 116, 111, 32, 99, 111, 110, 102, 105, 114, 109, 46, 12, 32, 89, 111, 117, 32, 99, 97, 110, 32, 99, 108, 111, 115, 101, 32, 116, 104, 105, 115, 32, 115, 99, 114, 101, 101, 110, 46,
+        // ready: {bank} is ready.| Codes from {bank} will now come here.
+        45, 1, 32, 105, 115, 32, 114, 101, 97, 100, 121, 46, 12, 32, 67, 111, 100, 101, 115, 32, 102, 114, 111, 109, 32, 1, 32, 119, 105, 108, 108, 32, 110, 111, 119, 32, 99, 111, 109, 101, 32, 104, 101, 114, 101, 46,
+        // ready_cooling: {bank} is ready.| Because your SIM or phone changed, {bank} may ask for extra checks for 48 hours.
+        88, 1, 32, 105, 115, 32, 114, 101, 97, 100, 121, 46, 12, 32, 66, 101, 99, 97, 117, 115, 101, 32, 121, 111, 117, 114, 32, 83, 73, 77, 32, 111, 114, 32, 112, 104, 111, 110, 101, 32, 99, 104, 97, 110, 103, 101, 100, 44, 32, 1, 32, 109, 97, 121, 32, 97, 115, 107, 32, 102, 111, 114, 32, 101, 120, 116, 114, 97, 32, 99, 104, 101, 99, 107, 115, 32, 102, 111, 114, 32, 52, 56, 32, 104, 111, 117, 114, 115, 46,
+        // wait_old: Approve this change on your old phone.| If you no longer have it, contact {bank}.
+        76, 65, 112, 112, 114, 111, 118, 101, 32, 116, 104, 105, 115, 32, 99, 104, 97, 110, 103, 101, 32, 111, 110, 32, 121, 111, 117, 114, 32, 111, 108, 100, 32, 112, 104, 111, 110, 101, 46, 12, 32, 73, 102, 32, 121, 111, 117, 32, 110, 111, 32, 108, 111, 110, 103, 101, 114, 32, 104, 97, 118, 101, 32, 105, 116, 44, 32, 99, 111, 110, 116, 97, 99, 116, 32, 1, 46,
+        // blocked: {bank} was not added to this phone.| If this was you, contact {bank}.
+        59, 1, 32, 119, 97, 115, 32, 110, 111, 116, 32, 97, 100, 100, 101, 100, 32, 116, 111, 32, 116, 104, 105, 115, 32, 112, 104, 111, 110, 101, 46, 12, 32, 73, 102, 32, 116, 104, 105, 115, 32, 119, 97, 115, 32, 121, 111, 117, 44, 32, 99, 111, 110, 116, 97, 99, 116, 32, 1, 46,
+        // failed: The setup code did not match.| Nothing was added.| Ask {bank} for a new code.
+        72, 84, 104, 101, 32, 115, 101, 116, 117, 112, 32, 99, 111, 100, 101, 32, 100, 105, 100, 32, 110, 111, 116, 32, 109, 97, 116, 99, 104, 46, 12, 32, 78, 111, 116, 104, 105, 110, 103, 32, 119, 97, 115, 32, 97, 100, 100, 101, 100, 46, 12, 32, 65, 115, 107, 32, 1, 32, 102, 111, 114, 32, 97, 32, 110, 101, 119, 32, 99, 111, 100, 101, 46,
+        // moved: {bank} has moved to your new phone.| This phone no longer gets {bank} codes.
+        66, 1, 32, 104, 97, 115, 32, 109, 111, 118, 101, 100, 32, 116, 111, 32, 121, 111, 117, 114, 32, 110, 101, 119, 32, 112, 104, 111, 110, 101, 46, 12, 32, 84, 104, 105, 115, 32, 112, 104, 111, 110, 101, 32, 110, 111, 32, 108, 111, 110, 103, 101, 114, 32, 103, 101, 116, 115, 32, 1, 32, 99, 111, 100, 101, 115, 46,
+        // removed: {bank} was removed from SecureOTP.
+        29, 1, 32, 119, 97, 115, 32, 114, 101, 109, 111, 118, 101, 100, 32, 102, 114, 111, 109, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 46,
+        // move_q: {bank}: move SecureOTP to {label}?
+        23, 1, 58, 32, 109, 111, 118, 101, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 116, 111, 32, 6, 63,
+        // approve_move: Approve move
+        12, 65, 112, 112, 114, 111, 118, 101, 32, 109, 111, 118, 101,
+        // pin_move: Approve moving {bank} to {label}.| Enter your SecureOTP PIN.
+        49, 65, 112, 112, 114, 111, 118, 101, 32, 109, 111, 118, 105, 110, 103, 32, 1, 32, 116, 111, 32, 6, 46, 12, 32, 69, 110, 116, 101, 114, 32, 121, 111, 117, 114, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 80, 73, 78, 46,
+        // move_sent: Approved.| Waiting for {bank} to confirm the move.
+        45, 65, 112, 112, 114, 111, 118, 101, 100, 46, 12, 32, 87, 97, 105, 116, 105, 110, 103, 32, 102, 111, 114, 32, 1, 32, 116, 111, 32, 99, 111, 110, 102, 105, 114, 109, 32, 116, 104, 101, 32, 109, 111, 118, 101, 46,
+        // move_blocked: Blocked.| {bank} has been told this was not you.
+        43, 66, 108, 111, 99, 107, 101, 100, 46, 12, 32, 1, 32, 104, 97, 115, 32, 98, 101, 101, 110, 32, 116, 111, 108, 100, 32, 116, 104, 105, 115, 32, 119, 97, 115, 32, 110, 111, 116, 32, 121, 111, 117, 46,
+        // notify_signin: SecureOTP: {bank} request
+        20, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 1, 32, 114, 101, 113, 117, 101, 115, 116,
+        // notify_payment: SecureOTP: {bank} payment code
+        25, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 1, 32, 112, 97, 121, 109, 101, 110, 116, 32, 99, 111, 100, 101,
+        // notify_details_signin: SecureOTP: {bank} sign-in code
+        25, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 1, 32, 115, 105, 103, 110, 45, 105, 110, 32, 99, 111, 100, 101,
+        // notify_details_payment: SecureOTP: {bank}, pay {amount} to {payee}
+        24, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 1, 44, 32, 112, 97, 121, 32, 3, 32, 116, 111, 32, 4,
+        // show_code: Show code
+        9, 83, 104, 111, 119, 32, 99, 111, 100, 101,
+        // later: Later
+        5, 76, 97, 116, 101, 114,
+        // not_me: I didn't request this
+        21, 73, 32, 100, 105, 100, 110, 39, 116, 32, 114, 101, 113, 117, 101, 115, 116, 32, 116, 104, 105, 115,
+        // pin_signin: {bank} sign-in.| Enter your SecureOTP PIN to see your code.
+        54, 1, 32, 115, 105, 103, 110, 45, 105, 110, 46, 12, 32, 69, 110, 116, 101, 114, 32, 121, 111, 117, 114, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 80, 73, 78, 32, 116, 111, 32, 115, 101, 101, 32, 121, 111, 117, 114, 32, 99, 111, 100, 101, 46,
+        // pin_otp_payment: {bank}: pay {amount} to {payee}.| Enter your SecureOTP PIN to see your code.
+        58, 1, 58, 32, 112, 97, 121, 32, 3, 32, 116, 111, 32, 4, 46, 12, 32, 69, 110, 116, 101, 114, 32, 121, 111, 117, 114, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 80, 73, 78, 32, 116, 111, 32, 115, 101, 101, 32, 121, 111, 117, 114, 32, 99, 111, 100, 101, 46,
+        // code: {code}/nEnter this code on the {bank} screen.| Never tell anyone this code.
+        64, 5, 10, 69, 110, 116, 101, 114, 32, 116, 104, 105, 115, 32, 99, 111, 100, 101, 32, 111, 110, 32, 116, 104, 101, 32, 1, 32, 115, 99, 114, 101, 101, 110, 46, 12, 32, 78, 101, 118, 101, 114, 32, 116, 101, 108, 108, 32, 97, 110, 121, 111, 110, 101, 32, 116, 104, 105, 115, 32, 99, 111, 100, 101, 46,
+        // code_payment: {code}/nFor {amount} to {payee} at {bank}.| Never tell anyone this code.
+        48, 5, 10, 70, 111, 114, 32, 3, 32, 116, 111, 32, 4, 32, 97, 116, 32, 1, 46, 12, 32, 78, 101, 118, 101, 114, 32, 116, 101, 108, 108, 32, 97, 110, 121, 111, 110, 101, 32, 116, 104, 105, 115, 32, 99, 111, 100, 101, 46,
+        // expired_code: This code request expired.| Ask {bank} for a new code.
+        49, 84, 104, 105, 115, 32, 99, 111, 100, 101, 32, 114, 101, 113, 117, 101, 115, 116, 32, 101, 120, 112, 105, 114, 101, 100, 46, 12, 32, 65, 115, 107, 32, 1, 32, 102, 111, 114, 32, 97, 32, 110, 101, 119, 32, 99, 111, 100, 101, 46,
+        // reported: Reported to {bank}.| Do not share any code.
+        38, 82, 101, 112, 111, 114, 116, 101, 100, 32, 116, 111, 32, 1, 46, 12, 32, 68, 111, 32, 110, 111, 116, 32, 115, 104, 97, 114, 101, 32, 97, 110, 121, 32, 99, 111, 100, 101, 46,
+        // main_title: SecureOTP
+        9, 83, 101, 99, 117, 114, 101, 79, 84, 80,
+        // pending_menu: Pending requests
+        16, 80, 101, 110, 100, 105, 110, 103, 32, 114, 101, 113, 117, 101, 115, 116, 115,
+        // add_bank: Add a bank or service
+        21, 65, 100, 100, 32, 97, 32, 98, 97, 110, 107, 32, 111, 114, 32, 115, 101, 114, 118, 105, 99, 101,
+        // settings: Settings
+        8, 83, 101, 116, 116, 105, 110, 103, 115,
+        // pending_title: SecureOTP: pending requests
+        27, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 112, 101, 110, 100, 105, 110, 103, 32, 114, 101, 113, 117, 101, 115, 116, 115,
+        // no_pending: No requests.
+        12, 78, 111, 32, 114, 101, 113, 117, 101, 115, 116, 115, 46,
+        // idle: SecureOTP: {n} waiting
+        20, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 7, 32, 119, 97, 105, 116, 105, 110, 103,
+        // st_new: waiting for you
+        15, 119, 97, 105, 116, 105, 110, 103, 32, 102, 111, 114, 32, 121, 111, 117,
+        // st_shown: code shown
+        10, 99, 111, 100, 101, 32, 115, 104, 111, 119, 110,
+        // st_expired: expired
+        7, 101, 120, 112, 105, 114, 101, 100,
+        // st_reported: reported
+        8, 114, 101, 112, 111, 114, 116, 101, 100,
+        // choose_bank: Choose your bank or service
+        27, 67, 104, 111, 111, 115, 101, 32, 121, 111, 117, 114, 32, 98, 97, 110, 107, 32, 111, 114, 32, 115, 101, 114, 118, 105, 99, 101,
+        // request_sent: Request sent to {bank}.| {bank} will give you a setup code in its app, by a call to your registered number, or at a branch.
+        113, 82, 101, 113, 117, 101, 115, 116, 32, 115, 101, 110, 116, 32, 116, 111, 32, 1, 46, 12, 32, 1, 32, 119, 105, 108, 108, 32, 103, 105, 118, 101, 32, 121, 111, 117, 32, 97, 32, 115, 101, 116, 117, 112, 32, 99, 111, 100, 101, 32, 105, 110, 32, 105, 116, 115, 32, 97, 112, 112, 44, 32, 98, 121, 32, 97, 32, 99, 97, 108, 108, 32, 116, 111, 32, 121, 111, 117, 114, 32, 114, 101, 103, 105, 115, 116, 101, 114, 101, 100, 32, 110, 117, 109, 98, 101, 114, 44, 32, 111, 114, 32, 97, 116, 32, 97, 32, 98, 114, 97, 110, 99, 104, 46,
+        // settings_title: SecureOTP settings
+        18, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 115, 101, 116, 116, 105, 110, 103, 115,
+        // set_alert: How requests appear
+        19, 72, 111, 119, 32, 114, 101, 113, 117, 101, 115, 116, 115, 32, 97, 112, 112, 101, 97, 114,
+        // set_clear: How long codes stay on screen
+        29, 72, 111, 119, 32, 108, 111, 110, 103, 32, 99, 111, 100, 101, 115, 32, 115, 116, 97, 121, 32, 111, 110, 32, 115, 99, 114, 101, 101, 110,
+        // set_keep: When codes are deleted from the SIM
+        35, 87, 104, 101, 110, 32, 99, 111, 100, 101, 115, 32, 97, 114, 101, 32, 100, 101, 108, 101, 116, 101, 100, 32, 102, 114, 111, 109, 32, 116, 104, 101, 32, 83, 73, 77,
+        // set_format: Code format
+        11, 67, 111, 100, 101, 32, 102, 111, 114, 109, 97, 116,
+        // set_lang: Language / ভাষা
+        15, 76, 97, 110, 103, 117, 97, 103, 101, 32, 47, 32, -83, -66, -73, -66,
+        // change_pin: Change PIN
+        10, 67, 104, 97, 110, 103, 101, 32, 80, 73, 78,
+        // al_ask: Ask first (recommended)
+        23, 65, 115, 107, 32, 102, 105, 114, 115, 116, 32, 40, 114, 101, 99, 111, 109, 109, 101, 110, 100, 101, 100, 41,
+        // al_direct: Go straight to the PIN screen
+        29, 71, 111, 32, 115, 116, 114, 97, 105, 103, 104, 116, 32, 116, 111, 32, 116, 104, 101, 32, 80, 73, 78, 32, 115, 99, 114, 101, 101, 110,
+        // al_details: Show bank, amount and payee on the alert
+        40, 83, 104, 111, 119, 32, 98, 97, 110, 107, 44, 32, 97, 109, 111, 117, 110, 116, 32, 97, 110, 100, 32, 112, 97, 121, 101, 101, 32, 111, 110, 32, 116, 104, 101, 32, 97, 108, 101, 114, 116,
+        // al_silent: Silently, in Pending requests only
+        34, 83, 105, 108, 101, 110, 116, 108, 121, 44, 32, 105, 110, 32, 80, 101, 110, 100, 105, 110, 103, 32, 114, 101, 113, 117, 101, 115, 116, 115, 32, 111, 110, 108, 121,
+        // cl_close: Until I close it
+        16, 85, 110, 116, 105, 108, 32, 73, 32, 99, 108, 111, 115, 101, 32, 105, 116,
+        // cl_30: 30 seconds
+        10, 51, 48, 32, 115, 101, 99, 111, 110, 100, 115,
+        // cl_60: 60 seconds
+        10, 54, 48, 32, 115, 101, 99, 111, 110, 100, 115,
+        // kp_5: 5 minutes after they arrive
+        27, 53, 32, 109, 105, 110, 117, 116, 101, 115, 32, 97, 102, 116, 101, 114, 32, 116, 104, 101, 121, 32, 97, 114, 114, 105, 118, 101,
+        // kp_10: 10 minutes after they arrive
+        28, 49, 48, 32, 109, 105, 110, 117, 116, 101, 115, 32, 97, 102, 116, 101, 114, 32, 116, 104, 101, 121, 32, 97, 114, 114, 105, 118, 101,
+        // fmt_group: 482 615 (in two groups)
+        23, 52, 56, 50, 32, 54, 49, 53, 32, 40, 105, 110, 32, 116, 119, 111, 32, 103, 114, 111, 117, 112, 115, 41,
+        // fmt_plain: 482615
+        6, 52, 56, 50, 54, 49, 53,
+        // pin_settings: Enter your SecureOTP PIN to change settings.
+        44, 69, 110, 116, 101, 114, 32, 121, 111, 117, 114, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 80, 73, 78, 32, 116, 111, 32, 99, 104, 97, 110, 103, 101, 32, 115, 101, 116, 116, 105, 110, 103, 115, 46,
+        // saved: Saved.
+        6, 83, 97, 118, 101, 100, 46,
+        // unlock_new_pin: {bank} has checked it's you.| Choose a new 4-6 digit SecureOTP PIN.
+        62, 1, 32, 104, 97, 115, 32, 99, 104, 101, 99, 107, 101, 100, 32, 105, 116, 39, 115, 32, 121, 111, 117, 46, 12, 32, 67, 104, 111, 111, 115, 101, 32, 97, 32, 110, 101, 119, 32, 52, 45, 54, 32, 100, 105, 103, 105, 116, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 80, 73, 78, 46,
+        // new_pin: Choose a new 4-6 digit SecureOTP PIN.
+        37, 67, 104, 111, 111, 115, 101, 32, 97, 32, 110, 101, 119, 32, 52, 45, 54, 32, 100, 105, 103, 105, 116, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 80, 73, 78, 46,
+        // pin_changed: PIN changed.
+        12, 80, 73, 78, 32, 99, 104, 97, 110, 103, 101, 100, 46,
+        // wrong_pin: Wrong PIN.| {n} tries left.
+        25, 87, 114, 111, 110, 103, 32, 80, 73, 78, 46, 12, 32, 7, 32, 116, 114, 105, 101, 115, 32, 108, 101, 102, 116, 46,
+        // locked: SecureOTP locked.| Contact your bank.
+        37, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, 108, 111, 99, 107, 101, 100, 46, 12, 32, 67, 111, 110, 116, 97, 99, 116, 32, 121, 111, 117, 114, 32, 98, 97, 110, 107, 46,
+        // line_signin: {bank} sign-in: {state}
+        12, 1, 32, 115, 105, 103, 110, 45, 105, 110, 58, 32, 8,
+        // line_payment: {bank} payment {amount}: {state}
+        14, 1, 32, 112, 97, 121, 109, 101, 110, 116, 32, 3, 58, 32, 8,
+        // lang_en: English
+        7, 69, 110, 103, 108, 105, 115, 104,
+        // lang_bn: বাংলা
+        5, -84, -66, -126, -78, -66,
+        // more: More
+        4, 77, 111, 114, 101,
+        // amount_before: Tk 
+        3, 84, 107, 32,
+        // amount_after: 
+        0,
+    };
 
-    /** :  */
-    static final byte[] COLON = {':', ' '};
+    static final byte[] BN = {
+        // acct:  (অ্যাকাউন্ট শেষ {hint})
+        19, 32, 40, -123, -51, -81, -66, -107, -66, -119, -88, -51, -97, 32, -74, -57, -73, 32, 11, 41,
+        // setup_code: {bank}{acct}-এর জন্য SecureOTP চালু করুন।| {bank}-এর দেওয়া সেটআপ কোড দিন।| এটি আপনার পিন নয়।
+        79, 1, 2, 45, -113, -80, 32, -100, -88, -51, -81, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -102, -66, -78, -63, 32, -107, -80, -63, -88, 14, 12, 32, 1, 45, -113, -80, 32, -90, -57, -109, -81, -68, -66, 32, -72, -57, -97, -122, -86, 32, -107, -53, -95, 32, -90, -65, -88, 14, 12, 32, -113, -97, -65, 32, -122, -86, -88, -66, -80, 32, -86, -65, -88, 32, -88, -81, -68, 14,
+        // add_code: SecureOTP-তে {bank}{acct} যোগ করুন।| {bank}-এর দেওয়া সেটআপ কোড দিন।
+        53, 83, 101, 99, 117, 114, 101, 79, 84, 80, 45, -92, -57, 32, 1, 2, 32, -81, -53, -105, 32, -107, -80, -63, -88, 14, 12, 32, 1, 45, -113, -80, 32, -90, -57, -109, -81, -68, -66, 32, -72, -57, -97, -122, -86, 32, -107, -53, -95, 32, -90, -65, -88, 14,
+        // choose_pin: ৪-৬ অঙ্কের একটি SecureOTP পিন বেছে নিন।| কাউকে বলবেন না।
+        56, -22, 45, -20, 32, -123, -103, -51, -107, -57, -80, 32, -113, -107, -97, -65, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -86, -65, -88, 32, -84, -57, -101, -57, 32, -88, -65, -88, 14, 12, 32, -107, -66, -119, -107, -57, 32, -84, -78, -84, -57, -88, 32, -88, -66, 14,
+        // pin_again: একই পিন আবার দিন
+        16, -113, -107, -121, 32, -86, -65, -88, 32, -122, -84, -66, -80, 32, -90, -65, -88,
+        // pin_mismatch: পিন মেলেনি।| কিছু চালু হয়নি।| {bank} থেকে আবার শুরু করুন।
+        53, -86, -65, -88, 32, -82, -57, -78, -57, -88, -65, 14, 12, 32, -107, -65, -101, -63, 32, -102, -66, -78, -63, 32, -71, -81, -68, -88, -65, 14, 12, 32, 1, 32, -91, -57, -107, -57, 32, -122, -84, -66, -80, 32, -74, -63, -80, -63, 32, -107, -80, -63, -88, 14,
+        // setup_sent: সেটআপ পাঠানো হয়েছে।| {bank}-এর নিশ্চিতকরণের অপেক্ষায়।| স্ক্রিনটি বন্ধ করতে পারেন।
+        78, -72, -57, -97, -122, -86, 32, -86, -66, -96, -66, -88, -53, 32, -71, -81, -68, -57, -101, -57, 14, 12, 32, 1, 45, -113, -80, 32, -88, -65, -74, -51, -102, -65, -92, -107, -80, -93, -57, -80, 32, -123, -86, -57, -107, -51, -73, -66, -81, -68, 14, 12, 32, -72, -51, -107, -51, -80, -65, -88, -97, -65, 32, -84, -88, -51, -89, 32, -107, -80, -92, -57, 32, -86, -66, -80, -57, -88, 14,
+        // ready: {bank} প্রস্তুত।| এখন থেকে {bank}-এর কোড এখানে আসবে।
+        42, 1, 32, -86, -51, -80, -72, -51, -92, -63, -92, 14, 12, 32, -113, -106, -88, 32, -91, -57, -107, -57, 32, 1, 45, -113, -80, 32, -107, -53, -95, 32, -113, -106, -66, -88, -57, 32, -122, -72, -84, -57, 14,
+        // ready_cooling: {bank} প্রস্তুত।| সিম বা ফোন বদলানোর কারণে ৪৮ ঘণ্টা {bank} বাড়তি যাচাই করতে পারে।
+        72, 1, 32, -86, -51, -80, -72, -51, -92, -63, -92, 14, 12, 32, -72, -65, -82, 32, -84, -66, 32, -85, -53, -88, 32, -84, -90, -78, -66, -88, -53, -80, 32, -107, -66, -80, -93, -57, 32, -22, -18, 32, -104, -93, -51, -97, -66, 32, 1, 32, -84, -66, -95, -68, -92, -65, 32, -81, -66, -102, -66, -121, 32, -107, -80, -92, -57, 32, -86, -66, -80, -57, 14,
+        // wait_old: পুরোনো ফোনে এই পরিবর্তন অনুমোদন করুন।| পুরোনো ফোন না থাকলে {bank}-এর সাথে যোগাযোগ করুন।
+        82, -86, -63, -80, -53, -88, -53, 32, -85, -53, -88, -57, 32, -113, -121, 32, -86, -80, -65, -84, -80, -51, -92, -88, 32, -123, -88, -63, -82, -53, -90, -88, 32, -107, -80, -63, -88, 14, 12, 32, -86, -63, -80, -53, -88, -53, 32, -85, -53, -88, 32, -88, -66, 32, -91, -66, -107, -78, -57, 32, 1, 45, -113, -80, 32, -72, -66, -91, -57, 32, -81, -53, -105, -66, -81, -53, -105, 32, -107, -80, -63, -88, 14,
+        // blocked: এই ফোনে {bank} যোগ হয়নি।| আপনি নিজে চেষ্টা করে থাকলে {bank}-এর সাথে যোগাযোগ করুন।
+        72, -113, -121, 32, -85, -53, -88, -57, 32, 1, 32, -81, -53, -105, 32, -71, -81, -68, -88, -65, 14, 12, 32, -122, -86, -88, -65, 32, -88, -65, -100, -57, 32, -102, -57, -73, -51, -97, -66, 32, -107, -80, -57, 32, -91, -66, -107, -78, -57, 32, 1, 45, -113, -80, 32, -72, -66, -91, -57, 32, -81, -53, -105, -66, -81, -53, -105, 32, -107, -80, -63, -88, 14,
+        // failed: সেটআপ কোড মেলেনি।| কিছু যোগ হয়নি।| {bank}-এর কাছে নতুন কোড চান।
+        59, -72, -57, -97, -122, -86, 32, -107, -53, -95, 32, -82, -57, -78, -57, -88, -65, 14, 12, 32, -107, -65, -101, -63, 32, -81, -53, -105, 32, -71, -81, -68, -88, -65, 14, 12, 32, 1, 45, -113, -80, 32, -107, -66, -101, -57, 32, -88, -92, -63, -88, 32, -107, -53, -95, 32, -102, -66, -88, 14,
+        // moved: {bank} আপনার নতুন ফোনে সরানো হয়েছে।| এই ফোনে আর {bank}-এর কোড আসবে না।
+        61, 1, 32, -122, -86, -88, -66, -80, 32, -88, -92, -63, -88, 32, -85, -53, -88, -57, 32, -72, -80, -66, -88, -53, 32, -71, -81, -68, -57, -101, -57, 14, 12, 32, -113, -121, 32, -85, -53, -88, -57, 32, -122, -80, 32, 1, 45, -113, -80, 32, -107, -53, -95, 32, -122, -72, -84, -57, 32, -88, -66, 14,
+        // removed: SecureOTP থেকে {bank} সরানো হয়েছে।
+        30, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -91, -57, -107, -57, 32, 1, 32, -72, -80, -66, -88, -53, 32, -71, -81, -68, -57, -101, -57, 14,
+        // move_q: {bank}: SecureOTP নতুন ফোনে সরাবেন?
+        30, 1, 58, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -88, -92, -63, -88, 32, -85, -53, -88, -57, 32, -72, -80, -66, -84, -57, -88, 63,
+        // approve_move: সরানো অনুমোদন
+        13, -72, -80, -66, -88, -53, 32, -123, -88, -63, -82, -53, -90, -88,
+        // pin_move: {bank} নতুন ফোনে সরাতে আপনার SecureOTP পিন দিন।
+        42, 1, 32, -88, -92, -63, -88, 32, -85, -53, -88, -57, 32, -72, -80, -66, -92, -57, 32, -122, -86, -88, -66, -80, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -86, -65, -88, 32, -90, -65, -88, 14,
+        // move_sent: অনুমোদন করা হয়েছে।| {bank}-এর নিশ্চিতকরণের অপেক্ষায়।
+        49, -123, -88, -63, -82, -53, -90, -88, 32, -107, -80, -66, 32, -71, -81, -68, -57, -101, -57, 14, 12, 32, 1, 45, -113, -80, 32, -88, -65, -74, -51, -102, -65, -92, -107, -80, -93, -57, -80, 32, -123, -86, -57, -107, -51, -73, -66, -81, -68, 14,
+        // move_blocked: আটকানো হয়েছে।| {bank}-কে জানানো হয়েছে যে এটি আপনি নন।
+        50, -122, -97, -107, -66, -88, -53, 32, -71, -81, -68, -57, -101, -57, 14, 12, 32, 1, 45, -107, -57, 32, -100, -66, -88, -66, -88, -53, 32, -71, -81, -68, -57, -101, -57, 32, -81, -57, 32, -113, -97, -65, 32, -122, -86, -88, -65, 32, -88, -88, 14,
+        // notify_signin: SecureOTP: {bank} অনুরোধ
+        19, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 1, 32, -123, -88, -63, -80, -53, -89,
+        // notify_payment: SecureOTP: {bank} পেমেন্ট কোড
+        24, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 1, 32, -86, -57, -82, -57, -88, -51, -97, 32, -107, -53, -95,
+        // notify_details_signin: SecureOTP: {bank} সাইন-ইন কোড
+        24, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 1, 32, -72, -66, -121, -88, 45, -121, -88, 32, -107, -53, -95,
+        // notify_details_payment: SecureOTP: {bank}, {payee}-কে {amount}
+        20, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 1, 44, 32, 4, 45, -107, -57, 32, 3,
+        // show_code: কোড দেখুন
+        9, -107, -53, -95, 32, -90, -57, -106, -63, -88,
+        // later: পরে
+        3, -86, -80, -57,
+        // not_me: আমি চাইনি
+        9, -122, -82, -65, 32, -102, -66, -121, -88, -65,
+        // pin_signin: {bank} সাইন-ইন।| কোড দেখতে আপনার SecureOTP পিন দিন।
+        46, 1, 32, -72, -66, -121, -88, 45, -121, -88, 14, 12, 32, -107, -53, -95, 32, -90, -57, -106, -92, -57, 32, -122, -86, -88, -66, -80, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -86, -65, -88, 32, -90, -65, -88, 14,
+        // pin_otp_payment: {bank}: {payee}-কে {amount}।| কোড দেখতে আপনার SecureOTP পিন দিন।
+        46, 1, 58, 32, 4, 45, -107, -57, 32, 3, 14, 12, 32, -107, -53, -95, 32, -90, -57, -106, -92, -57, 32, -122, -86, -88, -66, -80, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -86, -65, -88, 32, -90, -65, -88, 14,
+        // code: {code}/n{bank}-এর স্ক্রিনে এই কোডটি লিখুন।| এই কোড কাউকে বলবেন না।
+        55, 5, 10, 1, 45, -113, -80, 32, -72, -51, -107, -51, -80, -65, -88, -57, 32, -113, -121, 32, -107, -53, -95, -97, -65, 32, -78, -65, -106, -63, -88, 14, 12, 32, -113, -121, 32, -107, -53, -95, 32, -107, -66, -119, -107, -57, 32, -84, -78, -84, -57, -88, 32, -88, -66, 14,
+        // code_payment: {code}/n{bank}-এ {payee}-কে {amount}-এর জন্য।| এই কোড কাউকে বলবেন না।
+        45, 5, 10, 1, 45, -113, 32, 4, 45, -107, -57, 32, 3, 45, -113, -80, 32, -100, -88, -51, -81, 14, 12, 32, -113, -121, 32, -107, -53, -95, 32, -107, -66, -119, -107, -57, 32, -84, -78, -84, -57, -88, 32, -88, -66, 14,
+        // expired_code: কোডের সময় শেষ।| {bank}-এর কাছে নতুন কোড চান।
+        40, -107, -53, -95, -57, -80, 32, -72, -82, -81, -68, 32, -74, -57, -73, 14, 12, 32, 1, 45, -113, -80, 32, -107, -66, -101, -57, 32, -88, -92, -63, -88, 32, -107, -53, -95, 32, -102, -66, -88, 14,
+        // reported: {bank}-কে জানানো হয়েছে।| কোনো কোড কাউকে দেবেন না।
+        45, 1, 45, -107, -57, 32, -100, -66, -88, -66, -88, -53, 32, -71, -81, -68, -57, -101, -57, 14, 12, 32, -107, -53, -88, -53, 32, -107, -53, -95, 32, -107, -66, -119, -107, -57, 32, -90, -57, -84, -57, -88, 32, -88, -66, 14,
+        // main_title: SecureOTP
+        9, 83, 101, 99, 117, 114, 101, 79, 84, 80,
+        // pending_menu: অপেক্ষমাণ অনুরোধ
+        16, -123, -86, -57, -107, -51, -73, -82, -66, -93, 32, -123, -88, -63, -80, -53, -89,
+        // add_bank: ব্যাংক বা সেবা যোগ করুন
+        23, -84, -51, -81, -66, -126, -107, 32, -84, -66, 32, -72, -57, -84, -66, 32, -81, -53, -105, 32, -107, -80, -63, -88,
+        // settings: সেটিংস
+        6, -72, -57, -97, -65, -126, -72,
+        // pending_title: SecureOTP: অপেক্ষমাণ অনুরোধ
+        27, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, -123, -86, -57, -107, -51, -73, -82, -66, -93, 32, -123, -88, -63, -80, -53, -89,
+        // no_pending: কোনো অনুরোধ নেই।
+        16, -107, -53, -88, -53, 32, -123, -88, -63, -80, -53, -89, 32, -88, -57, -121, 14,
+        // idle: SecureOTP: {n}টি অপেক্ষমাণ
+        24, 83, 101, 99, 117, 114, 101, 79, 84, 80, 58, 32, 7, -97, -65, 32, -123, -86, -57, -107, -51, -73, -82, -66, -93,
+        // st_new: আপনার অপেক্ষায়
+        15, -122, -86, -88, -66, -80, 32, -123, -86, -57, -107, -51, -73, -66, -81, -68,
+        // st_shown: কোড দেখানো হয়েছে
+        17, -107, -53, -95, 32, -90, -57, -106, -66, -88, -53, 32, -71, -81, -68, -57, -101, -57,
+        // st_expired: সময় শেষ
+        8, -72, -82, -81, -68, 32, -74, -57, -73,
+        // st_reported: জানানো হয়েছে
+        13, -100, -66, -88, -66, -88, -53, 32, -71, -81, -68, -57, -101, -57,
+        // choose_bank: আপনার ব্যাংক বা সেবা বেছে নিন
+        29, -122, -86, -88, -66, -80, 32, -84, -51, -81, -66, -126, -107, 32, -84, -66, 32, -72, -57, -84, -66, 32, -84, -57, -101, -57, 32, -88, -65, -88,
+        // request_sent: {bank}-এ অনুরোধ পাঠানো হয়েছে।| {bank} তার অ্যাপে, আপনার নিবন্ধিত নম্বরে কল করে বা শাখায় সেটআপ কোড দেবে।
+        95, 1, 45, -113, 32, -123, -88, -63, -80, -53, -89, 32, -86, -66, -96, -66, -88, -53, 32, -71, -81, -68, -57, -101, -57, 14, 12, 32, 1, 32, -92, -66, -80, 32, -123, -51, -81, -66, -86, -57, 44, 32, -122, -86, -88, -66, -80, 32, -88, -65, -84, -88, -51, -89, -65, -92, 32, -88, -82, -51, -84, -80, -57, 32, -107, -78, 32, -107, -80, -57, 32, -84, -66, 32, -74, -66, -106, -66, -81, -68, 32, -72, -57, -97, -122, -86, 32, -107, -53, -95, 32, -90, -57, -84, -57, 14,
+        // settings_title: SecureOTP সেটিংস
+        16, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -72, -57, -97, -65, -126, -72,
+        // set_alert: অনুরোধ কীভাবে আসবে
+        18, -123, -88, -63, -80, -53, -89, 32, -107, -64, -83, -66, -84, -57, 32, -122, -72, -84, -57,
+        // set_clear: কোড কতক্ষণ স্ক্রিনে থাকবে
+        25, -107, -53, -95, 32, -107, -92, -107, -51, -73, -93, 32, -72, -51, -107, -51, -80, -65, -88, -57, 32, -91, -66, -107, -84, -57,
+        // set_keep: কোড কখন সিম থেকে মুছে যাবে
+        26, -107, -53, -95, 32, -107, -106, -88, 32, -72, -65, -82, 32, -91, -57, -107, -57, 32, -82, -63, -101, -57, 32, -81, -66, -84, -57,
+        // set_format: কোডের ধরন
+        9, -107, -53, -95, -57, -80, 32, -89, -80, -88,
+        // set_lang: Language / ভাষা
+        15, 76, 97, 110, 103, 117, 97, 103, 101, 32, 47, 32, -83, -66, -73, -66,
+        // change_pin: পিন বদলান
+        9, -86, -65, -88, 32, -84, -90, -78, -66, -88,
+        // al_ask: আগে জিজ্ঞেস করবে (প্রস্তাবিত)
+        29, -122, -105, -57, 32, -100, -65, -100, -51, -98, -57, -72, 32, -107, -80, -84, -57, 32, 40, -86, -51, -80, -72, -51, -92, -66, -84, -65, -92, 41,
+        // al_direct: সরাসরি পিন স্ক্রিন
+        18, -72, -80, -66, -72, -80, -65, 32, -86, -65, -88, 32, -72, -51, -107, -51, -80, -65, -88,
+        // al_details: সতর্কবার্তায় ব্যাংক, টাকা ও প্রাপক দেখাবে
+        42, -72, -92, -80, -51, -107, -84, -66, -80, -51, -92, -66, -81, -68, 32, -84, -51, -81, -66, -126, -107, 44, 32, -97, -66, -107, -66, 32, -109, 32, -86, -51, -80, -66, -86, -107, 32, -90, -57, -106, -66, -84, -57,
+        // al_silent: নীরবে, শুধু অপেক্ষমাণ অনুরোধে
+        29, -88, -64, -80, -84, -57, 44, 32, -74, -63, -89, -63, 32, -123, -86, -57, -107, -51, -73, -82, -66, -93, 32, -123, -88, -63, -80, -53, -89, -57,
+        // cl_close: আমি বন্ধ না করা পর্যন্ত
+        23, -122, -82, -65, 32, -84, -88, -51, -89, 32, -88, -66, 32, -107, -80, -66, 32, -86, -80, -51, -81, -88, -51, -92,
+        // cl_30: ৩০ সেকেন্ড
+        10, -23, -26, 32, -72, -57, -107, -57, -88, -51, -95,
+        // cl_60: ৬০ সেকেন্ড
+        10, -20, -26, 32, -72, -57, -107, -57, -88, -51, -95,
+        // kp_5: আসার ৫ মিনিট পরে
+        16, -122, -72, -66, -80, 32, -21, 32, -82, -65, -88, -65, -97, 32, -86, -80, -57,
+        // kp_10: আসার ১০ মিনিট পরে
+        17, -122, -72, -66, -80, 32, -25, -26, 32, -82, -65, -88, -65, -97, 32, -86, -80, -57,
+        // fmt_group: 482 615 (দুই ভাগে)
+        18, 52, 56, 50, 32, 54, 49, 53, 32, 40, -90, -63, -121, 32, -83, -66, -105, -57, 41,
+        // fmt_plain: 482615
+        6, 52, 56, 50, 54, 49, 53,
+        // pin_settings: সেটিংস বদলাতে আপনার SecureOTP পিন দিন।
+        38, -72, -57, -97, -65, -126, -72, 32, -84, -90, -78, -66, -92, -57, 32, -122, -86, -88, -66, -80, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -86, -65, -88, 32, -90, -65, -88, 14,
+        // saved: সংরক্ষিত হয়েছে।
+        16, -72, -126, -80, -107, -51, -73, -65, -92, 32, -71, -81, -68, -57, -101, -57, 14,
+        // unlock_new_pin: {bank} আপনাকে যাচাই করেছে।| ৪-৬ অঙ্কের নতুন SecureOTP পিন বেছে নিন।
+        62, 1, 32, -122, -86, -88, -66, -107, -57, 32, -81, -66, -102, -66, -121, 32, -107, -80, -57, -101, -57, 14, 12, 32, -22, 45, -20, 32, -123, -103, -51, -107, -57, -80, 32, -88, -92, -63, -88, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -86, -65, -88, 32, -84, -57, -101, -57, 32, -88, -65, -88, 14,
+        // new_pin: ৪-৬ অঙ্কের নতুন SecureOTP পিন বেছে নিন।
+        39, -22, 45, -20, 32, -123, -103, -51, -107, -57, -80, 32, -88, -92, -63, -88, 32, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -86, -65, -88, 32, -84, -57, -101, -57, 32, -88, -65, -88, 14,
+        // pin_changed: পিন বদলানো হয়েছে।
+        18, -86, -65, -88, 32, -84, -90, -78, -66, -88, -53, 32, -71, -81, -68, -57, -101, -57, 14,
+        // wrong_pin: ভুল পিন।| আর {n} বার চেষ্টা করা যাবে।
+        35, -83, -63, -78, 32, -86, -65, -88, 14, 12, 32, -122, -80, 32, 7, 32, -84, -66, -80, 32, -102, -57, -73, -51, -97, -66, 32, -107, -80, -66, 32, -81, -66, -84, -57, 14,
+        // locked: SecureOTP লক হয়েছে।| আপনার ব্যাংকের সাথে যোগাযোগ করুন।
+        55, 83, 101, 99, 117, 114, 101, 79, 84, 80, 32, -78, -107, 32, -71, -81, -68, -57, -101, -57, 14, 12, 32, -122, -86, -88, -66, -80, 32, -84, -51, -81, -66, -126, -107, -57, -80, 32, -72, -66, -91, -57, 32, -81, -53, -105, -66, -81, -53, -105, 32, -107, -80, -63, -88, 14,
+        // line_signin: {bank} সাইন-ইন: {state}
+        12, 1, 32, -72, -66, -121, -88, 45, -121, -88, 58, 32, 8,
+        // line_payment: {bank} পেমেন্ট {amount}: {state}
+        14, 1, 32, -86, -57, -82, -57, -88, -51, -97, 32, 3, 58, 32, 8,
+        // lang_en: English
+        7, 69, 110, 103, 108, 105, 115, 104,
+        // lang_bn: বাংলা
+        5, -84, -66, -126, -78, -66,
+        // more: আরও
+        3, -122, -80, -109,
+        // amount_before: 
+        0,
+        // amount_after:  টাকা
+        5, 32, -97, -66, -107, -66,
+    };
 }

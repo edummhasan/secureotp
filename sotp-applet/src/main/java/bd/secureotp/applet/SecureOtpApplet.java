@@ -42,7 +42,7 @@ public class SecureOtpApplet extends Applet {
     // ---------------------------------------------------------------- protocol constants
     static final byte VERSION = (byte) 0xC3;
     static final byte T_ACTIVATE = 0x01, T_SLOT_PROOF = 0x02, T_OTP = 0x03, T_FRAUD = 0x06, T_REVOKE = 0x08,
-            T_UNLOCK = 0x09, T_HANDOVER_REQ = 0x0E, T_HANDOVER_RESP = 0x0F, T_SLOT_STATUS = 0x10;
+            T_UNLOCK = 0x09, T_REGISTER = 0x0B, T_HANDOVER_REQ = 0x0E, T_HANDOVER_RESP = 0x0F, T_SLOT_STATUS = 0x10;
     static final byte EP_SIM = 0x01, DECISION_APPROVE = 1, DECISION_NOT_ME = 3;
     static final byte ST_FREE = 0, ST_PENDING = 1, ST_ACTIVE = 2, ST_COOLING = 3, ST_REVOKED = 4;
     static final byte S_READY = 1, S_COOLING = 2, S_WAITING_OLD = 3, S_BLOCKED = 4, S_FAILED = 5, S_MOVED = 6;
@@ -57,6 +57,9 @@ public class SecureOtpApplet extends Applet {
     static final byte PH_CODE = 1, PH_AMOUNT = 2, PH_PAYEE = 3;
     static final short MAX_SLOTS = 256, RECORD_LEN = 60, KS_BLOCKS = 4;
     static final byte PIN_TRIES = 3, PIN_MAX = 6;
+    static final byte CH_SIM_MENU = 1;                                         // where a REGISTER_REQUEST came from
+    static final byte POL_DETAILS_ON_ALERT = 0x04;                             // the bank's policy byte
+    static final byte AL_ASK = 0, AL_DIRECT = 1, AL_DETAILS = 2, AL_SILENT = 3; // how a code announces itself
 
     static final byte[] LBL_STORAGE = {'S', 'O', 'T', 'P', ' ', 'C', '3', '8', '4', ' ', 's', 't', 'o', 'r', 'a', 'g', 'e'};
     static final byte[] LBL_SIGN = {'S', 'O', 'T', 'P', ' ', 'C', '3', '8', '4', ' ', 'S', 'I', 'G', 'N'};
@@ -101,7 +104,12 @@ public class SecureOtpApplet extends Applet {
     private short catalogLen;
     private boolean personalised;
     private boolean pinSet;
+    // the customer's settings
     private byte keepMinutes = 5;
+    private byte alertStyle = AL_ASK;
+    private byte clearAfter;                            // seconds a code stays on screen; 0: until the customer closes it
+    private boolean ungrouped;                          // 482615 rather than 482 615
+    private boolean bangla;
     private byte smsRef;
     private final OwnerPIN pin = new OwnerPIN(PIN_TRIES, PIN_MAX);
 
@@ -123,16 +131,22 @@ public class SecureOtpApplet extends Applet {
     private final short[] tl;       // TLV length out-parameter
 
     private static final short V_FLOW = 0, V_ENTRY = 1, V_MSGLEN = 2, V_CAT_REF = 3, V_CAT_TOTAL = 4, V_CAT_GOT = 5,
-            V_CAT_LEN = 6, V_BIG = 7, V_WORD = 8;
+            V_CAT_LEN = 6, V_BIG = 7, V_WORD = 8,
+            // what the texts on screen refer to: catalog offset of the bank (or NO_BANK), body of the code, text of its state,
+            // and, once a text turns out too long for one screen, the seconds each screen stays (-1 before)
+            V_BANK = 9, V_CODE = 10, V_STATE = 11, V_PAGES = 12,
+            V_FROM = 13, V_NEXT = 14,                       // first line of the list on screen, and of its next part
+            V_DIRECT = 15, V_SET = 16, V_IDLE = 17, V_NUMBER = 18;         // PIN asked without an alert first; setting being changed; count on the idle screen
+    private static final short NO_BANK = -2, MORE = 99;
     private static final byte F_NONE = 0, F_ACT_CODE = 1, F_ACT_PIN1 = 2, F_ACT_PIN2 = 3, F_ALERT = 4, F_OTP_PIN = 5,
-            F_MAIN = 6, F_PENDING = 7, F_SET_PIN = 8, F_SET_KEEP = 9, F_UNLOCK_PIN1 = 10, F_UNLOCK_PIN2 = 11,
-            F_MOVE = 12, F_MOVE_PIN = 13;
+            F_MAIN = 6, F_PENDING = 7, F_SET_PIN = 8, F_SETTINGS = 9, F_UNLOCK_PIN1 = 10, F_UNLOCK_PIN2 = 11,
+            F_MOVE = 12, F_MOVE_PIN = 13, F_SET_VALUE = 14, F_BANKS = 15;
 
     // work buffer layout
     private static final short W_REC = 0, W_KS = 60, W_KEY = 124, W_KEY2 = 172, W_INFO = 220, W_TMP = 364, W_LEN = 432;
     // record layout. R_SALT: random, new for every setup; the slot's private keys come from it and the card secret.
     // R_KEY: the key the bank can work out too (ECDH of K_box and the bank's key)
-    private static final short R_SID = 0, R_STATUS = 4, R_VER = 5, R_COUNTER = 6, R_NAME = 10, R_SALT = 12, R_KEY = 28;
+    private static final short R_SID = 0, R_STATUS = 4, R_VER = 5, R_COUNTER = 6, R_POLICY = 10, R_NAME = 11, R_SALT = 12, R_KEY = 28;
     // activation context layout
     private static final short C_CODE_LEN = ACT_LEN, C_CODE = (short) (ACT_LEN + 1), C_PIN_LEN = (short) (ACT_LEN + 9),
             C_PIN = (short) (ACT_LEN + 10), C_LEN = 72;
@@ -155,7 +169,7 @@ public class SecureOtpApplet extends Applet {
         wording = JCSystem.makeTransientByteArray((short) (WORDING_MAX + 2), JCSystem.CLEAR_ON_RESET);
         mo = JCSystem.makeTransientByteArray((short) 120, JCSystem.CLEAR_ON_RESET);
         pend = JCSystem.makeTransientByteArray((short) (PEND_MAX * ENTRY), JCSystem.CLEAR_ON_RESET);
-        v = JCSystem.makeTransientShortArray((short) 9, JCSystem.CLEAR_ON_RESET);
+        v = JCSystem.makeTransientShortArray((short) 19, JCSystem.CLEAR_ON_RESET);
         tl = JCSystem.makeTransientShortArray((short) 1, JCSystem.CLEAR_ON_RESET);
         random.generateData(cardSecret, (short) 0, (short) 32);
     }
@@ -364,6 +378,7 @@ public class SecureOtpApplet extends Applet {
         else if (type == T_UNLOCK) onUnlock(len);
         else if (type == T_HANDOVER_REQ) onHandoverRequest(len);
         startActivation();
+        idle();
         // withdrawn (04, 05, 0C, 0D, 11) and reserved: ignored
     }
 
@@ -372,11 +387,10 @@ public class SecureOtpApplet extends Applet {
         ui.clear();
         if (asked != 0) asked = 0;                                     // a setup that waits is shown when the menu is left
         v[V_FLOW] = F_MAIN;
-        ui.text(false);
-        ui.a(Txt.MAIN);
-        ui.select();
-        ui.text(false); ui.a(Txt.PENDING); ui.item((short) 1);
-        ui.text(false); ui.a(Txt.SETTINGS); ui.item((short) 2);
+        list(Txt.MAIN_TITLE);
+        item(Txt.PENDING_MENU, (short) 1);
+        item(Txt.ADD_BANK, (short) 2);
+        item(Txt.SETTINGS, (short) 3);
         ui.endSelect();
     }
 
@@ -391,15 +405,21 @@ public class SecureOtpApplet extends Applet {
             if (age < 0) age = 0x7FFF;
             if (age >= keep) {
                 wipeEntry(i);
-                if (v[V_FLOW] != F_NONE && v[V_ENTRY] == i) { v[V_FLOW] = F_NONE; ui.clear(); }
+                if ((v[V_FLOW] == F_ALERT || v[V_FLOW] == F_OTP_PIN) && v[V_ENTRY] == i) { v[V_FLOW] = F_NONE; ui.clear(); }
             } else {
                 Util.setShort(pend, (short) (e + E_AGE), age);
             }
         }
+        idle();
     }
 
     /** TERMINAL RESPONSE to the command most recently fetched. */
     void onTerminalResponse(byte[] buf, short off, short len) {
+        onAnswer(buf, off, len);
+        idle();
+    }
+
+    private void onAnswer(byte[] buf, short off, short len) {
         byte type = ui.lastType();
         if (type != Ui.CMD_GET_INPUT && type != Ui.CMD_SELECT_ITEM) return;   // DISPLAY TEXT, SEND SMS: nothing to do
         if (ui.hasCommand()) return;
@@ -409,6 +429,7 @@ public class SecureOtpApplet extends Applet {
         v[V_FLOW] = F_NONE;
         if (result != Ui.RES_OK) {                                     // cancelled: costs no PIN try
             Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
+            if (flow == F_OTP_PIN && v[V_DIRECT] != 0 && laterOrNotMe(v[V_ENTRY])) return;
             startActivation();
             return;
         }
@@ -430,9 +451,11 @@ public class SecureOtpApplet extends Applet {
             case F_ALERT: alertChoice(item); break;
             case F_OTP_PIN: otpPin(buf, inOff, inLen); break;
             case F_MAIN: mainChoice(item); break;
-            case F_PENDING: openPending((short) (item - 1)); break;
+            case F_PENDING: pendingChoice(item); break;
+            case F_BANKS: bankChoice(item); break;
             case F_SET_PIN: settingsPin(buf, inOff, inLen); break;
-            case F_SET_KEEP: settingsKeep(item); break;
+            case F_SETTINGS: settingChoice(item); break;
+            case F_SET_VALUE: settingValue(item); break;
             case F_UNLOCK_PIN1: unlockPin1(buf, inOff, inLen); break;
             case F_UNLOCK_PIN2: unlockPin2(buf, inOff, inLen); break;
             case F_MOVE: moveChoice(item); break;
@@ -524,16 +547,8 @@ public class SecureOtpApplet extends Applet {
         asked++;
         Util.arrayCopyNonAtomic(act, (short) 0, ctx, (short) 0, ACT_LEN);
         Util.arrayCopy(actPub, (short) 0, bankKey, (short) 0, P384.POINT);
-        short entry = catalogEntry(name);
-        // "Set up SecureOTP for <bank> account ending 4821. Enter the setup code from <bank>. It is not your PIN."
-        ui.text(false);
-        if (!pinSet) {
-            ui.a(Txt.SETUP1); bankByEntry(entry); hint(ctx, (short) 18);
-            ui.a(Txt.SETUP2); bankByEntry(entry); ui.a(Txt.SETUP3);
-        } else {
-            ui.a(Txt.ADD1); bankByEntry(entry); hint(ctx, (short) 18);
-            ui.a(Txt.ADD2); bankByEntry(entry); ui.a(Txt.DOT);
-        }
+        v[V_BANK] = catalogEntry(name);
+        say(pinSet ? Txt.ADD_CODE : Txt.SETUP_CODE);
         ui.getInput(false, (short) 6, (short) 8);
         v[V_FLOW] = F_ACT_CODE;
     }
@@ -546,8 +561,7 @@ public class SecureOtpApplet extends Applet {
             finishActivation();
             return;
         }
-        ui.text(false);
-        ui.a(Txt.CHOOSE_PIN);
+        say(Txt.CHOOSE_PIN);
         ui.getInput(true, (short) 4, (short) 6);
         v[V_FLOW] = F_ACT_PIN1;
     }
@@ -556,17 +570,15 @@ public class SecureOtpApplet extends Applet {
         if (len < 4 || len > 6) return;
         ctx[C_PIN_LEN] = (byte) len;
         Util.arrayCopyNonAtomic(b, off, ctx, C_PIN, len);
-        ui.text(false);
-        ui.a(Txt.PIN_AGAIN);
+        say(Txt.PIN_AGAIN);
         ui.getInput(true, (short) 4, (short) 6);
         v[V_FLOW] = F_ACT_PIN2;
     }
 
     private void actPin2(byte[] b, short off, short len) {
         if (len != ctx[C_PIN_LEN] || Util.arrayCompare(b, off, ctx, C_PIN, len) != 0) {
-            ui.text(false);
-            ui.a(Txt.PIN_MISMATCH); bankByEntry(catalogEntry(Util.getShort(ctx, (short) 16))); ui.a(Txt.DOT);
-            ui.display((short) 0);
+            v[V_BANK] = catalogEntry(Util.getShort(ctx, (short) 16));
+            show(Txt.PIN_MISMATCH);
             Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
             return;
         }
@@ -587,7 +599,8 @@ public class SecureOtpApplet extends Applet {
         w[R_STATUS] = ST_PENDING;
         w[R_VER] = ctx[15];
         Util.arrayCopyNonAtomic(ctx, (short) 3, w, R_COUNTER, (short) 4);
-        Util.arrayCopyNonAtomic(ctx, A_NAME, w, R_NAME, (short) 2);
+        w[R_NAME] = ctx[(short) (A_NAME + 1)];                     // 256 banks at most
+        w[R_POLICY] = ctx[22];
         do {                                                       // once, but for a chance of about 1 in 2^193
             random.generateData(w, R_SALT, SALT_LEN);
             if (!privateKey(LBL_SIGN)) continue;
@@ -612,7 +625,7 @@ public class SecureOtpApplet extends Applet {
 
         // SLOT_PROOF = header(11) || sign_pub(97) || box_pub(97) || tag(32)
         // tag = HMAC(HKDF(salt = setup code, ikm = K_bank, "SOTP C384 slot proof"),
-        //            "SOTP-C384-SLOT" || sim_id || sid || ver || SHA-384(sign_pub || box_pub))
+        //            "SOTP-C384-SLOT" || sim_id || sid || ver || SHA-384(sign_pub || box_pub) || hint || policy)
         header(T_SLOT_PROOF, (byte) slot, ctx, (short) 3, ctx, (short) 7);
         Util.arrayCopyNonAtomic(mo, (short) 0, big, (short) 0, HEADER_LEN);
         kit.hkdf384(ctx, C_CODE, ctx[C_CODE_LEN], w, R_KEY, (short) 32,
@@ -620,14 +633,13 @@ public class SecureOtpApplet extends Applet {
         kit.sha384(big, HEADER_LEN, SIM_KEYS_LEN, big, (short) 0, (short) 0, w, W_TMP);
         tagStart(W_KEY, CTX_SLOT_PROOF);
         kit.hmac384Update(w, W_TMP, (short) 48);
+        kit.hmac384Update(ctx, A_PUB, (short) 5);                  // hint || policy, as this SIM was told
         kit.hmac384Final(w, W_TMP);
         Util.arrayCopyNonAtomic(w, W_TMP, big, (short) (HEADER_LEN + SIM_KEYS_LEN), (short) 32);
         Util.arrayFillNonAtomic(w, (short) 0, W_LEN, (byte) 0);
 
-        short entry = catalogEntry(Util.getShort(ctx, (short) 16));
-        ui.text(false);
-        ui.a(Txt.SETUP_SENT1); bankByEntry(entry); ui.a(Txt.SETUP_SENT2);
-        ui.display((short) 0);
+        v[V_BANK] = catalogEntry(Util.getShort(ctx, (short) 16));
+        show(Txt.SETUP_SENT);
         smsRef++;
         v[V_BIG] = 1;                                              // the 2 SMS follow, one per FETCH (fetchCommand)
         Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
@@ -710,8 +722,8 @@ public class SecureOtpApplet extends Applet {
             if (w[R_STATUS] == ST_FREE || w[R_STATUS] == ST_REVOKED || !noticeOk(status)) return;
         }
         boolean pending = w[R_STATUS] == ST_PENDING;
-        short entry = catalogEntry(Util.getShort(w, R_NAME));
-        ui.text(false);
+        v[V_BANK] = catalogEntry((short) (w[R_NAME] & 0xFF));
+        byte text;
         if (status == S_READY || status == S_COOLING) {
             if (!pending && (status != S_READY || w[R_STATUS] != ST_COOLING)) return;          // known already
             w[R_STATUS] = status == S_READY ? ST_ACTIVE : ST_COOLING;
@@ -720,12 +732,10 @@ public class SecureOtpApplet extends Applet {
             asked = 0;
             if (place != slot) freeRecord(place);
             JCSystem.commitTransaction();
-            bankByEntry(entry);
-            if (status == S_READY) { ui.a(Txt.READY1); bankByEntry(entry); ui.a(Txt.READY2); }
-            else { ui.a(Txt.COOL1); bankByEntry(entry); ui.a(Txt.COOL2); }
+            text = status == S_READY ? Txt.READY : Txt.READY_COOLING;
         } else if (status == S_WAITING_OLD) {
             if (!pending) return;
-            ui.a(Txt.WAIT_OLD); bankByEntry(entry); ui.a(Txt.DOT);
+            text = Txt.WAIT_OLD;
         } else if (status == S_BLOCKED || status == S_FAILED) {
             if (!pending) return;
             if (place != slot) {                                     // the key in use before stays
@@ -735,16 +745,14 @@ public class SecureOtpApplet extends Applet {
             } else {
                 revoke(slot);
             }
-            if (status == S_BLOCKED) { bankByEntry(entry); ui.a(Txt.BLOCKED1); bankByEntry(entry); ui.a(Txt.DOT); }
-            else { ui.a(Txt.FAILED1); bankByEntry(entry); ui.a(Txt.FAILED2); }
+            text = status == S_BLOCKED ? Txt.BLOCKED : Txt.FAILED;
         } else {                                                     // moved, or removed
             if (place != slot) return;
             revoke(slot);
-            bankByEntry(entry);
-            if (status == S_MOVED) { ui.a(Txt.MOVED1); bankByEntry(entry); ui.a(Txt.MOVED2); }
-            else ui.a(Txt.REMOVED);
+            text = status == S_MOVED ? Txt.MOVED : Txt.REMOVED;
         }
-        ui.display((short) 0);
+        ui.tone();
+        show(text);
     }
 
     /** True if msg carries the tag of the bank whose key is in w[W_REC] for this status. */
@@ -814,16 +822,56 @@ public class SecureOtpApplet extends Applet {
         Util.arrayCopyNonAtomic(body, (short) 0, pend, (short) (e + E_BODY), base);
         Util.arrayFillNonAtomic(body, (short) 0, n, (byte) 0);
         if (v[V_FLOW] != F_NONE) return;                          // busy: the code waits in Pending requests
-        // Discreet alert: bank name only. "SecureOTP: <bank> request" / "... payment code"
+        offer(idx, false);
+    }
+
+    /**
+     * First contact with a code, as the customer has set it: a discreet alert with the bank's name only; the PIN screen at once; an
+     * alert that also names amount and payee, if the bank allows that; or nothing at all (it waits in Pending requests).
+     */
+    private void offer(short idx, boolean fromMenu) {
+        short e = (short) (idx * ENTRY);
+        aboutCode(e);
+        byte style = alertStyle;
+        if (style == AL_SILENT) {
+            if (!fromMenu) return;
+            style = AL_ASK;
+        }
+        if ((style == AL_DETAILS && (w[R_POLICY] & POL_DETAILS_ON_ALERT) == 0) || (style == AL_DIRECT && locked())) style = AL_ASK;
+        if (!fromMenu) ui.tone();
+        if (style == AL_DIRECT) {
+            openPending(idx);
+            if (v[V_FLOW] == F_OTP_PIN) v[V_DIRECT] = 1;
+            return;
+        }
+        if (style == AL_DETAILS) list(isPayment(e) ? Txt.NOTIFY_DETAILS_PAYMENT : Txt.NOTIFY_DETAILS_SIGNIN);
+        else list(isPayment(e) ? Txt.NOTIFY_PAYMENT : Txt.NOTIFY_SIGNIN);
+        item(Txt.SHOW_CODE, (short) 1);
+        item(Txt.LATER, (short) 2);
+        item(Txt.NOT_ME, (short) 3);
+        ui.endSelect();
         v[V_ENTRY] = idx;
         v[V_FLOW] = F_ALERT;
-        ui.text(false);
-        ui.a(Txt.NOTIFY); bankBySlot(slot); ui.a(isPayment(e) ? Txt.PAYMENT_CODE : Txt.REQUEST);
-        ui.select();
-        ui.text(false); ui.a(Txt.SHOW); ui.item((short) 1);
-        ui.text(false); ui.a(Txt.LATER); ui.item((short) 2);
-        ui.text(false); ui.a(Txt.NOT_ME); ui.item((short) 3);
+    }
+
+    /** The customer closed a PIN screen that opened without an alert: offer the two things the alert would have had. */
+    private boolean laterOrNotMe(short idx) {
+        short e = (short) (idx * ENTRY);
+        v[V_DIRECT] = 0;
+        if (pend[e] != E_NEW || expired(e)) return false;
+        aboutCode(e);
+        list(isPayment(e) ? Txt.NOTIFY_PAYMENT : Txt.NOTIFY_SIGNIN);
+        item(Txt.LATER, (short) 2);
+        item(Txt.NOT_ME, (short) 3);
         ui.endSelect();
+        v[V_FLOW] = F_ALERT;
+        return true;
+    }
+
+    /** The texts that follow are about this code and its bank, whose record is then in w. */
+    private void aboutCode(short e) {
+        v[V_CODE] = (short) (e + E_BODY);
+        bank((short) (pend[(short) (e + E_SLOT)] & 0xFF));
     }
 
     /** The bank's own wording after the OTP body: enc(1) len(1) text. The code must appear in it exactly once. */
@@ -841,7 +889,7 @@ public class SecureOtpApplet extends Applet {
     }
 
     /** The bank's wording with {code}, {amount} and {payee} filled in. */
-    private void renderWording(short e, short bo) {
+    private void renderWording() {
         boolean u = wording[0] == 1;
         short wl = (short) (wording[1] & 0xFF);
         for (short i = 0; i < wl; i++) {
@@ -857,9 +905,7 @@ public class SecureOtpApplet extends Applet {
             } else {
                 ui.ch(c);
             }
-            if (ph == PH_CODE) code(bo);
-            else if (ph == PH_AMOUNT) amount(pend, (short) (bo + 7));
-            else if (ph == PH_PAYEE) payee(bo);
+            if (ph != 0) place(bangla && u ? Txt.BN : Txt.EN, ph == PH_CODE ? X_CODE : ph == PH_AMOUNT ? X_AMOUNT : X_PAYEE);
         }
     }
 
@@ -885,40 +931,26 @@ public class SecureOtpApplet extends Applet {
     private void openPending(short idx) {
         if (idx < 0 || idx >= PEND_MAX) return;
         short e = (short) (idx * ENTRY);
-        byte status = pend[e];
-        if (status == E_FREE) return;
-        short slot = (short) (pend[(short) (e + E_SLOT)] & 0xFF);
-        ui.text(false);
+        if (pend[e] == E_FREE) return;
+        aboutCode(e);
         if (expired(e)) {
-            ui.a(Txt.EXPIRED); bankBySlot(slot); ui.a(Txt.FAILED2);
+            show(Txt.EXPIRED_CODE);
+        } else if (pend[e] == E_REPORTED) {
+            say(stateLine(e));
             ui.display((short) 0);
-            return;
+        } else if (locked()) {
+            show(Txt.LOCKED);
+        } else {
+            v[V_DIRECT] = 0;
+            v[V_ENTRY] = idx;
+            pinPrompt(e);
         }
-        if (status == E_REPORTED) {
-            ui.a(Txt.ST_REPORTED);
-            ui.display((short) 0);
-            return;
-        }
-        if (locked()) {
-            ui.a(Txt.LOCKED);
-            ui.display((short) 0);
-            return;
-        }
-        v[V_ENTRY] = idx;
-        pinPrompt(e, slot);
     }
 
     /** One screen explains the request and takes the PIN. Amount and payee before the PIN, poisha included. */
-    private void pinPrompt(short e, short slot) {
-        short b = (short) (e + E_BODY);
-        boolean ucs2 = pend[(short) (b + 12)] == 1;
-        ui.text(ucs2);
-        bankBySlot(slot);
-        if (isPayment(e)) {
-            ui.a(Txt.PAY); amount(pend, (short) (b + 7)); ui.a(Txt.TO); payee(b); ui.a(Txt.PIN_PAY2);
-        } else {
-            ui.a(Txt.PIN_SIGNIN);
-        }
+    private void pinPrompt(short e) {
+        aboutCode(e);
+        say(isPayment(e) ? Txt.PIN_OTP_PAYMENT : Txt.PIN_SIGNIN);
         ui.getInput(true, (short) 4, (short) 6);
         v[V_FLOW] = F_OTP_PIN;
     }
@@ -927,44 +959,30 @@ public class SecureOtpApplet extends Applet {
         short idx = v[V_ENTRY];
         short e = (short) (idx * ENTRY);
         if (pend[e] == E_FREE) return;                            // wiped meanwhile
-        short slot = (short) (pend[(short) (e + E_SLOT)] & 0xFF);
         if (!checkPin(b, off, len)) {
-            if (locked()) return;
-            pinPrompt(e, slot);                                   // "Wrong PIN. n tries left." then ask again
-            v[V_ENTRY] = idx;
+            if (!locked()) pinPrompt(e);                          // "Wrong PIN. n tries left." then ask again
             return;
         }
         pend[e] = E_SHOWN;
-        short bo = (short) (e + E_BODY);
-        boolean ucs2 = pend[(short) (bo + 12)] == 1;
-        if (v[V_WORD] == (short) (idx + 1)) {                 // the bank's own wording
-            ui.text(ucs2 || wording[0] == 1);
-            bankBySlot(slot); ui.a(Txt.COLON);
-            renderWording(e, bo);
-            ui.display((short) 0);
-            return;
-        }
-        ui.text(ucs2);
-        code(bo);
-        if (isPayment(e)) {
-            ui.a(Txt.FOR); amount(pend, (short) (bo + 7)); ui.a(Txt.TO); payee(bo); ui.a(Txt.AT); bankBySlot(slot); ui.a(Txt.NEVER);
+        aboutCode(e);
+        if (v[V_WORD] == (short) (idx + 1)) {                     // the bank's own wording, after the bank's name
+            ui.text(wording[0] == 1 || pend[(short) (e + E_BODY + 12)] == 1);
+            bankByEntry(v[V_BANK]);
+            ui.ch((byte) ':');
+            ui.ch((byte) ' ');
+            renderWording();
         } else {
-            ui.a(Txt.CODE1); bankBySlot(slot); ui.a(Txt.CODE2);
+            say(isPayment(e) ? Txt.CODE_PAYMENT : Txt.CODE, clearAfter);
         }
-        ui.display((short) 0);
+        ui.display(clearAfter);
     }
 
     /** Queues "Wrong PIN. n tries left." or "locked" when the PIN is wrong. */
     private boolean checkPin(byte[] b, short off, short len) {
         if (locked()) return false;
         if (len >= 4 && len <= 6 && pin.check(b, off, (byte) len)) return true;
-        ui.text(false);
-        if (pin.getTriesRemaining() == 0) {
-            ui.a(Txt.LOCKED);
-        } else {
-            ui.a(Txt.WRONG_PIN); ui.num(pin.getTriesRemaining()); ui.a(Txt.TRIES_LEFT);
-        }
-        ui.display((short) 0);
+        v[V_NUMBER] = pin.getTriesRemaining();
+        show(pin.getTriesRemaining() == 0 ? Txt.LOCKED : Txt.WRONG_PIN);
         return false;
     }
 
@@ -983,10 +1001,9 @@ public class SecureOtpApplet extends Applet {
         if (pend[e] == E_FREE) return;
         pend[e] = E_REPORTED;
         short slot = (short) (pend[(short) (e + E_SLOT)] & 0xFF);
+        bank(slot);
+        show(Txt.REPORTED);
         readRecord(slot);
-        ui.text(false);
-        ui.a(Txt.REPORTED); bankBySlot(slot); ui.a(Txt.REPORTED2);
-        ui.display((short) 0);
         // header(06, slot, counter, ts 0) || reason 01 || ref(4) || sig(96)
         Util.arrayFillNonAtomic(w, W_TMP, (short) 4, (byte) 0);
         short p = header(T_FRAUD, (byte) slot, pend, (short) (e + E_COUNTER), w, W_TMP);
@@ -1001,15 +1018,16 @@ public class SecureOtpApplet extends Applet {
     }
 
     // =====================================================================================================
-    // UNLOCK (PROTOCOL 5b): a bank on this card re-verified the customer in person; choose a new PIN
+    // UNLOCK (PROTOCOL 6): a bank on this card re-verified the customer in person; choose a new PIN
     // =====================================================================================================
     private void onUnlock(short len) {
         if (v[V_FLOW] != F_NONE) return;
         if (openForSlot(len, (byte) (M_ACTIVE | M_COOLING)) < 1) return;
         short slot = (short) (msg[2] & 0xFF);
         ctx[2] = msg[2];
-        ui.text(false);
-        bankBySlot(slot); ui.a(Txt.UNLOCK1);
+        ctx[3] = 0;                                   // a bank asks, not the customer in Settings
+        bank(slot);
+        say(Txt.UNLOCK_NEW_PIN);
         ui.getInput(true, (short) 4, (short) 6);
         v[V_FLOW] = F_UNLOCK_PIN1;
     }
@@ -1018,22 +1036,21 @@ public class SecureOtpApplet extends Applet {
         if (len < 4 || len > 6) return;
         ctx[C_PIN_LEN] = (byte) len;
         Util.arrayCopyNonAtomic(b, off, ctx, C_PIN, len);
-        ui.text(false);
-        ui.a(Txt.PIN_AGAIN);
+        say(Txt.PIN_AGAIN);
         ui.getInput(true, (short) 4, (short) 6);
         v[V_FLOW] = F_UNLOCK_PIN2;
     }
 
     private void unlockPin2(byte[] b, short off, short len) {
-        ui.text(false);
         if (len != ctx[C_PIN_LEN] || Util.arrayCompare(b, off, ctx, C_PIN, len) != 0) {
-            ui.a(Txt.PIN_MISMATCH); bankBySlot((short) (ctx[2] & 0xFF)); ui.a(Txt.DOT);
+            if (ctx[3] != 0) v[V_BANK] = NO_BANK;
+            else bank((short) (ctx[2] & 0xFF));
+            show(Txt.PIN_MISMATCH);
         } else {
             pin.update(ctx, C_PIN, (byte) len);
             pin.resetAndUnblock();
-            ui.a(Txt.PIN_CHANGED);
+            show(Txt.PIN_CHANGED);
         }
-        ui.display((short) 0);
         Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
     }
 
@@ -1053,19 +1070,13 @@ public class SecureOtpApplet extends Applet {
         Util.arrayCopyNonAtomic(body, (short) 25, ctx, H_LBL, (short) (2 + tlen));
         Util.arrayFillNonAtomic(body, (short) 0, (short) body.length, (byte) 0);
         // "<bank>: move SecureOTP to a new SIM?"  [Approve move] [I didn't request this]
-        ui.text(ctx[H_LBL] == 1);
-        bankBySlot((short) (ctx[H_SLOT] & 0xFF)); ui.a(Txt.MOVE_Q); label(); ui.a(Txt.Q);
-        ui.select();
-        ui.text(false); ui.a(Txt.APPROVE_MOVE); ui.item((short) 1);
-        ui.text(false); ui.a(Txt.NOT_ME); ui.item((short) 2);
+        bank((short) (ctx[H_SLOT] & 0xFF));
+        ui.tone();
+        list(Txt.MOVE_Q);
+        item(Txt.APPROVE_MOVE, (short) 1);
+        item(Txt.NOT_ME, (short) 2);
         ui.endSelect();
         v[V_FLOW] = F_MOVE;
-    }
-
-    private void label() {
-        short l = (short) (ctx[(short) (H_LBL + 1)] & 0xFF);
-        if (ctx[H_LBL] == 1) ui.ucs2Raw(ctx, (short) (H_LBL + 2), l);
-        else ui.a(ctx, (short) (H_LBL + 2), l);
     }
 
     private void moveChoice(short item) {
@@ -1073,7 +1084,7 @@ public class SecureOtpApplet extends Applet {
             handoverRespond(DECISION_NOT_ME);
         } else if (item == 1) {
             if (locked()) {
-                ui.text(false); ui.a(Txt.LOCKED); ui.display((short) 0);
+                show(Txt.LOCKED);
                 Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
                 return;
             }
@@ -1083,8 +1094,8 @@ public class SecureOtpApplet extends Applet {
 
     /** "Approve moving <bank> to a new SIM. Enter your SecureOTP PIN." */
     private void movePinPrompt() {
-        ui.text(ctx[H_LBL] == 1);
-        ui.a(Txt.PIN_MOVE1); bankBySlot((short) (ctx[H_SLOT] & 0xFF)); ui.a(Txt.TO); label(); ui.a(Txt.PIN_MOVE3);
+        bank((short) (ctx[H_SLOT] & 0xFF));
+        say(Txt.PIN_MOVE);
         ui.getInput(true, (short) 4, (short) 6);
         v[V_FLOW] = F_MOVE_PIN;
     }
@@ -1110,10 +1121,9 @@ public class SecureOtpApplet extends Applet {
             Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
             return;
         }
-        ui.text(false);
-        if (decision == DECISION_APPROVE) { ui.a(Txt.MOVE_SENT1); bankBySlot(slot); ui.a(Txt.MOVE_SENT2); }
-        else { ui.a(Txt.MOVE_BLOCKED1); bankBySlot(slot); ui.a(Txt.MOVE_BLOCKED2); }
-        ui.display((short) 0);
+        bank(slot);
+        show(decision == DECISION_APPROVE ? Txt.MOVE_SENT : Txt.MOVE_BLOCKED);
+        readRecord(slot);
         Util.arrayFillNonAtomic(w, W_TMP, (short) 4, (byte) 0);
         short p = header(T_HANDOVER_RESP, (byte) slot, ctx, H_CTR, w, W_TMP);
         mo[p++] = decision;
@@ -1129,63 +1139,183 @@ public class SecureOtpApplet extends Applet {
     }
 
     // =====================================================================================================
-    // SIM menu: Pending requests, Settings
+    // SIM menu: Pending requests, Add a bank or service, Settings
     // =====================================================================================================
+    private static final short MORE_LEN = 10;                        // room for the item that opens the rest of a list
+
     private void mainChoice(short item) {
         if (item == 1) {
-            ui.text(false);
-            if (heldCodes() == 0) {
-                ui.a(Txt.NO_PENDING);
-                ui.display((short) 0);
-                return;
-            }
-            ui.a(Txt.PENDING_TITLE);
-            ui.select();
-            for (short i = 0; i < PEND_MAX; i++) {
-                short e = (short) (i * ENTRY);
-                if (pend[e] == E_FREE) continue;
-                // "<bank> sign-in: waiting for you"
-                ui.text(false);
-                bankBySlot((short) (pend[(short) (e + E_SLOT)] & 0xFF));
-                ui.a(isPayment(e) ? Txt.PAYMENT_KIND : Txt.SIGNIN_KIND);
-                if (expired(e)) ui.a(Txt.ST_EXPIRED);
-                else if (pend[e] == E_NEW) ui.a(Txt.ST_NEW);
-                else if (pend[e] == E_SHOWN) ui.a(Txt.ST_SHOWN);
-                else ui.a(Txt.ST_REPORTED);
-                ui.item((short) (i + 1));
-            }
-            ui.endSelect();
-            v[V_FLOW] = F_PENDING;
+            showPending((short) 0);
         } else if (item == 2) {
-            ui.text(false);
-            if (!pinSet || locked()) {
-                ui.a(pinSet ? Txt.LOCKED : Txt.NO_PENDING);
-                ui.display((short) 0);
-                return;
+            showBanks((short) 0);
+        } else if (item == 3) {
+            if (!pinSet) {
+                showSettings();
+            } else if (locked()) {
+                show(Txt.LOCKED);
+            } else {
+                say(Txt.PIN_SETTINGS);
+                ui.getInput(true, (short) 4, (short) 6);
+                v[V_FLOW] = F_SET_PIN;
             }
-            ui.a(Txt.PIN_SETTINGS);
-            ui.getInput(true, (short) 4, (short) 6);
-            v[V_FLOW] = F_SET_PIN;
         }
     }
 
-    private void settingsPin(byte[] b, short off, short len) {
-        if (!checkPin(b, off, len)) return;
-        ui.text(false);
-        ui.a(Txt.SET_KEEP);
-        ui.select();
-        ui.text(false); ui.a(Txt.KP_5); ui.item((short) 1);
-        ui.text(false); ui.a(Txt.KP_10); ui.item((short) 2);
-        ui.endSelect();
-        v[V_FLOW] = F_SET_KEEP;
+    /** Pending requests from line `from`: the codes waiting for the customer first, then the newest. */
+    private void showPending(short from) {
+        if (heldCodes() == 0) {
+            show(Txt.NO_PENDING);
+            return;
+        }
+        list(Txt.PENDING_TITLE);
+        ui.reserve(MORE_LEN);
+        short seen = 0, line = 0;
+        boolean full = false;
+        while (!full) {
+            short best = -1;
+            for (short i = 0; i < PEND_MAX; i++) {
+                if (pend[(short) (i * ENTRY)] != E_FREE && (short) (seen & (short) (1 << i)) == 0 && (best < 0 || before(i, best))) best = i;
+            }
+            if (best < 0) break;
+            seen |= (short) (1 << best);
+            if (line >= from) {
+                short e = (short) (best * ENTRY);
+                aboutCode(e);
+                full = !item(stateLine(e), (short) (best + 1));
+            }
+            if (!full) line++;
+        }
+        endList(full, line);
+        v[V_FLOW] = F_PENDING;
     }
 
-    private void settingsKeep(short item) {
-        if (item != 1 && item != 2) return;
-        keepMinutes = (byte) (item == 1 ? 5 : 10);
-        ui.text(false);
-        ui.a(Txt.SAVED);
-        ui.display((short) 0);
+    private boolean before(short a, short b) {
+        short ea = (short) (a * ENTRY), eb = (short) (b * ENTRY);
+        if (waiting(ea) != waiting(eb)) return waiting(ea);
+        return Util.getShort(pend, (short) (ea + E_AGE)) < Util.getShort(pend, (short) (eb + E_AGE));
+    }
+
+    private boolean waiting(short e) {
+        return pend[e] == E_NEW && !expired(e);
+    }
+
+    /** "<bank> payment Tk 1,250.75: code shown". Returns the text; its state is set for it. */
+    private byte stateLine(short e) {
+        v[V_STATE] = expired(e) ? Txt.ST_EXPIRED : pend[e] == E_NEW ? Txt.ST_NEW : pend[e] == E_SHOWN ? Txt.ST_SHOWN : Txt.ST_REPORTED;
+        return isPayment(e) ? Txt.LINE_PAYMENT : Txt.LINE_SIGNIN;
+    }
+
+    private void pendingChoice(short item) {
+        if (item == MORE) {
+            showPending(v[V_NEXT]);
+            return;
+        }
+        if (item < 1 || item > PEND_MAX) return;
+        short idx = (short) (item - 1);
+        if (waiting((short) (idx * ENTRY))) offer(idx, true);
+        else openPending(idx);
+    }
+
+    /** Route R5: the banks in the catalog, from this one on. */
+    private void showBanks(short from) {
+        list(Txt.CHOOSE_BANK);
+        ui.reserve(MORE_LEN);
+        short count = Util.getShort(catalog, (short) 0), entry = catalogEntry(from), i = from;
+        boolean full = false;
+        while (i < count) {
+            ui.text(false);
+            bankByEntry(entry);
+            if (!ui.item((short) ((short) (i - from) + 1))) {
+                full = true;
+                break;
+            }
+            entry = (short) ((short) (entry + 33) + (short) (catalog[entry] & 0xFF));
+            i++;
+        }
+        v[V_FROM] = from;
+        endList(full, i);
+        v[V_FLOW] = F_BANKS;
+    }
+
+    /** The customer asks a bank to turn SecureOTP on. The request proves nothing and carries no secret: the bank checks its customer itself. */
+    private void bankChoice(short item) {
+        if (item == MORE) {
+            showBanks(v[V_NEXT]);
+            return;
+        }
+        short name = (short) ((short) (v[V_FROM] + item) - 1);
+        v[V_BANK] = item < 1 ? (short) -1 : catalogEntry(name);
+        if (v[V_BANK] < 0) return;
+        show(Txt.REQUEST_SENT);
+        mo[0] = VERSION;
+        mo[1] = T_REGISTER;
+        Util.setShort(mo, (short) 2, name);
+        mo[4] = CH_SIM_MENU;
+        sendMo((short) 5);
+    }
+
+    private void settingsPin(byte[] b, short off, short len) {
+        if (checkPin(b, off, len)) showSettings();
+    }
+
+    private void showSettings() {
+        list(Txt.SETTINGS_TITLE);
+        for (byte i = 0; i < (byte) (pinSet ? 6 : 5); i++) item((byte) (Txt.SET_ALERT + i), (short) (i + 1));
+        ui.endSelect();
+        v[V_FLOW] = F_SETTINGS;
+    }
+
+    private void settingChoice(short item) {
+        byte first, n = 2;
+        switch (item) {
+            case 1: first = Txt.AL_ASK; n = 4; break;
+            case 2: first = Txt.CL_CLOSE; n = 3; break;
+            case 3: first = Txt.KP_5; break;
+            case 4: first = Txt.FMT_GROUP; break;
+            case 5: first = Txt.LANG_EN; break;
+            case 6:
+                if (!pinSet) return;
+                ctx[3] = 1;
+                say(Txt.NEW_PIN);
+                ui.getInput(true, (short) 4, (short) 6);
+                v[V_FLOW] = F_UNLOCK_PIN1;
+                return;
+            default: return;
+        }
+        list((byte) (Txt.SET_ALERT + (byte) (item - 1)));
+        for (byte i = 0; i < n; i++) item((byte) (first + i), (short) (i + 1));
+        ui.endSelect();
+        v[V_SET] = item;
+        v[V_FLOW] = F_SET_VALUE;
+    }
+
+    private void settingValue(short item) {
+        short set = v[V_SET];
+        if (item < 1 || item > (short) (set == 1 ? 4 : set == 2 ? 3 : 2)) return;
+        byte i = (byte) (item - 1);
+        if (set == 1) alertStyle = i;
+        else if (set == 2) clearAfter = (byte) (i * 30);
+        else if (set == 3) keepMinutes = (byte) (i == 0 ? 5 : 10);
+        else if (set == 4) ungrouped = i == 1;
+        else {
+            bangla = i == 1;
+            if (v[V_IDLE] != 0) v[V_IDLE] = -1;                      // say it again in the new language
+        }
+        if (set == 3) onTimer((short) 0);                            // a shorter time counts for the codes already here
+        show(Txt.SAVED);
+    }
+
+    /** "SecureOTP: 2 waiting" on the idle screen, or nothing. Not while the customer is busy with another screen. */
+    private void idle() {
+        if (v[V_FLOW] != F_NONE || v[V_BIG] != 0) return;
+        short n = 0;
+        for (short i = 0; i < PEND_MAX; i++) if (waiting((short) (i * ENTRY))) n++;
+        if (n == v[V_IDLE]) return;
+        v[V_IDLE] = n;
+        v[V_NUMBER] = n;
+        if (n > 0) build(Txt.IDLE);
+        else ui.text(false);
+        ui.idleText();
     }
 
     private short heldCodes() {
@@ -1269,22 +1399,162 @@ public class SecureOtpApplet extends Applet {
         ui.a(catalog, (short) (entry + 1), (short) (catalog[entry] & 0xFF));
     }
 
-    /** Appends the bank name of the record in w[W_REC]... after reading the slot's record. */
-    private void bankBySlot(short slot) {
+    /** The bank of this slot, for the texts that follow. Its record is then in w. */
+    private void bank(short slot) {
         readRecord(slot);
-        bankByEntry(catalogEntry(Util.getShort(w, R_NAME)));
+        v[V_BANK] = catalogEntry((short) (w[R_NAME] & 0xFF));
     }
 
-    private void hint(byte[] b, short off) {
-        if ((b[off] | b[(short) (off + 1)] | b[(short) (off + 2)] | b[(short) (off + 3)]) == 0) return;
-        ui.a(Txt.ACCT);
-        for (short i = 0; i < 4; i++) if (b[(short) (off + i)] != 0) ui.ch(b[(short) (off + i)]);
+    // ---------------------------------------------------------------- texts on screen (Txt, in the customer's language)
+    /** What the texts leave open (ScreenTexts writes these bytes). */
+    private static final byte X_BANK = 1, X_ACCT = 2, X_AMOUNT = 3, X_PAYEE = 4, X_CODE = 5, X_LABEL = 6, X_NUMBER = 7, X_STATE = 8,
+            X_LINE = 10, X_HINT = 11, X_BREAK = 12, X_STOP = 14;
+
+    /** A text the customer only reads. */
+    private void show(byte id) {
+        say(id);
+        ui.display((short) 0);
     }
 
-    /** "482 615": grouped OTP from the body at pend[bo]. */
+    private void say(byte id) {
+        say(id, (short) 0);
+    }
+
+    /** Builds a text for the next command. If it is too long for one screen, its first parts are queued as screens of their own. */
+    private void say(byte id, short seconds) {
+        build(id);
+        if (!ui.overflowed()) return;
+        v[V_PAGES] = seconds;
+        ui.text(ui.isUcs2());
+        put(table(), id);
+        v[V_PAGES] = -1;
+    }
+
+    private void build(byte id) {
+        v[V_PAGES] = -1;
+        ui.text(wide(id));
+        put(table(), id);
+    }
+
+    /** Starts a list with this title. */
+    private void list(byte id) {
+        build(id);
+        ui.select();
+    }
+
+    private boolean item(byte id, short n) {
+        build(id);
+        return ui.item(n);
+    }
+
+    private void endList(boolean more, short next) {
+        v[V_NEXT] = next;
+        ui.reserve((short) 0);
+        if (more) item(Txt.MORE, MORE);
+        ui.endSelect();
+    }
+
+    private byte[] table() {
+        return bangla ? Txt.BN : Txt.EN;
+    }
+
+    /** Where text id starts in its table (its length byte). */
+    private static short textAt(byte[] t, byte id) {
+        short p = 0;
+        for (byte i = 0; i < id; i++) p = (short) ((short) (p + 1) + (short) (t[p] & 0xFF));
+        return p;
+    }
+
+    /** A text with a Bangla letter in it, its own or in the payee or label it shows, needs 16-bit characters. */
+    private boolean wide(byte id) {
+        byte[] t = table();
+        short p = textAt(t, id), end = (short) ((short) (p + 1) + (short) (t[p] & 0xFF));
+        for (p++; p < end; p++) {
+            byte c = t[p];
+            if (c < 0 || c == X_STOP || (c == X_PAYEE && pend[(short) (v[V_CODE] + 12)] == 1) || (c == X_LABEL && ctx[H_LBL] == 1)) return true;
+        }
+        return false;
+    }
+
+    private void put(byte[] t, byte id) {
+        short p = textAt(t, id), end = (short) ((short) (p + 1) + (short) (t[p] & 0xFF));
+        for (p++; p < end; p++) {
+            byte c = t[p];
+            if (c < 0) {
+                ui.ucs2((byte) 0x09, c);
+            } else if (c >= ' ' || c == X_LINE) {
+                ui.ch(c);
+            } else if (c == X_STOP) {
+                ui.ucs2((byte) 0x09, (byte) 0x64);
+            } else if (c == X_BREAK) {
+                if (v[V_PAGES] < 0) continue;
+                ui.display(v[V_PAGES]);
+                ui.text(ui.isUcs2());
+                p++;                                                 // the space before the next sentence
+            } else {
+                place(t, c);
+            }
+        }
+    }
+
+    private void place(byte[] t, byte x) {
+        short bo = v[V_CODE];
+        switch (x) {
+            case X_BANK:
+                if (v[V_BANK] == NO_BANK) put(t, Txt.MAIN_TITLE);
+                else bankByEntry(v[V_BANK]);
+                break;
+            case X_ACCT:
+                if ((ctx[18] | ctx[19] | ctx[20] | ctx[21]) != 0) put(t, Txt.ACCT);
+                break;
+            case X_HINT:
+                for (short i = 18; i < 22; i++) {
+                    if (ctx[i] >= '0' && ctx[i] <= '9') digit((byte) (ctx[i] - '0'));
+                    else if (ctx[i] != 0) ui.ch(ctx[i]);
+                }
+                break;
+            case X_AMOUNT:
+                put(t, Txt.AMOUNT_BEFORE);
+                amount(pend, (short) (bo + 7));
+                put(t, Txt.AMOUNT_AFTER);
+                break;
+            case X_PAYEE:
+                if (pend[(short) (bo + 12)] == 1) ui.ucs2Raw(pend, (short) (bo + 14), (short) (pend[(short) (bo + 13)] & 0xFF));
+                else ui.a(pend, (short) (bo + 14), (short) (pend[(short) (bo + 13)] & 0xFF));
+                break;
+            case X_CODE:
+                code(bo);
+                break;
+            case X_LABEL: {
+                short l = (short) (ctx[(short) (H_LBL + 1)] & 0xFF);
+                if (ctx[H_LBL] == 1) ui.ucs2Raw(ctx, (short) (H_LBL + 2), l);
+                else ui.a(ctx, (short) (H_LBL + 2), l);
+                break;
+            }
+            case X_NUMBER: {
+                short n = v[V_NUMBER];
+                if (n >= 10) digit((byte) (n / 10));
+                digit((byte) (n % 10));
+                break;
+            }
+            case X_STATE:
+                put(t, (byte) v[V_STATE]);
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** Bangla digits in a Bangla text, except in a code: the bank's screen expects 482615. */
+    private void digit(byte d) {
+        if (bangla && ui.isUcs2()) ui.ucs2((byte) 0x09, (byte) (0xE6 + d));
+        else ui.ch((byte) ('0' + d));
+    }
+
+    /** The code from the body at pend[bo], "482 615" unless the customer wants it in one piece. */
     private void code(short bo) {
         short n = (short) (pend[bo] & 0xFF);
-        short half = (short) ((n == 6 || n == 8) ? n / 2 : 0);
+        short half = (short) (!ungrouped && (n == 6 || n == 8) ? n / 2 : 0);
         for (short i = 0; i < n; i++) {
             if (half > 0 && i == half) ui.ch((byte) ' ');
             short vv = (short) (pend[(short) ((short) (bo + 1) + (short) (i / 2))] & 0xFF);
@@ -1292,13 +1562,7 @@ public class SecureOtpApplet extends Applet {
         }
     }
 
-    private void payee(short bo) {
-        short len = (short) (pend[(short) (bo + 13)] & 0xFF);
-        if (pend[(short) (bo + 12)] == 1) ui.ucs2Raw(pend, (short) (bo + 14), len);
-        else ui.a(pend, (short) (bo + 14), len);
-    }
-
-    /** "Tk 1,250.75" from a 4-byte amount in poisha. Short arithmetic only. */
+    /** "1,250.75" from a 4-byte amount in poisha. Short arithmetic only. */
     private void amount(byte[] src, short off) {
         Util.arrayCopyNonAtomic(src, off, w, W_TMP, (short) 4);
         short nd = 0;
@@ -1314,17 +1578,16 @@ public class SecureOtpApplet extends Applet {
             nd++;
         } while ((w[W_TMP] | w[(short) (W_TMP + 1)] | w[(short) (W_TMP + 2)] | w[(short) (W_TMP + 3)]) != 0);
         while (nd < 3) w[(short) (dig + nd++)] = 0;
-        ui.a(Txt.TK);
         short taka = (short) (nd - 2);
         for (short i = (short) (nd - 1); i >= 2; i--) {
-            ui.ch((byte) ('0' + w[(short) (dig + i)]));
+            digit(w[(short) (dig + i)]);
             short left = (short) (i - 2);
             if (left > 0 && (short) (left % 3) == 0) ui.ch((byte) ',');
         }
-        if (taka == 0) ui.ch((byte) '0');
+        if (taka == 0) digit((byte) 0);
         ui.ch((byte) '.');
-        ui.ch((byte) ('0' + w[(short) (dig + 1)]));
-        ui.ch((byte) ('0' + w[dig]));
+        digit(w[(short) (dig + 1)]);
+        digit(w[dig]);
         Util.arrayFillNonAtomic(w, W_TMP, (short) 24, (byte) 0);
     }
 

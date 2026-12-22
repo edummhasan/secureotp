@@ -227,10 +227,10 @@ public final class SmppSmscServer implements AutoCloseable {
     @Override
     public void close() throws IOException {
         running = false;
+        listener.close();                                      // first, so that nobody comes back while we hang up
         for (SMPPServerSession s : sessions) {
             if (s.getSessionState() != SessionState.CLOSED) s.unbindAndClose();
         }
-        listener.close();
         try {
             acceptor.join(2_000);                              // the port is free only once accept() has returned
         } catch (InterruptedException e) {

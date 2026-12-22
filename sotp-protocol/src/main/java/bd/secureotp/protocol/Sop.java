@@ -189,6 +189,15 @@ public final class Sop {
             SLOT_PROOF_LEN = HEADER_LEN + SotpCrypto.SIM_KEYS_LEN + 32, FRAUD_REPORT_LEN = HEADER_LEN + 5 + SotpCrypto.SIG_LEN,
             HANDOVER_RESPONSE_LEN = HEADER_LEN + 1 + SotpCrypto.SIG_LEN;
 
+    /** Where a REGISTER_REQUEST came from. 2 was the phone app, withdrawn in v0.5.1. */
+    public static final int CH_SIM_MENU = 1, CH_SMS_KEYWORD = 3;
+    public static final int REGISTER_REQUEST_LEN = 5;
+
+    /** REGISTER_REQUEST: version || 0B || name_idx(2) || channel(1), in the clear. It only asks a bank to contact its customer. */
+    public static byte[] registerRequest(int nameIdx, int channel) {
+        return Hex.concat(new byte[] {(byte) VERSION, REGISTER_REQUEST}, Hex.u16(nameIdx), new byte[] {(byte) channel});
+    }
+
     /** SLOT_STATUS body, and the REVOKE_SLOT body with status REVOKE_SLOT: the status and the bank's tag for it. */
     public static byte[] statusBody(int status, byte[] tag) {
         return Hex.concat(new byte[] {(byte) status}, tag);

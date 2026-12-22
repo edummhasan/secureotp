@@ -150,7 +150,7 @@ class InsiderTest {
             await("event", () -> !seen.isEmpty());
             Platform.Event e = seen.get(0);
             byte[] key = SotpCrypto.bankKey(mine.ecdh(SotpCrypto.boxPubOf(e.simKeys())), SIM, 8001, 1, mine.pub(), e.simKeys());
-            assertArrayEquals(SotpCrypto.slotProof(key, "123456", SIM, 8001, 1, e.simKeys()), e.proof(), "the bank has it");
+            assertArrayEquals(SotpCrypto.slotProof(key, "123456", SIM, 8001, 1, e.simKeys(), "", Sop.DEFAULT_POLICY), e.proof(), "the bank has it");
             l.platform.confirmSlot("own", SIM, 8001, SotpCrypto.confirmTag(key, SIM, 8001, 1));
             var state = new java.io.ByteArrayOutputStream();
             l.platform.writeState(new java.io.DataOutputStream(state));

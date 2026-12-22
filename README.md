@@ -15,6 +15,8 @@ other. **Classic-384 is not safe against a large quantum computer** ([docs/SECUR
 - **Codes arrive by SIM data download** (TP-PID 7F, class 2), never in the Messages inbox, and are wiped from
   the SIM 5 minutes after arrival (10 by choice). A code takes 2 SMS.
 - **Bank-led setup** with a 6-digit setup code that only the bank and the customer see.
+- **English and Bangla screens**, and every way to start: the bank's USSD, a shared USSD code, branch, the SIM menu, an SMS keyword,
+  the bank's app or web.
 - **No phone app.** The bank's own app or internet banking can still turn SecureOTP on and off (route R8, no USSD
   needed, built for foreign residents): it is a control panel; keys, setup code entry and PIN stay on the SIM
   (docs/JOURNEYS_R8_PORTAL.md).
@@ -24,7 +26,7 @@ other. **Classic-384 is not safe against a large quantum computer** ([docs/SECUR
 | Module | What |
 |---|---|
 | `sotp-protocol` | SOP messages, crypto, SMS / OTA / ENVELOPE codecs |
-| `sotp-applet` | The SIM applet (Java Card 3.0.5) and `build.xml` for CAP files |
+| `sotp-applet` | The SIM applet (Java Card 3.0.5), its screens in English and Bangla (`screens/`), and `build.xml` for CAP files |
 | `sotp-platform` | The SecureOTP platform, its key file, SMPP client, and the card issuer's checks (`CardIssuer`) |
 | `sotp-mockbank` | A fictional bank, and its SecureOTP web app (`BankPortal`, `PortalServer`, route R8) |
 | `sotp-uicc-sim` | SIM Toolkit simulator: our `uicc.toolkit` API copy and a simulated UICC on jCardSim (docs/STK_SIMULATOR.md) |

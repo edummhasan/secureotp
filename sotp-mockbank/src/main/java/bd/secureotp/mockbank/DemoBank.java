@@ -71,7 +71,7 @@ public final class DemoBank implements Platform.Webhook {
     /** What the bank's own screens (app, internet banking, USSD) can say about SecureOTP on an account. */
     public enum Status { OFF, WAITING_FOR_SIM, ACTIVE, LIMITED_AFTER_SIM_CHANGE, WAITING_FOR_OLD_SIM }
 
-    private record PendingSetup(String code, String accountNo, long expiresAt) {}
+    private record PendingSetup(String code, String accountNo, long expiresAt, String hint, int policy) {}
 
     private record Issued(String accountNo, String msisdn, String otp, long issuedAt, int ttl, long amount, String payee, int[] attempts, boolean[] used) {}
 
@@ -105,6 +105,8 @@ public final class DemoBank implements Platform.Webhook {
     private final Map<String, Long> limitedUntil = new ConcurrentHashMap<>();     // account -> end of the payment limit
     private final Map<String, CountDownLatch> confirming = new ConcurrentHashMap<>();
     private final Map<String, History> history = new ConcurrentHashMap<>();
+    private volatile int policy = Sop.DEFAULT_POLICY;
+    private volatile CodeChannel codeChannel;
     private volatile String wording;                                              // null = the SIM's built-in wording
     private final List<String> log = new CopyOnWriteArrayList<>();
 
@@ -139,6 +141,26 @@ public final class DemoBank implements Platform.Webhook {
         if (template != null) Sop.encodeWording(template);    // validates now, not at the first payment
         wording = template;
         platform.setWordingMode(senderId, template == null ? Platform.WordingMode.BUILT_IN : Platform.WordingMode.BANK_WORDING);
+    }
+
+    /**
+     * Whether customers may choose to see the bank, amount and payee on the alert itself, before the PIN. The bank can only make a
+     * customer's choice stricter. Counts for setups from now on.
+     */
+    public void allowDetailsOnAlert(boolean allow) {
+        policy = allow ? Sop.POL_DETAILS_ON_ALERT : 0;
+    }
+
+    /**
+     * How the bank gives a customer the setup code they asked for from the SIM menu or by SMS: its app, a call, the branch. Without
+     * one the bank does not serve such requests. If the number has a new SIM, the bank must not simply call it: the caller may be a thief.
+     */
+    public interface CodeChannel {
+        void give(String accountNo, String code, boolean newSim);
+    }
+
+    public void serveCustomerRequests(CodeChannel channel) {
+        codeChannel = channel;
     }
 
     /** An account opened with an NID (Bangladeshi customer). */
@@ -200,7 +222,7 @@ public final class DemoBank implements Platform.Webhook {
         String msisdn = accounts.get(accountNo);
         if (msisdn == null) throw new IllegalArgumentException("unknown account");
         History h = historyOf(accountNo);
-        synchronized (this) {
+        synchronized (h) {                                       // not this: the platform may be waiting for our answer to a request
             h.setups.removeIf(t -> t <= now() - DAY);
             if (h.setups.size() >= MAX_SETUPS_PER_DAY) throw new IllegalStateException("too many setup codes for this account today");
             h.setups.addLast(now());
@@ -209,10 +231,11 @@ public final class DemoBank implements Platform.Webhook {
         int bound = (int) Math.pow(10, digits);
         String code = String.format("%0" + digits + "d", rng.nextInt(bound));
         String hint = accountNo.substring(accountNo.length() - 4);
+        int pol = policy;
         long reg = platform.startRegistration(senderId, msisdn, serviceId, accountNo);
-        byte[] sig = key.sign(platform.activationToSign(senderId, reg, hint, Sop.DEFAULT_POLICY));
-        setups.put(Hex.encode(platform.registrationSim(senderId, reg)), new PendingSetup(code, accountNo, now() + ttlSeconds));
-        platform.institutionConfirm(senderId, reg, sig, hint, Sop.DEFAULT_POLICY);
+        byte[] sig = key.sign(platform.activationToSign(senderId, reg, hint, pol));
+        setups.put(Hex.encode(platform.registrationSim(senderId, reg)), new PendingSetup(code, accountNo, now() + ttlSeconds, hint, pol));
+        platform.institutionConfirm(senderId, reg, sig, hint, pol);
         log.add("setup.code_issued " + accountNo);
         return code;
     }
@@ -244,6 +267,7 @@ public final class DemoBank implements Platform.Webhook {
             case "fraud.reported" -> onFraudReported(e);
             case "sim.pin_reset" -> onPinReset(e);
             case "account.endpoint_changed" -> onSimSwapped(e);
+            case "registration.requested" -> onRequested(e);
             case "account.handover_approved", "fraud.endpoint_change_rejected" -> onHandoverAnswer(e);
             default -> { }
         }
@@ -259,10 +283,10 @@ public final class DemoBank implements Platform.Webhook {
         return SotpCrypto.bankKey(key.ecdh(SotpCrypto.boxPubOf(simKeys)), simId, serviceId, keyVersion, key.pub(), simKeys);
     }
 
-    /** The key for a setup typed on that SIM with this code, or null if the keys or the proof were changed on the way. */
-    public byte[] openSetup(byte[] simId, int keyVersion, byte[] simKeys, byte[] proof, String code) {
+    /** The key for a setup typed on that SIM with this code, under the account ending and policy the bank signed, or null. */
+    public byte[] openSetup(byte[] simId, int keyVersion, byte[] simKeys, byte[] proof, String code, String hint, int policy) {
         byte[] k = bankKeyFor(simId, keyVersion, simKeys);
-        return k != null && SotpCrypto.equal(SotpCrypto.slotProof(k, code, simId, serviceId, keyVersion, simKeys), proof) ? k : null;
+        return k != null && SotpCrypto.equal(SotpCrypto.slotProof(k, code, simId, serviceId, keyVersion, simKeys, hint, policy), proof) ? k : null;
     }
 
     /** The bank's word that a setup has ended (Sop.ST_BLOCKED, ST_FAILED, ST_MOVED or REVOKE_SLOT). The SIM believes no one else. */
@@ -274,7 +298,7 @@ public final class DemoBank implements Platform.Webhook {
         PendingSetup s = setups.remove(Hex.encode(e.simId()));      // one try per code, only for a SIM we signed for
         byte[] bankKey = bankKeyFor(e.simId(), e.keyVersion(), e.simKeys());
         if (s == null || !s.accountNo().equals(e.accountRef()) || now() > s.expiresAt()
-                || openSetup(e.simId(), e.keyVersion(), e.simKeys(), e.proof(), s.code()) == null) {
+                || openSetup(e.simId(), e.keyVersion(), e.simKeys(), e.proof(), s.code(), s.hint(), s.policy()) == null) {
             log.add("setup.rejected " + (s == null ? e.msisdn() : s.accountNo()));
             byte[] tag = bankKey == null ? new byte[0] : SotpCrypto.noticeTag(bankKey, e.simId(), serviceId, e.keyVersion(), Sop.ST_FAILED);
             platform.rejectSlot(senderId, e.simId(), serviceId, tag);
@@ -343,6 +367,36 @@ public final class DemoBank implements Platform.Webhook {
         Issued i = issued.get(e.reference());
         if (i != null && i.accountNo().equals(acct)) i.used()[0] = true;        // the reported code no longer works
         log.add("fraud.reported " + e.msisdn() + " ref " + e.reference());
+    }
+
+    /**
+     * Routes R5 and R6: the customer asked from the SIM menu or by SMS. The request proves nothing, so the bank uses only an account it
+     * has verified for this number, and gives the setup code in its own way. With several accounts it takes the first; the bank's own
+     * channel can ask which.
+     */
+    private void onRequested(Platform.Event e) {
+        List<String> accts = accountsOf(e.msisdn());
+        CodeChannel channel = codeChannel;
+        if (accts.isEmpty() || channel == null) {
+            log.add("setup.request_not_served " + e.msisdn());
+            return;
+        }
+        String acct = accts.get(0);
+        Keys k = current.get(acct);
+        if (k != null && Arrays.equals(k.simId(), e.simId())) {
+            log.add("setup.request_already_on " + acct);
+            return;
+        }
+        try {
+            channel.give(acct, enableSecureOtp(acct, 8, LONG_SETUP_CODE_TTL_S), k != null);
+        } catch (IllegalStateException tooMany) {
+            log.add("setup.request_not_served " + acct + ": " + tooMany.getMessage());
+        }
+    }
+
+    /** The accounts the bank has verified for this number, in order. */
+    public List<String> accountsOf(String msisdn) {
+        return accounts.entrySet().stream().filter(a -> a.getValue().equals(msisdn)).map(Map.Entry::getKey).sorted().toList();
     }
 
     /** Another bank let this SIM take a new PIN. The PIN guards this bank's codes too, so payments are limited for a while. */

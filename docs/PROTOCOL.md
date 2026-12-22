@@ -81,11 +81,12 @@ SLOT_STATUS    MT  header(11) || status(1) || tag(16)
 2. The SIM checks that the hash of `institution_pub` is the one in its list for `name_idx`, then the signature. Anything else is dropped
    without a word on the screen. It asks for the setup code and, for the first bank, a new PIN twice.
 3. The SIM makes K_sign and K_box, works out the bank key, and sends both public keys with
-   `proof = HMAC(HKDF(setup code, bank key, "SOTP C384 slot proof", 32), "SOTP-C384-SLOT" || who || H(sign_pub || box_pub))[0..32]`.
+   `proof = HMAC(HKDF(setup code, bank key, "SOTP C384 slot proof", 32), "SOTP-C384-SLOT" || who || H(sign_pub || box_pub) || hint(4) || policy(1))[0..32]`.
+   `hint` (the account ending) and `policy` are what this SIM was told in ACTIVATE_SLOT.
 4. The platform passes keys and proof to the bank (`slot.activated`). It can check neither, and cannot try setup codes against the
    proof, because it does not know the bank key.
-5. The bank works out the bank key from its own private key and `box_pub`, and checks the proof with the code it issued. One try per
-   code. If it fits it answers with `tag = HMAC(bank key, "SOTP-C384-READY" || who)[0..16]`.
+5. The bank works out the bank key from its own private key and `box_pub`, and checks the proof with the code it issued and the account ending and
+   policy it signed. One try per code. If it fits it answers with `tag = HMAC(bank key, "SOTP-C384-READY" || who)[0..16]`.
 6. The SIM says "ready" only if that tag is right. If not accepted, the bank sends a notice tag instead (section 5).
 
 After three setup questions without a bank accepting one, the SIM shows the next only when the customer opens the menu. A setup for a bank
@@ -118,6 +119,7 @@ the bank can seal, although `box_pub` is not a secret.
 | 06 | FRAUD_REPORT | MO | SIM's signature over `"SOTP-C384-MO" || who || header || body` | reason(1) ref(4) |
 | 08 | REVOKE_SLOT | MT | tag | status 08 |
 | 09 | UNLOCK | MT | **sealed** | 01; the SIM then asks for a new PIN twice |
+| 0B | REGISTER_REQUEST | MO | none: it only asks the bank to contact its customer | `C3 0B name_idx(2) channel(1)`, 5 bytes, no header |
 | 0E | HANDOVER_REQUEST | MT | **sealed** | kind(1) new_sim_id(8) H(new keys)[0..16] text |
 | 0F | HANDOVER_RESPONSE | MO | SIM's signature over `"SOTP-C384-HANDOVER" || who || counter(4) || request[0..25] || decision` | decision(1): 1 approve, 3 not me |
 | 10 | SLOT_STATUS | MT | tag | 1 ready, 2 ready with limits, 3 waiting for the old SIM (these three with the tag of section 4), 4 blocked, 5 code wrong, 6 moved |
@@ -144,7 +146,19 @@ others (`sim.pin_reset`) and they limit payments for 48 hours.
 
 **New keys for one SIM.** A new setup with the next key version.
 
-## 7. Bank API
+## 7. Who starts a setup, and the bank API
+
+| Route | How | Starts with |
+|---|---|---|
+| R1 | the bank's own USSD menu | the bank (`UssdMenu.ofBank`) |
+| R2 | one shared USSD code for all banks; the bank checks its own USSD PIN | the bank (`UssdMenu.shared`) |
+| R3 | branch or call centre | the bank |
+| R5 | "Add a bank" in the SIM menu | REGISTER_REQUEST, channel 1 |
+| R6 | the SMS `SECUREOTP DEMOBANK` (or `REG DEMOBANK`) to the short code | the platform, channel 3 |
+| R8 | the bank's app or internet banking | [JOURNEYS_R8_PORTAL.md](JOURNEYS_R8_PORTAL.md) |
+
+R5 and R6 give the bank the event `registration.requested` and nothing else. The bank checks its customer and hands over the setup code in its
+own way. At most 3 requests per number per hour. A bank ignores a request for a SIM it already serves.
 
 `startRegistration`, `activationToSign`, `registrationSim`, `institutionConfirm`, `confirmSlot`, `rejectSlot`, `confirmEndpointChange`,
 `prepareOtp`, `prepareUnlock` and `prepareHandover` (each reserves a header and returns ticket, header and key name), `deliverPrepared`
@@ -160,8 +174,14 @@ Links between servers: TLS 1.3 with secp384r1 and TLS_AES_256_GCM_SHA384 only (`
 ## 8. On the SIM
 
 260 records of 60 bytes, encrypted with AES-256 under a key from the card secret, with a fresh keystream for every write: 256 banks, and
-4 places for a new setup of a bank already in use. A record holds the bank key and R, never K_sign or K_box. Codes are held in RAM only, at
+4 places for a new setup of a bank already in use. A record is `sid(4) status(1) ver(1) counter(4) policy(1) name_idx(1) R(16) bank_key(32)`; it never
+holds K_sign or K_box. Codes are held in RAM only, at
 most 16, and are wiped 5 minutes (10 by choice) after they arrive.
+
+**The screens are those of v0.5.1, word for word, in English and Bangla** (`sotp-applet/screens/en.txt` and `bn.txt`; `ScreenTexts` turns them into
+the applet's tables). Settings: language, how a code announces itself (ask; go straight to the PIN screen; show bank, amount and payee, if
+that bank's policy allows it; silently, with a count on the idle screen), how long a code stays on screen, code format (482 615 or 482615), how long
+codes are kept, change PIN. A text or list too long for one screen goes on to a second.
 
 **The card must have** Java Card 3.0.5, SHA-384, AES-256, ECDH on P-384 (`ALG_EC_SVDP_DH_PLAIN` and `ALG_EC_SVDP_DH_PLAIN_XY`), ECDSA with SHA-384
 (`ALG_ECDSA_SHA_384`), and about 4.5 KB of free RAM. [LAB_SETUP.md](LAB_SETUP.md) lists cards known to have it, and some that do not.

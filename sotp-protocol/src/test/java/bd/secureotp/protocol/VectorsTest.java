@@ -63,7 +63,7 @@ class VectorsTest {
         put(v, "ecdh_bank_box", BANK.ecdh(BOX.pub()));
         byte[] bankKey = SotpCrypto.bankKey(BANK.ecdh(BOX.pub()), SIM_ID, SID, VER, BANK.pub(), SIM_KEYS);
         put(v, "bank_key", bankKey);
-        put(v, "slot_proof", SotpCrypto.slotProof(bankKey, CODE, SIM_ID, SID, VER, SIM_KEYS));
+        put(v, "slot_proof", SotpCrypto.slotProof(bankKey, CODE, SIM_ID, SID, VER, SIM_KEYS, "4821", Sop.DEFAULT_POLICY));
         put(v, "confirm_tag", SotpCrypto.confirmTag(bankKey, SIM_ID, SID, VER));
         for (int status : new int[] {Sop.ST_BLOCKED, Sop.ST_FAILED, Sop.ST_MOVED, Sop.REVOKE_SLOT}) {
             put(v, "notice_tag_" + status, SotpCrypto.noticeTag(bankKey, SIM_ID, SID, VER, status));

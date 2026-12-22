@@ -47,6 +47,7 @@
 | 30 | #14, message size | A code takes 2 SMS, always, and 3 with the bank's own wording. Accepted cost of P-384 | PROTOCOL 1 |
 | 31 | The platform alone vouched for the banks' keys | Closed: each bank signs its entry, the card issuer checks it with a key it got from the bank | PROTOCOL 3; `InsiderTest` |
 | 32 | A new bank, or a bank's new key, on SIMs in use | Open, as in 0.5.1: needs new SIMs or the issuer's card management | PROTOCOL 3 |
+| 33 | The Java version lacked parts of v0.5.1: Bangla, alert styles, time on screen, code format, "Add a bank" in the SIM menu, the SMS keyword, the shared USSD code | Built, with the texts of v0.5.1 word for word | PROTOCOL 7, 8; `AppletTest`, `ScreenTextsTest`, `EndToEndTest` |
 
 ## Cannot be settled on paper (gates with pass criteria)
 
@@ -54,7 +55,7 @@
 |---|---|---|---|
 | 18 | Speed and memory on the SIM (one ECDH on P-384 per code; one signature check and three point operations per setup) | On 3 card models: a sealed code opens in under 1 second, a setup takes under 3 seconds of card time, and the applet fits in the RAM. `CardProbe`, `CardBenchmark` | S1 |
 | 19 | Java Card support for P-384, point multiplication included | `CardProbe` finds no problem on the chosen SIM, and the vendor confirms it in writing. Many SIMs fail this (LAB_SETUP) | S1 |
-| 20 | Bangla screen length (UCS2 halves what fits) | Every Bangla screen readable without scrolling on the 20 most common handsets | Validation |
+| 20 | Bangla screens are built and each fits the SIM's limit; real phones may still differ | Every Bangla screen readable without scrolling on the 20 most common handsets | Validation |
 | 21 | SIM Toolkit display on iPhones, HarmonyOS and eSIM-only phones | Per-operator handset test on the top 20 models; decides who needs the bank's own method (#16) | Validation |
 | 22 | Customers understanding setup code vs PIN, and the report button | Unaided study, target 90% correct, median under 15 s to see a code | Validation |
 | 23 | Operator OTA access and eSIM profile inclusion | One operator agreement in principle | Now (commercial) |
