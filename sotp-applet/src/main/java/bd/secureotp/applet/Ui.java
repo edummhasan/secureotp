@@ -23,19 +23,26 @@ final class Ui {
     static final byte RES_OK = 0x00, RES_TERMINATED = 0x10, RES_BACK = 0x11, RES_NO_RESPONSE = 0x12;
 
     /** Bytes of text on one screen: 232 characters, or 116 in Bangla. The whole command then stays within the 255 bytes a phone fetches. */
-    private static final short MAX_TEXT = 232, MAX_VALUE = 252;
-    private static final short Q_SIZE = 900;
+    static final short MAX_TEXT = 232, MAX_VALUE = 252;
+    /** The most one event queues is about 410 bytes (AppletTest.theLongestTextsAllReachTheScreen). MlKem works here while it is empty. */
+    static final short Q_SIZE = 700;
+    private static final short CMD = 5;        // from the start of an entry to the first TLV: len(2) D0 81 LL
     private final byte[] q;            // queued commands: len(2) || command
-    private final byte[] cmd;          // command being built
-    final byte[] txt;                  // text being built
-    private final short[] s;           // [0] q head, [1] q tail, [2] cmd len, [3] txt len, [4] ucs2 flag, [5] last type,
+    private final byte[] txt;          // text being built, MAX_TEXT bytes at txt[at]: the applet's work area
+    private final short at;
+    private final short[] s;           // [0] q head, [1] q tail, [2] end of the command being built (after the tail), [3] txt len, [4] ucs2 flag, [5] last type,
                                        // [6] text did not fit, [7] room kept free in a list
 
-    Ui() {
+    Ui(byte[] work, short workOff) {
+        txt = work;
+        at = workOff;
         q = JCSystem.makeTransientByteArray(Q_SIZE, JCSystem.CLEAR_ON_RESET);
-        cmd = JCSystem.makeTransientByteArray((short) 260, JCSystem.CLEAR_ON_RESET);
-        txt = JCSystem.makeTransientByteArray(MAX_TEXT, JCSystem.CLEAR_ON_RESET);
         s = JCSystem.makeTransientShortArray((short) 8, JCSystem.CLEAR_ON_RESET);
+    }
+
+    /** The queue's memory, for the key agreement of a setup: in use only while no command waits, and left empty. */
+    byte[] memory() {
+        return q;
     }
 
     // ------------------------------------------------------------------ queue
@@ -54,6 +61,7 @@ final class Ui {
         short len = Util.getShort(q, s[0]);
         Util.arrayCopyNonAtomic(q, (short) (s[0] + 2), out, outOff, len);
         s[5] = q[(short) (s[0] + 2 + typeOffset(q, (short) (s[0] + 2)))];
+        Util.arrayFillNonAtomic(q, s[0], (short) (2 + len), (byte) 0);       // it may have shown a code
         s[0] = (short) (s[0] + 2 + len);
         if (s[0] >= s[1]) { s[0] = 0; s[1] = 0; }
         return len;
@@ -101,7 +109,7 @@ final class Ui {
 
     void ch(byte c) {
         if (s[4] != 0) ucs2((byte) 0, c);
-        else if (s[3] < MAX_TEXT) txt[s[3]++] = c;
+        else if (s[3] < MAX_TEXT) txt[(short) (at + s[3]++)] = c;
         else s[6] = 1;
     }
 
@@ -111,8 +119,8 @@ final class Ui {
             s[6] = 1;
             return;
         }
-        txt[s[3]++] = high;
-        txt[s[3]++] = low;
+        txt[(short) (at + s[3]++)] = high;
+        txt[(short) (at + s[3]++)] = low;
     }
 
     /** Appends raw UCS2 bytes (a Bangla payee). Only valid when the text is UCS2. */
@@ -122,30 +130,45 @@ final class Ui {
 
     // ------------------------------------------------------------------ command builder
     private void begin(byte type, byte qualifier, byte dest) {
-        short p = 3;                         // room for D0 81 LL
-        cmd[p++] = (byte) 0x81; cmd[p++] = 3; cmd[p++] = 1; cmd[p++] = type; cmd[p++] = qualifier;
-        cmd[p++] = (byte) 0x82; cmd[p++] = 2; cmd[p++] = DEV_UICC; cmd[p++] = dest;
-        s[2] = p;
+        if (s[0] > 0) {                      // move what waits to the front
+            s[1] = Util.arrayCopyNonAtomic(q, s[0], q, (short) 0, (short) (s[1] - s[0]));
+            s[0] = 0;
+        }
+        s[2] = (short) (s[1] + CMD);         // room for the length and D0 81 LL
+        add((byte) 0x81); add((byte) 3); add((byte) 1); add(type); add(qualifier);
+        add((byte) 0x82); add((byte) 2); add(DEV_UICC); add(dest);
+    }
+
+    /** Past the end of the queue nothing is written; end() then drops the command. */
+    private void add(byte b) {
+        if (s[2] < Q_SIZE) q[s[2]] = b;
+        s[2]++;
+    }
+
+    private void add(byte[] src, short off, short len) {
+        if ((short) (s[2] + len) <= Q_SIZE) Util.arrayCopyNonAtomic(src, off, q, s[2], len);
+        s[2] = (short) (s[2] + len);
     }
 
     private void tlvHead(byte tag, short len) {
-        cmd[s[2]++] = tag;
-        if (len > 127) cmd[s[2]++] = (byte) 0x81;
-        cmd[s[2]++] = (byte) len;
+        add(tag);
+        if (len > 127) add((byte) 0x81);
+        add((byte) len);
     }
 
     /** 8D text string from the text builder. */
     private void tlvText() {
         tlvHead((byte) 0x8D, (short) (s[3] + 1));
-        cmd[s[2]++] = s[4] != 0 ? DCS_UCS2 : DCS_8BIT;
-        s[2] = Util.arrayCopyNonAtomic(txt, (short) 0, cmd, s[2], s[3]);
+        add(s[4] != 0 ? DCS_UCS2 : DCS_8BIT);
+        add(txt, at, s[3]);
+        Util.arrayFillNonAtomic(txt, at, s[3], (byte) 0);
     }
 
     /** English and Bangla letters only: a list can then carry them in one byte each (TS 102 221 annex A, coding 81). */
     private boolean oneByteLetters() {
         for (short i = 0; i < s[3]; i += 2) {
-            byte low = txt[(short) (i + 1)];
-            if (txt[i] == 0 ? low < 0 : (txt[i] != 0x09 || low >= 0)) return false;
+            byte low = txt[(short) ((short) (at + i) + 1)];
+            if (txt[(short) (at + i)] == 0 ? low < 0 : (txt[(short) (at + i)] != 0x09 || low >= 0)) return false;
         }
         return true;
     }
@@ -158,35 +181,34 @@ final class Ui {
         boolean small = s[4] != 0 && oneByteLetters();
         short len = small ? (short) (3 + s[3] / 2) : (short) (s[3] + (s[4] != 0 ? 1 : 0));
         if (itemId >= 0) len++;
-        if ((short) (s[2] + len) > (short) (MAX_VALUE - s[7])) return false;
+        if ((short) ((short) ((short) (s[2] - s[1]) + len) - 2) > (short) (MAX_VALUE - s[7])) return false;
         tlvHead(tag, len);
-        if (itemId >= 0) cmd[s[2]++] = (byte) itemId;
+        if (itemId >= 0) add((byte) itemId);
         if (small) {
-            cmd[s[2]++] = (byte) 0x81;
-            cmd[s[2]++] = (byte) (s[3] / 2);
-            cmd[s[2]++] = 0x13;                       // U+0980, the Bangla letters
-            for (short i = 1; i < s[3]; i += 2) cmd[s[2]++] = txt[i];
+            add((byte) 0x81);
+            add((byte) (s[3] / 2));
+            add((byte) 0x13);                       // U+0980, the Bangla letters
+            for (short i = 1; i < s[3]; i += 2) add(txt[(short) (at + i)]);
         } else {
-            if (s[4] != 0) cmd[s[2]++] = (byte) 0x80;
-            s[2] = Util.arrayCopyNonAtomic(txt, (short) 0, cmd, s[2], s[3]);
+            if (s[4] != 0) add((byte) 0x80);
+            add(txt, at, s[3]);
         }
         return true;
     }
 
     private void end() {
-        short valueLen = (short) (s[2] - 3);
-        short start;
+        if (s[2] > Q_SIZE) return;           // queue full: drop (never happens with current flows)
+        short at = (short) (s[1] + 2), value = (short) (s[1] + CMD), valueLen = (short) (s[2] - value);
+        q[at] = (byte) 0xD0;
         if (valueLen > 127) {
-            start = 0;
-            cmd[0] = (byte) 0xD0; cmd[1] = (byte) 0x81; cmd[2] = (byte) valueLen;
+            q[(short) (at + 1)] = (byte) 0x81;
+            q[(short) (at + 2)] = (byte) valueLen;
         } else {
-            start = 1;
-            cmd[1] = (byte) 0xD0; cmd[2] = (byte) valueLen;
+            q[(short) (at + 1)] = (byte) valueLen;
+            s[2] = Util.arrayCopyNonAtomic(q, value, q, (short) (at + 2), valueLen);
         }
-        short len = (short) (s[2] - start);
-        if ((short) (s[1] + 2 + len) > Q_SIZE) return;      // queue full: drop (never happens with current flows)
-        Util.setShort(q, s[1], len);
-        s[1] = Util.arrayCopyNonAtomic(cmd, start, q, (short) (s[1] + 2), len);
+        Util.setShort(q, s[1], (short) (s[2] - at));
+        s[1] = s[2];
     }
 
     /** DISPLAY TEXT of the text builder. Waits for the customer to clear it; seconds > 0 clears it after that. */
@@ -195,8 +217,8 @@ final class Ui {
         tlvText();
         if (seconds > 0) {
             tlvHead((byte) 0x84, (short) 2);
-            cmd[s[2]++] = 1;                  // unit: seconds
-            cmd[s[2]++] = (byte) seconds;
+            add((byte) 1);                  // unit: seconds
+            add((byte) seconds);
         }
         end();
     }
@@ -205,10 +227,10 @@ final class Ui {
     void tone() {
         begin(CMD_PLAY_TONE, (byte) 0x00, DEV_EARPIECE);
         tlvHead((byte) 0x8E, (short) 1);
-        cmd[s[2]++] = 0x14;
+        add((byte) 0x14);
         tlvHead((byte) 0x84, (short) 2);
-        cmd[s[2]++] = 1;
-        cmd[s[2]++] = 1;
+        add((byte) 1);
+        add((byte) 1);
         end();
     }
 
@@ -225,8 +247,8 @@ final class Ui {
         begin(CMD_GET_INPUT, (byte) (hidden ? 0x04 : 0x00), DEV_TERMINAL);
         tlvText();
         tlvHead((byte) 0x91, (short) 2);
-        cmd[s[2]++] = (byte) min;
-        cmd[s[2]++] = (byte) max;
+        add((byte) min);
+        add((byte) max);
         end();
     }
 
@@ -255,7 +277,7 @@ final class Ui {
     void sendSms(byte[] tpdu, short off, short len) {
         begin(CMD_SEND_SMS, (byte) 0x00, DEV_NETWORK);
         tlvHead((byte) 0x8B, len);
-        s[2] = Util.arrayCopyNonAtomic(tpdu, off, cmd, s[2], len);
+        add(tpdu, off, len);
         end();
     }
 

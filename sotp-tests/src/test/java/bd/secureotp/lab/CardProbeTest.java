@@ -27,7 +27,7 @@ class CardProbeTest {
         assertTrue(report.contains("No problem found"), report);
     }
 
-    /** An NXP J3R180 has every algorithm but about 4 KB of RAM: the report must say so before anyone buys it. */
+    /** A card can have every algorithm and too little RAM: the report must say so before anyone buys it. */
     @Test
     void probeRejectsACardWithTooLittleRam() {
         CardSimulator sim = new CardSimulator();
@@ -37,10 +37,10 @@ class CardProbeTest {
         sim.selectApplet(AIDUtil.create(CardProbe.PROBE_AID));
         String report = CardProbe.run(a -> {
             byte[] r = sim.transmitCommand(new CommandAPDU(a)).getBytes();
-            if (a[1] == 0x01) System.arraycopy(Hex.decode("00000F96"), 0, r, 6, 4);        // 3,990 bytes clear-on-reset
+            if (a[1] == 0x01) System.arraycopy(Hex.decode("00000BB8"), 0, r, 6, 4);        // 3,000 bytes clear-on-reset
             return r;
-        }, "test card with 3,990 bytes of RAM");
-        assertTrue(report.contains("3,990 bytes clear-on-reset"), report);
+        }, "test card with 3,000 bytes of RAM");
+        assertTrue(report.contains("3,000 bytes clear-on-reset"), report);
         assertTrue(report.contains("1 problem(s) above"), report);
     }
 }

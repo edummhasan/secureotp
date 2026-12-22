@@ -7,14 +7,14 @@
  * 3329 is built from byte products and reduced with 3329 = 13 * 256 + 1. What this does not cover is what the
  * chip's power use says about the numbers themselves: a laboratory must measure that on the chosen SIM.
  *
- * Memory: two polynomials (1 KB) and the Keccak state in RAM; the three NTT-domain polynomials of the one-time secret r
- * (1.5 KB) in persistent memory, erased before encapsulate() returns.
+ * Memory: the Keccak state (260 bytes) is its only RAM of its own. One polynomial (512 bytes) and 224 bytes of work are lent by the
+ * applet, which does not need them during a setup; a polynomial is kept as bytes for that. The three NTT-domain polynomials of the
+ * one-time secret r (1.5 KB) are in persistent memory, erased before encapsulate() returns.
  *
  * Checked byte for byte against BouncyCastle (MlKemTest). A SIM with the native javacardx.crypto.kem API should use that.
  */
 package bd.secureotp.applet;
 
-import javacard.framework.JCSystem;
 import javacard.framework.Util;
 
 final class MlKem {
@@ -35,16 +35,29 @@ final class MlKem {
 
     private final short[] rHat = new short[(short) (K * N)];   // one-time secret, erased after use
 
-    private final short[] acc, tmp;                      // polynomials in RAM
-    private final byte[] sc;                             // 0..32 K, 32..64 seed r, 64..96 H(ek), 96..256 packing
-    private static final short S_R = 32, S_K = 0, S_H = 64, S_PACK = 96, PACK = 160;
+    /** RAM lent by the caller: the polynomial at acc[0..512], two bytes a coefficient, and the work area at sc[so..+224]. */
+    static final short POLY_LEN = 512, WORK_LEN = 224;
+    private final byte[] acc, sc;
+    private final short so;                              // K(32) || seed r(32) || H(ek)(32) || packing(128)
+    private static final short S_R = 32, S_K = 0, S_H = 64, S_PACK = 96, PACK = 80;
     private final Keccak kc;
 
-    MlKem() {
+    MlKem(byte[] poly, byte[] work, short workOff) {
         kc = new Keccak();
-        acc = JCSystem.makeTransientShortArray(N, JCSystem.CLEAR_ON_RESET);
-        tmp = JCSystem.makeTransientShortArray(N, JCSystem.CLEAR_ON_RESET);
-        sc = JCSystem.makeTransientByteArray((short) (S_PACK + PACK), JCSystem.CLEAR_ON_RESET);
+        acc = poly;
+        sc = work;
+        so = workOff;
+    }
+
+    private short get(short i) {
+        short p = (short) (i << 1);
+        return (short) ((short) (acc[p] << 8) | (short) (acc[(short) (p + 1)] & 0xFF));
+    }
+
+    private void set(short i, short x) {
+        short p = (short) (i << 1);
+        acc[p] = (byte) (x >> 8);
+        acc[(short) (p + 1)] = (byte) x;
     }
 
     // ------------------------------------------------------------------ arithmetic mod q, without branches
@@ -86,7 +99,7 @@ final class MlKem {
 
     // ------------------------------------------------------------------ NTT
     /** Input up to 2 in size, output up to 2 + 7 * 1756: no sum overflows, so nothing is reduced on the way. */
-    private void ntt(short[] f) {
+    private void ntt() {
         short i = 1;
         for (short len = 128; len >= 2; len >>= 1) {
             for (short start = 0; start < N; start += (short) (len << 1)) {
@@ -94,16 +107,16 @@ final class MlKem {
                 short end = (short) (start + len);
                 for (short j = start; j < end; j++) {
                     short k = (short) (j + len);
-                    short t = mul(f[k], z);
-                    f[k] = (short) (f[j] - t);
-                    f[j] = (short) (f[j] + t);
+                    short t = mul(get(k), z), u = get(j);
+                    set(k, (short) (u - t));
+                    set(j, (short) (u + t));
                 }
             }
         }
     }
 
     /** Input up to 10,536 in size (three mulAdd), output between -1756 and 1756. Also divides out the 13^3 of mulAdd. */
-    private void invNtt(short[] f) {
+    private void invNtt() {
         short i = 127;
         for (short len = 2; len <= 128; len <<= 1) {
             for (short start = 0; start < N; start += (short) (len << 1)) {
@@ -111,13 +124,13 @@ final class MlKem {
                 short end = (short) (start + len);
                 for (short j = start; j < end; j++) {
                     short k = (short) (j + len);
-                    short t = f[j], u = f[k];
-                    f[j] = tame((short) (t + u));
-                    f[k] = mul((short) (u - t), z);
+                    short t = get(j), u = get(k);
+                    set(j, tame((short) (t + u)));
+                    set(k, mul((short) (u - t), z));
                 }
             }
         }
-        for (short j = 0; j < N; j++) f[j] = mul(f[j], NORM);
+        for (short j = 0; j < N; j++) set(j, mul(get(j), NORM));
     }
 
     /** acc[2i, 2i+1] += (a0 + a1 X)(r0 + r1 X) * 13^3 mod (X^2 - gamma_i), r = rHat at base. */
@@ -126,21 +139,23 @@ final class MlKem {
         short r0 = rHat[(short) (base + p)], r1 = rHat[(short) ((short) (base + p) + 1)];
         short g = ZETA[(short) (64 + (short) (i >> 1))];
         if ((short) (i & 1) != 0) g = (short) (-g);                   // i is a public position
-        acc[p] = (short) (acc[p] + (short) (mul(r0, a0) + mul(mul(r1, a1), g)));
-        acc[(short) (p + 1)] = (short) (acc[(short) (p + 1)] + (short) (mul(r1, a0) + mul(r0, a1)));
+        set(p, (short) (get(p) + (short) (mul(r0, a0) + mul(mul(r1, a1), g))));
+        p++;
+        set(p, (short) (get(p) + (short) (mul(r1, a0) + mul(r0, a1))));
     }
 
     // ------------------------------------------------------------------ sampling
-    /** f = CBD(eta = 2) of SHAKE256(r || nonce). */
-    private void noise(byte nonce, short[] f) {
+    /** acc += CBD(eta = 2) of SHAKE256(r || nonce). */
+    private void addNoise(byte nonce) {
         kc.init(Keccak.RATE_256);
-        kc.absorb(sc, S_R, (short) 32);
+        kc.absorb(sc, (short) (so + S_R), (short) 32);
         kc.absorb(nonce);
         kc.pad(Keccak.PAD_SHAKE);
         for (short i = 0; i < N; i += 2) {
             byte b = kc.squeeze();
-            f[i] = cbd(b);
-            f[(short) (i + 1)] = cbd((byte) (b >> 4));
+            set(i, (short) (get(i) + cbd(b)));
+            short k = (short) (i + 1);
+            set(k, (short) (get(k) + cbd((byte) (b >> 4))));
         }
     }
 
@@ -199,30 +214,31 @@ final class MlKem {
         kc.init(Keccak.RATE_256);
         kc.absorb(ek, ekOff, EK_LEN);
         kc.pad(Keccak.PAD_SHA3);
-        kc.squeeze(sc, S_H, (short) 32);
+        kc.squeeze(sc, (short) (so + S_H), (short) 32);
         // (K, r) = SHA3-512(m || H(ek))
         kc.init(Keccak.RATE_SHA3_512);
         kc.absorb(m, mOff, (short) 32);
-        kc.absorb(sc, S_H, (short) 32);
+        kc.absorb(sc, (short) (so + S_H), (short) 32);
         kc.pad(Keccak.PAD_SHA3);
-        kc.squeeze(sc, S_K, (short) 64);
+        kc.squeeze(sc, (short) (so + S_K), (short) 64);
         for (short j = 0; j < K; j++) {
-            noise((byte) j, tmp);
-            ntt(tmp);
+            clear();
+            addNoise((byte) j);
+            ntt();
             short base = (short) (j * N);
-            for (short i = 0; i < N; i++) rHat[(short) (base + i)] = tmp[i];
+            for (short i = 0; i < N; i++) rHat[(short) (base + i)] = get(i);
         }
         // u = invNTT(A^T r) + e1, 10 bits per coefficient
         for (short i = 0; i < K; i++) {
-            clear(acc);
+            clear();
             for (short j = 0; j < K; j++) matrixMulAdd(ek, ekOff, i, j);
-            invNtt(acc);
-            noise((byte) (K + i), tmp);
-            for (short k = 0; k < N; k++) acc[k] = canonical((short) (acc[k] + tmp[k]));
+            invNtt();
+            addNoise((byte) (K + i));
+            for (short k = 0; k < N; k++) set(k, canonical(get(k)));
             pack10(ct, (short) (ctOff + (short) (i * 320)));
         }
         // v = invNTT(t r) + e2 + message, 4 bits per coefficient
-        clear(acc);
+        clear();
         for (short j = 0; j < K; j++) {
             short row = (short) (ekOff + (short) (j * 384)), base = (short) (j * N);
             for (short i = 0; i < 128; i++) {
@@ -230,22 +246,21 @@ final class MlKem {
                 mulAdd(i, coef0(ek, at), coef1(ek, at), base);
             }
         }
-        invNtt(acc);
-        noise((byte) 6, tmp);
+        invNtt();
+        addNoise((byte) 6);
         for (short k = 0; k < N; k++) {
             short bit = (short) ((short) (m[(short) (mOff + (short) (k >> 3))] >> (short) (k & 7)) & 1);
-            acc[k] = canonical((short) ((short) (acc[k] + tmp[k]) + (short) ((short) (-bit) & 1665)));
+            set(k, canonical((short) (get(k) + (short) ((short) (-bit) & 1665))));
         }
         for (short k = 0; k < 128; k++) {
-            sc[(short) (S_PACK + k)] = (byte) (compress(acc[(short) (k << 1)], (short) 4)
-                    | (short) (compress(acc[(short) ((short) (k << 1) + 1)], (short) 4) << 4));
+            sc[(short) ((short) (so + S_PACK) + k)] = (byte) (compress(get((short) (k << 1)), (short) 4)
+                    | (short) (compress(get((short) ((short) (k << 1) + 1)), (short) 4) << 4));
         }
-        Util.arrayCopyNonAtomic(sc, S_PACK, ct, (short) (ctOff + 960), (short) 128);
-        Util.arrayCopyNonAtomic(sc, S_K, ss, ssOff, SS_LEN);
-        clear(acc);
-        clear(tmp);
+        Util.arrayCopyNonAtomic(sc, (short) (so + S_PACK), ct, (short) (ctOff + 960), (short) 128);
+        Util.arrayCopyNonAtomic(sc, (short) (so + S_K), ss, ssOff, SS_LEN);
+        clear();
         for (short i = 0; i < (short) (K * N); i++) rHat[i] = 0;
-        Util.arrayFillNonAtomic(sc, (short) 0, (short) sc.length, (byte) 0);
+        Util.arrayFillNonAtomic(sc, so, WORK_LEN, (byte) 0);
         kc.wipe();
         return true;
     }
@@ -258,25 +273,25 @@ final class MlKem {
         return (short) ((short) ((short) (b[(short) (o + 1)] & 0xFF) >> 4) | (short) ((short) (b[(short) (o + 2)] & 0xFF) << 4));
     }
 
-    /** acc, 10 bits per coefficient (320 bytes), written to ct in two blocks to spare the flash. */
+    /** acc, 10 bits per coefficient (320 bytes), written to ct in four blocks to spare the flash. */
     private void pack10(byte[] ct, short off) {
-        short p = S_PACK;
+        short p = (short) (so + S_PACK), end = (short) (p + PACK);
         for (short k = 0; k < N; k += 4) {
-            short c0 = compress(acc[k], (short) 10), c1 = compress(acc[(short) (k + 1)], (short) 10),
-                    c2 = compress(acc[(short) (k + 2)], (short) 10), c3 = compress(acc[(short) (k + 3)], (short) 10);
+            short c0 = compress(get(k), (short) 10), c1 = compress(get((short) (k + 1)), (short) 10),
+                    c2 = compress(get((short) (k + 2)), (short) 10), c3 = compress(get((short) (k + 3)), (short) 10);
             sc[p++] = (byte) c0;
             sc[p++] = (byte) ((short) (c0 >> 8) | (short) (c1 << 2));
             sc[p++] = (byte) ((short) (c1 >> 6) | (short) (c2 << 4));
             sc[p++] = (byte) ((short) (c2 >> 4) | (short) (c3 << 6));
             sc[p++] = (byte) (c3 >> 2);
-            if (p == (short) (S_PACK + PACK)) {
-                off = Util.arrayCopyNonAtomic(sc, S_PACK, ct, off, PACK);
-                p = S_PACK;
+            if (p == end) {
+                p = (short) (so + S_PACK);
+                off = Util.arrayCopyNonAtomic(sc, p, ct, off, PACK);
             }
         }
     }
 
-    private static void clear(short[] f) {
-        for (short i = 0; i < f.length; i++) f[i] = 0;
+    private void clear() {
+        Util.arrayFillNonAtomic(acc, (short) 0, POLY_LEN, (byte) 0);
     }
 }

@@ -39,11 +39,13 @@ public final class CardProbe {
             {"AES-256 key in RAM", "needed"}, {"Secure random", "needed"}, {"SHA3-256 (native)", "optional (the applet brings its own Keccak)"},
             {"ECDH, plain X coordinate", "needed"}, {"P-256 key pair made on the card, and ECDH with it", "needed"}};
 
-    /** The applet reserves 5,554 bytes of clear-on-reset RAM at install; the rest is for the card's own objects. */
-    static final int RAM_NEEDED = 5_600;
+    /** Clear-on-reset RAM the applet reserves at install (AppletTest counts it). */
+    public static final int RAM_RESERVED = 2_688;
+    /** With the card's own SHA-384 and AES objects, about 250 bytes on a J3R180 (public JCAlgTest results), and a margin. */
+    static final int RAM_NEEDED = 3_100;
 
-    /** Thousand-step loops in one ML-KEM-768 encapsulation: 20.4 million bytecodes against 37,000 for the probe's loop, both counted. */
-    private static final double ML_KEM_THOUSAND_STEPS = 550;
+    /** Thousand-step loops in one ML-KEM-768 encapsulation: about 21 million bytecodes against 37,000 for the probe's loop, both counted. */
+    private static final double ML_KEM_THOUSAND_STEPS = 570;
 
     public static void main(String[] args) throws Exception {
         String target = args.length > 0 ? args[0] : null;

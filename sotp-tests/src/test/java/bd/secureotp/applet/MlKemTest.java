@@ -19,7 +19,7 @@ class MlKemTest {
     @BeforeAll
     static void build() {
         new Simulator();                   // JCSystem needs a card runtime
-        kem = new MlKem();
+        kem = new MlKem(new byte[MlKem.POLY_LEN], new byte[MlKem.WORK_LEN + 9], (short) 9);
     }
 
     @Test

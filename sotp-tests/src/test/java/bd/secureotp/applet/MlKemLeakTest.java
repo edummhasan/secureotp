@@ -168,9 +168,9 @@ class MlKemLeakTest {
     void everySecretTakesTheSameStepsAndTouchesTheSameMemory() throws Exception {
         new Simulator();
         Class<?> c = new Loader(MlKem.class, Keccak.class).loadClass(MlKem.class.getName());
-        Constructor<?> make = c.getDeclaredConstructor();
+        Constructor<?> make = c.getDeclaredConstructor(byte[].class, byte[].class, short.class);
         make.setAccessible(true);
-        Object kem = make.newInstance();
+        Object kem = make.newInstance(new byte[MlKem.POLY_LEN], new byte[MlKem.WORK_LEN], (short) 0);
         Method enc = c.getDeclaredMethod("encapsulate", byte[].class, short.class, byte[].class, short.class, byte[].class, short.class, byte[].class, short.class);
         enc.setAccessible(true);
         for (int key = 0; key < 2; key++) {

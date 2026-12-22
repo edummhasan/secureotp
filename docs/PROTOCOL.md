@@ -174,6 +174,7 @@ it with the platform's pinned key (`WebhookSignature`) and ignores a repeated ev
 from the card secret, with a fresh keystream
 for every write of every record (AES of `index(2) || write count(4) || block(1) || 00*9`). Codes are held in RAM only, at most 16, and are wiped 5 minutes
 (10 by choice) after they arrive.
+An incoming message waits in permanent memory as it came, sealed; what is in it is opened in RAM only.
 
 **The screens are those of v0.5.1, word for word, in English and Bangla** (`sotp-applet/screens/en.txt` and `bn.txt`; `ScreenTexts` turns them into
 the applet's tables). Settings: language, how a code announces itself (ask, open directly, details at once if the

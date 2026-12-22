@@ -715,6 +715,76 @@ class AppletTest {
         assertEquals("এটি আপনার পিন নয়।", s.get(at + 2), "with the setup code asked for here");
     }
 
+    /** RAM for the queue is short: nothing may be dropped where one event brings the most text (Bangla, a long bank name) and an SMS. */
+    @Test
+    void theLongestTextsAllReachTheScreen() {
+        String bank = "Bangladesh Commerce and Industry Bank PL", payee = "ABCDEFGH IJKLMNOP QRSTUV";
+        card = new LabCard("+8801711000001", SIM_ID, List.of(entry(bank, BANK), entry("Demo Wallet", WALLET)));
+        card.user.choose("Settings").choose("Language").choose("বাংলা");
+        card.handset.openSimMenu();
+        setUpBank();
+        // wrong PIN, then the prompt again
+        int at = card.user.screens().size();
+        card.user.choose("কোড দেখুন").type("9999").type("1234");
+        card.deliver(otp(50, "482615", 4_294_967_295L, payee));
+        List<String> s = card.user.screens().subList(at, card.user.screens().size());
+        assertTrue(s.get(s.size() - 1).endsWith("এই কোড কাউকে বলবেন না।"), s.toString());
+        assertEquals(2, s.stream().filter(x -> x.endsWith("কোড দেখতে আপনার SecureOTP পিন দিন।")).count(), s.toString());
+        // the report, its screen and its SMS
+        card.takeMo();
+        card.user.choose("আমি চাইনি");
+        card.deliver(otp(51, "482615", 4_294_967_295L, payee));
+        assertTrue(card.user.lastScreen().endsWith("কোনো কোড কাউকে দেবেন না।"), card.user.lastScreen());
+        assertEquals(Sop.FRAUD_REPORT_LEN, card.takeMo().get(0).length);
+        // the longest text with an SMS
+        card.user.choose("ব্যাংক বা সেবা যোগ করুন").choose(bank);
+        card.handset.openSimMenu();
+        assertTrue(card.user.lastScreen().endsWith("সেটআপ কোড দেবে।"), card.user.lastScreen());
+        assertEquals(1, card.takeMo().size());
+        assertEquals(0, card.user.pendingAnswers());
+    }
+
+    /** Counted on the applet itself. The card's own SHA-384 and AES take about 250 bytes more; the smallest J3R180 has 3,208. */
+    @Test
+    void theAppletReservesNoMoreRamThanTheCardGuideSays() throws Exception {
+        new com.licel.jcardsim.base.Simulator();
+        java.util.Set<Object> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        java.util.ArrayDeque<Object> next = new java.util.ArrayDeque<>(List.of(new SecureOtpApplet()));
+        int bytes = 32;                                                          // the message key, AES-256 in RAM
+        while (!next.isEmpty()) {
+            Object o = next.pop();
+            if (!seen.add(o)) continue;
+            if (o.getClass().isArray()) {
+                if (javacard.framework.JCSystem.isTransient(o) != javacard.framework.JCSystem.NOT_A_TRANSIENT_OBJECT) {
+                    bytes += java.lang.reflect.Array.getLength(o) * (o instanceof short[] ? 2 : 1);
+                }
+                continue;
+            }
+            for (var f : o.getClass().getDeclaredFields()) {
+                if (f.getType().isPrimitive() || java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                f.setAccessible(true);
+                Object x = f.get(o);
+                if (x != null && (x.getClass().isArray() || x.getClass().getPackageName().equals("bd.secureotp.applet"))) next.add(x);
+            }
+        }
+        assertEquals(bd.secureotp.lab.CardProbe.RAM_RESERVED, bytes);
+    }
+
+    /** The key agreement of a setup borrows the memory of the screens: a code already waiting must come through it unharmed. */
+    @Test
+    void aWaitingCodeSurvivesTheSetupOfAnotherBank() {
+        setUpBank();
+        card.user.choose("Later");
+        card.deliver(otp(50, "482615", 125075, "ABC Store"));
+        card.user.type("73918264");
+        deliverKey(WALLET, 1, 9, 5);
+        card.deliver(activate(1, 9, 5, 40, ""));
+        assertEquals(Sop.SLOT_PROOF_LEN, card.takeMo().get(0).length);
+        card.user.choose("Pending requests").choose("Demo Bank payment Tk 1,250.75: waiting for you").choose("Show code").type("1234");
+        card.handset.openSimMenu();
+        assertTrue(card.user.screens().stream().anyMatch(x -> x.contains("482 615") && x.contains("ABC Store")), card.user.screens().toString());
+    }
+
     @Test
     void aFullListOfCodesGoesOnToTheNextScreen() {
         setUpBank();
