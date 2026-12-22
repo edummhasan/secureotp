@@ -13,7 +13,7 @@
   <description>
     Runs the platform on 3 or 5 nodes with Raft consensus written in plain Java (no framework): leader election,
     a replicated and durable log, exactly-once bank requests, at-least-once SMS and webhooks from the leader,
-    automatic fail-over, TCP between nodes, and an HTTP health/status page. Uses only the JDK.
+    automatic fail-over, TCP between nodes, and an HTTP health/status page. Uses the JDK, plus BouncyCastle for post-quantum TLS.
   </description>
 
   <dependencies>
@@ -24,6 +24,16 @@
     <dependency>
       <groupId>bd.secureotp</groupId>
       <artifactId>sotp-platform</artifactId>
+    </dependency>
+    <dependency>
+      <!-- TLS 1.3 with X25519 + ML-KEM-768 between servers; the JDK has it only from release 27 -->
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bctls-jdk18on</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcpkix-jdk18on</artifactId>
+      <scope>test</scope>
     </dependency>
   </dependencies>
 </project>

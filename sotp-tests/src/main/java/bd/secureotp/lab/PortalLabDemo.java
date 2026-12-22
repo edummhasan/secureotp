@@ -22,7 +22,7 @@ public final class PortalLabDemo {
         LabNetwork lab = new LabNetwork();
         DemoBank bank = lab.addBank("demobank", "Demo Bank", 1001);
         bank.addAccount(account, msisdn, DemoBank.IdDocument.PASSPORT);
-        BankPortal portal = new BankPortal(bank, lab.platform, lab.clock);
+        BankPortal portal = new BankPortal(bank, lab.platform, lab.clock).withLabHook();
 
         HandsetUser user = new HandsetUser() {     // a person at the phone
             @Override

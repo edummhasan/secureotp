@@ -1,6 +1,6 @@
 # Roadmap
 
-What the Java code does today, and what is next, in order. Python reference = `reference-python/` (v0.6.0, protocol 2.1).
+What the Java code does today, and what is next, in order. Older entries describe the state at their date.
 
 ## Done (0.6.0, 9 December 2026)
 
@@ -101,21 +101,26 @@ What the Java code does today, and what is next, in order. Python reference = `r
   and unlock at a branch with passport and visa or work permit.
 - `BankPortal`, `PortalServer` (plain JDK), `PortalTest` (8 tests over HTTP), `PortalLabDemo`.
 
+## Done (22 December 2026): red-team review, protocol 3.0, fraud guard
+
+- A red-team review of the whole system: 13 attacks were shown to work on the old version (`RedTeamTest`, `RedTeamInfraTest`). All 13 now
+  fail, and the tests stay as a guard. More weaknesses were found by reading and closed.
+- **Protocol 3.0** ([PROTOCOL.md](PROTOCOL.md)) replaces 2.1: ML-KEM-768 on the SIM, ML-DSA-65 signatures, no elliptic curves in any
+  message, and a key per bank that the platform does not have. SIMs set up with 2.x must be set up again.
+- **Servers**: hybrid post-quantum TLS or no start, signed webhooks, log always encrypted with a key from the HSM, limits everywhere.
+- **`sotp-guard`**: fraud guard in plain Java, trained on made-up data so far.
+- The Python reference stays at 2.1 as history.
+
 ## Next, in order
 
-1. **Post-quantum follow-ups** (docs/SECURITY_PQ_AI.md section 3): hybrid ML-KEM TLS for the bank API, LMS for
-   the catalog root, fixed-length padding.
-2. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu
-   "Add a bank or service", the SMS keyword route, settings for alert style, screen time and code format,
-   Bangla screens (#20).
-3. **Tier 2a on real cards** (docs/LAB_SETUP.md): measure #18 (open a code in under 1 s) and #19 (P-256 point
-   multiplication) on 3 card models. If #19 fails, store the two public keys per slot (130 bytes).
-4. **Toolkit shell on a card**: build `ant cap` against the official `uicc.toolkit` exports, run tier 2b (it already
-   runs in the toolkit simulator).
-5. **Production hardening of the applet**: take the trust anchor and catalog from install parameters, remove the
-   lab personalisation APDU, use transient EC keys where the card offers them, a timer per code.
-6. **Platform as a service**: REST API for banks with mutual TLS, a database for the slot directory, webhooks over
-   HTTPS.
+1. **Real cards** (docs/LAB_SETUP.md, tier 2a): `CardProbe`, then `CardBenchmark`, on 3 card models. This decides whether ML-KEM in the
+   applet is fast and small enough (#18).
+2. **Outside review** of the applet's ML-KEM code (side channels) and of protocol 3.0.
+3. **Guard on real history**: a bank trains it on its own payments and lets it watch silently first.
+4. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu, the SMS keyword route, settings for alert
+   style, screen time and code format, Bangla screens (#20).
+5. **Toolkit shell on a card**: build `ant cap` against the official `uicc.toolkit` exports, run tier 2b.
+6. **Personalisation** through the card issuer's secure channel, and a sealing service inside the HSM.
 7. **Tier 3** private network, after BTRC permission.
 
 ## Not settled on paper (gates)

@@ -92,6 +92,9 @@ class HandoverTest {
         assertFalse(bank.limited(ACCOUNT), "an approved move needs no cooling-off");
         assertEquals(4, oldSub.card().state(0)[0], "the old SIM dropped the bank (REVOKED)");
 
+        // A scammer on the phone can talk someone into approving a move, so the guard has the bank ask once more before the first big payment.
+        assertThrows(DemoBank.StepUpRequired.class, () -> bank.sendOtp(ACCOUNT, 9101, 2_000_000, "ABC Store"));
+        bank.confirmedWithCustomer(ACCOUNT, 9101);
         String code = showCode(newUser, NEW_PIN, 9101, 2_000_000);
         assertTrue(bank.verifyEnteredOtp(9101, code), "codes now come to the new SIM");
     }

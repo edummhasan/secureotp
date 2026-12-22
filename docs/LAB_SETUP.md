@@ -4,28 +4,28 @@ You have no operator network, so the work climbs these tiers. Each keeps the pre
 
 | Tier | Runs | Hardware | Status | Exit test |
 |---|---|---|---|---|
-| 0 | Python reference (`reference-python/`) | laptop | done (v0.6.0, protocol 2.1, 109 tests) | `pytest` |
+| 0 | Python reference (`reference-python/`) | laptop | history (protocol 2.1) | `pytest` |
 | 1 | Java applet in jCardSim, platform, bank, SMPP SMSC sim | laptop | **done** (34 tests) | `mvn install` |
 | 1b | Same journeys over a real GSM core: OsmoMSC, OsmoBSC, virtual BTS, OsmocomBB phones (docs/FIELD_LAB.md) | laptop or Docker | **done** (2 journeys) | `VirtualGsmTest` |
 | 1c | The SIM Toolkit applet (uicc.toolkit shell) in a simulated UICC, on all journeys, also over 1b (docs/STK_SIMULATOR.md) | laptop | **done** | `-Dsotp.card=uicc` |
-| 2a | Lab CAP on a Java Card over a USB reader | Java Card 3.0.5 with P-256 + reader | next | applet tests pass on the card |
+| 2a | Lab CAP on a Java Card over a USB reader | Java Card 3.0.5 with SHA-384 and AES-256, about 5 KB of free RAM + reader | next | applet tests pass on the card |
 | 2b | SIM CAP (toolkit shell) on a programmable USIM | test USIM + reader | after 2a | ENVELOPE / FETCH flow on the card |
 | 3 | Private 2G network in a shielded box | SDR or small BTS, RF shield box, phones | needs BTRC permission | real SMS-PP to a phone, STK screens |
 | 4 | Operator staging, then pilot | operator lab | needs an operator | operator acceptance |
 
 ## Tier 2a: the applet on a real card, over a cable
 
-1. **Buy**: two or three Java Card 3.0.5 cards with ECC P-256 and `ALG_EC_SVDP_DH_PLAIN_XY` (open issue #19)
+1. **Buy**: two or three Java Card 3.0.5 cards with SHA-384 and AES-256, about 5 KB of free RAM,
    and known GlobalPlatform keys (developer cards, for example NXP JCOP4 J3R180 or similar), and any CCID USB
-   reader. Ask the seller to confirm P-256 point multiplication.
+   reader. Ask the seller about SHA-384 and free RAM. Elliptic curves are no longer needed.
 2. **Install**: [GlobalPlatformPro](https://github.com/martinpaljak/GlobalPlatformPro) (`gp.jar`).
 3. **Build and load**: in `sotp-applet/`, `ant lab-cap`, then
    `java -jar gp.jar --install build/SecureOtpLab.cap` (add `--key` if the card's keys are not the default).
 4. **Check the card first**: load `SotpProbe.cap` (`ant probe-cap`) and run `CardProbe` (docs/FIELD_LAB.md part B):
-   algorithms, P-256 correctness (#19), memory and timing.
+   algorithms, correct answers, memory and timing.
 5. **Run**: add `-Dsotp.card=pcsc` to any journey test or demo; the first SIM is then the real card
    (docs/FIELD_LAB.md part C).
-6. **Measure** open issue #18 with `CardBenchmark -Dsotp.card=pcsc` (target under 1 s) on each card model.
+6. **Measure** open issue #18 with `CardBenchmark -Dsotp.card=pcsc` (a code under 1 s; the ML-KEM step at setup under 30 s) on each card model.
 
 ## Tier 2b: the SIM toolkit version
 
@@ -41,22 +41,23 @@ A cable proves the applet; it does not prove that a phone hands SMS-PP to the SI
 
 ## Platform HSM: SoftHSM2
 
-The platform's only key is the root key that signs the bank catalog. `Pkcs11Hsm` uses the JDK's SunPKCS11
-provider, so the lab can use SoftHSM2 and production a network HSM with no code change.
+The platform has one master key. Everything else is derived from it: the SIM keys, the ML-DSA-65 signing key and the key of the
+cluster's log. `Pkcs11Hsm` uses the JDK's SunPKCS11 provider, so the lab can use SoftHSM2 and production a network HSM with no
+code change.
 
 On Ubuntu/WSL:
 
 ```
-sudo apt install softhsm2 opensc
+sudo apt install softhsm2
 softhsm2-util --init-token --free --label sotp --pin 1234 --so-pin 5678
-pkcs11-tool --module /usr/lib/softhsm/libsofthsm2.so --login --pin 1234 --keypairgen --key-type EC:prime256v1 --label root --id 01
+java -cp <classpath> bd.secureotp.cluster.ClusterNodeMain --pkcs11 /usr/lib/softhsm/libsofthsm2.so:0:1234:master --create-master
 ```
 
-SunPKCS11 needs a certificate next to the key to list it in a KeyStore: create a self-signed one with
-`keytool -genkeypair -keystore NONE -storetype PKCS11 ...` (or `openssl req` with the pkcs11 engine). Then
-`new Pkcs11Hsm("/usr/lib/softhsm/libsofthsm2.so", 0, "1234", "root")` replaces `SoftHsm` in `LabNetwork`.
-`Pkcs11HsmTest` does exactly this against SoftHSM2 on every push (GitHub Actions, `.github/workflows/build.yml`);
-locally it runs when `SOFTHSM2_LIB` points at `libsofthsm2.so` and a token `sotp` with PIN 1234 exists, and is skipped otherwise.
+Create the master **once**, and back it up the way the HSM's maker describes: without it every SIM must be replaced. A node that does not find
+the key stops with an error; it never makes a new one by itself. In Java,
+`new Pkcs11Hsm("/usr/lib/softhsm/libsofthsm2.so", 0, "1234".toCharArray(), "master")` replaces `SoftHsm` in `LabNetwork`.
+`Pkcs11HsmTest` does this against SoftHSM2 on every push; locally it runs when `SOFTHSM2_LIB` points at `libsofthsm2.so` and a token `sotp`
+with PIN 1234 exists, and is skipped otherwise.
 
 ## Tier 3: private 2G network
 
@@ -70,7 +71,7 @@ the lowest power, or a cabled setup with attenuators, and get written approval b
 ## Rules
 
 - Development keys (every key in `testvectors/`, and the lab card secrets) never go to production.
-- SPI 00 00 (no OTA security) and the lab personalisation APDU (INS 20, which can set the card secret) only on
+- SPI 00 00 (no OTA security) and the lab commands (`Lab.ENABLED`, which `ant cap` switches off) only on
   lab cards.
 - Fictional banks, accounts and numbers only.
 - The repository stays private until the patent application is filed.

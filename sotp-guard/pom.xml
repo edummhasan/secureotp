@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>bd.secureotp</groupId>
+    <artifactId>secureotp-parent</artifactId>
+    <version>0.6.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>sotp-guard</artifactId>
+  <name>SecureOTP guard: fraud detection</name>
+  <description>
+    AI fraud detection for a bank's side of SecureOTP: an isolation forest plus fixed rules, in plain Java with no
+    libraries. Runs inside the bank; no customer data leaves it. It can only make a decision stricter.
+  </description>
+</project>

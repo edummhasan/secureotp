@@ -12,7 +12,7 @@
   <name>SecureOTP mock bank</name>
   <description>
     A fictional bank: verifies its customer, issues the 6-digit setup code, signs activations, checks the SIM's
-    setup proof, seals OTPs end to end to the SIM's public key, and checks entered codes (TTL, single use, 3 tries).
+    setup proof, seals OTPs with the key only it and the SIM have, and checks entered codes (TTL, single use, 3 tries).
   </description>
 
   <dependencies>
@@ -23,6 +23,10 @@
     <dependency>
       <groupId>bd.secureotp</groupId>
       <artifactId>sotp-platform</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-guard</artifactId>
     </dependency>
   </dependencies>
 </project>

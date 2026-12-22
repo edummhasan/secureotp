@@ -111,19 +111,18 @@ class EndToEndTest {
 
     @Test
     void bankRejectsKeysSwappedByThePlatform() {
-        // The SIM's proof binds both public keys and needs the setup code: swapped keys fail the bank's check.
-        SotpCrypto.KeyPair sign = SotpCrypto.KeyPair.generate(), box = SotpCrypto.KeyPair.generate();
-        byte[] simId = Sop.simIdFromIccid("8988011234567890123");
-        byte[] psk = SotpCrypto.slotPsk(new byte[32], 1001, 1);
-        byte[] k = SotpCrypto.slotProofKey3(SotpCrypto.ecdh(box.d(), bank.publicKey()), psk, "123456");
-        byte[] tag = SotpCrypto.proof3(k, Sop.slotProofMessage(simId, 1001, 1, sign.pub(), box.pub()));
-        assertTrue(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123456", psk));
-        byte[] attackerBox = SotpCrypto.KeyPair.generate().pub();
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), attackerBox, tag, "123456", psk));
-        assertFalse(bank.checkSetupProof(simId, 1, SotpCrypto.KeyPair.generate().pub(), box.pub(), tag, "123456", psk));
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123457", psk));
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123456", SotpCrypto.slotPsk(new byte[32], 1001, 2)),
-                "hybrid: without the slot's pre-shared key the proof does not check");
+        // The SIM's proof covers its ML-KEM ciphertext and needs the setup code: anything swapped on the way fails the bank's check.
+        byte[] simId = Sop.simIdFromIccid("8988011234567890123"), bankKem = SotpCrypto.kemPubOf(bank.publicKey());
+        byte[] slotKey = SotpCrypto.slotPsk(new byte[32], 1001, 1);
+        byte[][] kem = SotpCrypto.encapsulate(bankKem, SotpCrypto.random(32));
+        byte[] k = SotpCrypto.bankKey(kem[0], slotKey, simId, 1001, 1, bankKem, kem[1]);
+        byte[] tag = SotpCrypto.slotProof(k, "123456", simId, 1001, 1, kem[1]);
+        assertArrayEquals(k, bank.openSetup(simId, 1, kem[1], tag, "123456", slotKey));
+        byte[] attackers = SotpCrypto.encapsulate(bankKem, SotpCrypto.random(32))[1];
+        assertNull(bank.openSetup(simId, 1, attackers, tag, "123456", slotKey), "another ciphertext");
+        assertNull(bank.openSetup(simId, 1, kem[1], tag, "123457", slotKey), "another setup code");
+        assertNull(bank.openSetup(simId, 2, kem[1], tag, "123456", slotKey), "another key version");
+        assertNull(bank.openSetup(simId, 1, kem[1], tag, "123456", SotpCrypto.slotPsk(new byte[32], 1001, 2)), "without the SIM's own key");
     }
 
     @Test

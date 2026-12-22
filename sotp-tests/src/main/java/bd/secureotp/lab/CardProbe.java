@@ -1,6 +1,5 @@
 package bd.secureotp.lab;
 
-import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,8 +26,8 @@ import bd.secureotp.smppsim.PcscChannel;
  *   java ... bd.secureotp.lab.CardProbe Identiv      the reader whose name contains "Identiv"
  *   java ... bd.secureotp.lab.CardProbe jcardsim     the simulator (to see what a report looks like)
  * </pre>
- * It checks every algorithm the SecureOTP applet uses, checks P-256 key agreement against BouncyCastle (open
- * issue #19), reads free memory, and times the operations behind opening a code (open issue #18). The report is
+ * It checks every algorithm the SecureOTP applet uses, checks SHA-384 and AES-256 answers against the JDK, reads free
+ * memory, and times the operations behind opening a code and behind setting up a bank (open issue #18). The report is
  * printed and written to card-report-*.md in the working directory.
  */
 public final class CardProbe {
@@ -36,12 +35,11 @@ public final class CardProbe {
 
     /** Must match SotpProbeApplet.algs() order. Needed = the SecureOTP applet cannot run without it. */
     static final String[][] ALGS = {
-            {"SHA-256", "needed"}, {"SHA-384", "needed (hybrid 2.1)"}, {"SHA-512", "optional"},
-            {"AES-128 ECB (also used for AES-256 with a 256-bit key)", "needed"}, {"AES-256 key", "needed (hybrid 2.1)"},
-            {"AES-256 transient key", "needed"}, {"EC P-256 private key", "needed"}, {"EC P-256 key pair generation", "needed"},
-            {"ECDH plain (X only)", "needed"}, {"ECDH plain XY (issue #19)", "needed, or store 2 public keys per slot"},
-            {"ECDSA with SHA-256", "needed"}, {"Secure random", "needed"}, {"HMAC-SHA-256 (native)", "optional (applet builds HMAC itself)"},
-            {"EC private key, transient (deselect)", "optional, spares EEPROM writes"}, {"AES-CMAC-128", "optional"}};
+            {"SHA-384", "needed"}, {"AES-128 block cipher, ECB (also used with a 256-bit key)", "needed"}, {"AES-256 key", "needed"},
+            {"AES-256 key in RAM", "needed"}, {"Secure random", "needed"}, {"SHA3-256 (native)", "optional (the applet brings its own Keccak)"}};
+
+    /** 16-bit steps in one ML-KEM-768 encapsulation: about 45 Keccak permutations of 24 rounds, about 300 steps each. */
+    private static final double ML_KEM_THOUSAND_STEPS = 330;
 
     public static void main(String[] args) throws Exception {
         String target = args.length > 0 ? args[0] : null;
@@ -79,8 +77,8 @@ public final class CardProbe {
         r.append(String.format("- Java Card version: %d.%d%s%n", ver >> 8, ver & 0xFF,
                 ver >= 0x0305 || simulator ? "" : "  **(SecureOTP needs 3.0.5)**"));
         if (ver < 0x0305 && !simulator) problems++;
-        r.append(String.format("- Free persistent memory: %,d bytes (the SecureOTP CAP is about 48 KB plus about 12 KB of data)%n", Hex.readU32(info, 2)));
-        r.append(String.format("- Free transient memory: %,d bytes clear-on-reset, %,d bytes clear-on-deselect (the applet needs about 2.5 KB)%n%n",
+        r.append(String.format("- Free persistent memory: %,d bytes (the SecureOTP CAP is about 54 KB plus about 25 KB of tables and data)%n", Hex.readU32(info, 2)));
+        r.append(String.format("- Free transient memory: %,d bytes clear-on-reset, %,d bytes clear-on-deselect (the applet needs about 5 KB)%n%n",
                 Hex.readU32(info, 6), Hex.readU32(info, 10)));
 
         byte[] algs = ok(card.transmit(apdu(0x02, 0, 0, null)), "ALGS");
@@ -91,58 +89,34 @@ public final class CardProbe {
             r.append("| ").append(ALGS[i][0]).append(" | ").append(res).append(" | ").append(ALGS[i][1]).append(" |\n");
         }
 
-        r.append("\n## Correctness against BouncyCastle (issue #19)\n\n");
-        for (int xy = 1; xy >= 0; xy--) {
-            String what = xy == 1 ? "ECDH plain XY" : "ECDH plain (X)";
-            if (algs[xy == 1 ? 9 : 8] != 0) {
-                r.append("- ").append(what).append(": skipped (not supported)\n");
-                continue;
-            }
-            SotpCrypto.KeyPair host = SotpCrypto.KeyPair.generate();
-            byte[] resp = ok(card.transmit(apdu(0x03, xy, 0, host.pub())), "ECDH");
-            byte[] cardPub = Hex.slice(resp, 0, 65);
-            byte[] secret = Hex.slice(resp, 65, resp.length);
-            org.bouncycastle.math.ec.ECPoint s = SotpCrypto.decodePoint(cardPub).multiply(host.d()).normalize();
-            byte[] expected = xy == 1 ? s.getEncoded(false) : SotpCrypto.ecdh(host.d(), cardPub);
-            boolean match = java.util.Arrays.equals(secret, expected)
-                    || xy == 1 && secret.length == 64 && java.util.Arrays.equals(secret, Hex.slice(expected, 1, 65));
-            if (!match) problems++;
-            r.append("- ").append(what).append(": ").append(match ? "correct" : "**WRONG** (card " + Hex.encode(secret) + ")")
-                    .append(xy == 1 && match ? " (" + secret.length + "-byte output)" : "").append('\n');
-        }
-        if (algs[10] == 0) {
-            byte[] msg = "SecureOTP probe".getBytes(StandardCharsets.US_ASCII);
-            byte[] resp = ok(card.transmit(apdu(0x04, 0, 0, msg)), "SIGN");
-            boolean good = SotpCrypto.verify(Hex.slice(resp, 0, 65), msg, derToRaw(Hex.slice(resp, 65, resp.length)));
-            if (!good) problems++;
-            r.append("- ECDSA-SHA256 signature: ").append(good ? "verifies" : "**does not verify**").append('\n');
+        r.append("\n## Correctness\n\n");
+        byte[] msg = "SecureOTP probe".getBytes(StandardCharsets.US_ASCII);
+        if (algs[0] == 0) problems += check(r, "SHA-384", ok(card.transmit(apdu(0x03, 0, 0, msg)), "SHA384"), SotpCrypto.sha384(msg));
+        if (algs[1] == 0 && algs[3] == 0) {
+            byte[] key = SotpCrypto.random(32), block = SotpCrypto.random(16);
+            problems += check(r, "AES-256", ok(card.transmit(apdu(0x04, 0, 0, Hex.concat(key, block))), "AES256"), aes(key, block));
         }
 
         r.append("\n## Timing (issue #18)\n\nEach operation repeated on the card in one APDU; the APDU round trip is subtracted.\n\n");
         r.append("| Operation | ms per operation |\n|---|---|\n");
         double base = time(() -> card.transmit(apdu(0x05, 3, 0, null)), 5);
-        String[] ops = {"ECDH plain XY", "ECDH plain (X)", "ECDSA sign", "SHA-256, 128 bytes", "AES-256, 128 bytes", "P-256 key pair"};
-        int[] reps = {5, 5, 5, 20, 20, 3};
-        int[] need = {9, 8, 10, 0, 3, 7};
-        double[] msOf = new double[ops.length];
+        String[] ops = {"SHA-384, 128 bytes", "AES-256, 128 bytes", "1,000 16-bit steps in RAM"};
+        int[] reps = {20, 20, 2}, need = {0, 3, 4};
+        double[] ms = new double[ops.length];
         for (int op = 0; op < ops.length; op++) {
             if (algs[need[op]] != 0) {
                 r.append("| ").append(ops[op]).append(" | not supported |\n");
                 continue;
             }
             final int o = op, n = reps[op];
-            double ms = (time(() -> card.transmit(apdu(0x05, o, n, null)), 3) - base) / n;
-            msOf[op] = Math.max(ms, 0);
-            r.append(String.format("| %s | %.1f |%n", ops[op], Math.max(ms, 0)));
+            ms[op] = Math.max((time(() -> card.transmit(apdu(0x05, o, n, null)), 3) - base) / n, 0);
+            r.append(String.format("| %s | %.1f |%n", ops[op], ms[op]));
         }
-        if (algs[9] == 0) {
-            // Rough: opening a sealed code costs about 2 P-256 point multiplications (slot key, box ECDH) plus a few
-            // hash and AES blocks. CardBenchmark measures the real applet.
-            double estimate = 2 * msOf[0] + 6 * msOf[3] + 2 * msOf[4];
-            r.append(String.format("%nRough estimate for opening a sealed code: %.0f ms of card time (target under 1,000 ms). "
-                    + "CardBenchmark measures it on the real SecureOTP applet.%n", estimate));
-            if (estimate > 1000) problems++;
-        }
+        // Rough: a code costs 2 HMACs (about 8 SHA-384 blocks) and about 12 AES blocks; a setup is dominated by ML-KEM.
+        double open = 8 * ms[0] + 2 * ms[1], setup = ML_KEM_THOUSAND_STEPS * ms[2] / 1000;
+        r.append(String.format("%nRough estimates: opening a sealed code %.0f ms of card time (target under 1,000 ms); the ML-KEM step when a bank is "
+                + "set up, once per bank, %.0f s (target under 30 s). CardBenchmark measures both on the real applet.%n", open, setup));
+        if (open > 1000 || setup > 30) problems++;
 
         r.append("\n## Verdict\n\n").append(problems == 0
                 ? "No problem found: load SecureOtpLab.cap and run CardBenchmark and the journeys (-Dsotp.card=pcsc).\n"
@@ -173,16 +147,19 @@ public final class CardProbe {
         return t[runs / 2];
     }
 
-    /** DER ECDSA signature to raw r||s. */
-    static byte[] derToRaw(byte[] der) {
-        int p = 2;
-        if ((der[1] & 0x80) != 0) p += der[1] & 0x7F;
-        int rl = der[p + 1];
-        BigInteger rr = new BigInteger(1, Hex.slice(der, p + 2, p + 2 + rl));
-        p = p + 2 + rl;
-        int sl = der[p + 1];
-        BigInteger ss = new BigInteger(1, Hex.slice(der, p + 2, p + 2 + sl));
-        return Hex.concat(org.bouncycastle.util.BigIntegers.asUnsignedByteArray(32, rr),
-                org.bouncycastle.util.BigIntegers.asUnsignedByteArray(32, ss));
+    private static int check(StringBuilder r, String what, byte[] card, byte[] expected) {
+        boolean good = java.util.Arrays.equals(card, expected);
+        r.append("- ").append(what).append(": ").append(good ? "correct" : "**WRONG** (card " + Hex.encode(card) + ")").append('\n');
+        return good ? 0 : 1;
+    }
+
+    private static byte[] aes(byte[] key, byte[] block) {
+        try {
+            javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/ECB/NoPadding");
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(key, "AES"));
+            return c.doFinal(block);
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

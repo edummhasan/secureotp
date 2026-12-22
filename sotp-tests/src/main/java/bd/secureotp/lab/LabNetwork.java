@@ -31,6 +31,7 @@ public final class LabNetwork implements AutoCloseable {
     public final SmppSmscServer smscServer;
     public final SmppGateway gateway;
     public final Platform platform;
+    private final Hsm hsm;
     private final List<Handset> handsets = new ArrayList<>();
 
     public LabNetwork() throws Exception {
@@ -38,6 +39,7 @@ public final class LabNetwork implements AutoCloseable {
     }
 
     public LabNetwork(Hsm hsm) throws Exception {
+        this.hsm = hsm;
         int port;
         try (ServerSocket s = new ServerSocket(0)) {
             port = s.getLocalPort();
@@ -62,7 +64,7 @@ public final class LabNetwork implements AutoCloseable {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
         SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : Cards.virtual(), simId,
-                platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
+                hsm.simPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         smsc.attach(h);
         platform.provisionSim(msisdn, simId);
@@ -79,6 +81,11 @@ public final class LabNetwork implements AutoCloseable {
     }
 
     public record Subscriber(String msisdn, SimCard card, Handset handset) {}
+
+    /** The key the operator's personalisation system loads into this SIM (and what a platform insider could get hold of). */
+    public byte[] simPsk(byte[] simId) {
+        return hsm.simPsk(simId);
+    }
 
     /** Time passes for everyone: platform and bank clocks, and every phone's SIM timer. */
     public void advance(int seconds) {

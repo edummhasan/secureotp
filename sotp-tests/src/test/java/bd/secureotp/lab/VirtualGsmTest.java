@@ -97,8 +97,8 @@ class VirtualGsmTest {
             }
         }
         assertTrue(sawData && sawText && sawCpi);
-        // The setup proof is 2 concatenated MO SMS from the SIM, reassembled by the platform after the MSC's SMPP deliver_sm.
-        assertTrue(lab.moSeen.stream().map(Tpdu::parseSubmit).anyMatch(s -> s.concat() != null && s.concat()[1] == 2));
+        // The setup proof (with the ML-KEM ciphertext) is 9 concatenated MO SMS from the SIM, reassembled by the platform after the MSC's SMPP deliver_sm.
+        assertTrue(lab.moSeen.stream().map(Tpdu::parseSubmit).anyMatch(s -> s.concat() != null && s.concat()[1] == 9));
         assertTrue(lab.moSeen.stream().map(Tpdu::parseSubmit).allMatch(s -> FieldLab.SHORT_CODE.equals(s.destination())));
     }
 

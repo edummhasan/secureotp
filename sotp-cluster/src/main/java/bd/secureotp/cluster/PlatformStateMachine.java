@@ -12,7 +12,6 @@ import bd.secureotp.cluster.raft.StateMachine;
 import bd.secureotp.platform.Hsm;
 import bd.secureotp.platform.Platform;
 import bd.secureotp.platform.SmsGateway;
-import bd.secureotp.protocol.Sop;
 import bd.secureotp.protocol.Tpdu;
 
 /**
@@ -142,7 +141,7 @@ final class PlatformStateMachine implements StateMachine {
     public byte[] snapshot() {
         Codec.Out out = new Codec.Out();
         try {
-            out.i32(1).i64(clock.replicatedMillis());
+            out.i32(2).i64(clock.replicatedMillis());
             platform.writeState(out.stream());
             out.i32(seen.size());
             for (Map.Entry<String, Map<Long, Object>> c : seen.entrySet()) {
@@ -167,7 +166,7 @@ final class PlatformStateMachine implements StateMachine {
     @Override
     public void restore(long index, byte[] data) {
         Codec.In in = new Codec.In(data);
-        if (in.i32() != 1) throw new IllegalArgumentException("unsupported snapshot version");
+        if (in.i32() != 2) throw new IllegalArgumentException("unsupported snapshot version");
         clock.set(in.i64());
         try {
             platform.readState(in.stream(), this::captureFor);
@@ -261,34 +260,21 @@ final class PlatformStateMachine implements StateMachine {
             }
             case ROOT_PUB -> out.bytes(platform.rootPublicKey());
             case PROVISION_SIM -> platform.provisionSim(in.str(), in.bytes());
-            case PERSO_PSK -> out.bytes(platform.personalisationPsk(in.bytes()));
+            case OWNS_SERVICE -> out.bool(platform.ownsService(in.str(), in.i64()));
             case CURRENT_SIM -> out.bytes(platform.currentSim(in.str()));
             case START_REGISTRATION -> out.i64(platform.startRegistration(in.str(), in.str(), in.i64(), in.str()));
-            case ACTIVATION_TO_SIGN -> out.bytes(platform.activationToSign(in.i64(), in.str(), in.i32()));
-            case REGISTRATION_SIM -> out.bytes(platform.registrationSim(in.i64()));
+            case ACTIVATION_TO_SIGN -> out.bytes(platform.activationToSign(in.str(), in.i64(), in.str(), in.i32()));
+            case REGISTRATION_SIM -> out.bytes(platform.registrationSim(in.str(), in.i64()));
             case INSTITUTION_CONFIRM -> platform.institutionConfirm(in.str(), in.i64(), in.bytes(), in.str(), in.i32());
-            case CONFIRM_SLOT_MSISDN -> out.str(platform.confirmSlot(in.str(), in.str(), in.i64()).name());
-            case CONFIRM_SLOT_SIM -> out.str(platform.confirmSlot(in.str(), in.bytes(), in.i64()).name());
+            case CONFIRM_SLOT_MSISDN -> out.str(platform.confirmSlot(in.str(), in.str(), in.i64(), in.bytes()).name());
+            case CONFIRM_SLOT_SIM -> out.str(platform.confirmSlot(in.str(), in.bytes(), in.i64(), in.bytes()).name());
             case REJECT_SLOT_MSISDN -> platform.rejectSlot(in.str(), in.str(), in.i64());
             case REJECT_SLOT_SIM -> platform.rejectSlot(in.str(), in.bytes(), in.i64());
             case CONFIRM_ENDPOINT_CHANGE -> platform.confirmEndpointChange(in.str(), in.bytes(), in.i64());
-            case PREPARE_OTP -> {
-                Platform.Ticket t = platform.prepareOtp(in.str(), in.str(), in.i64());
-                out.i64(t.id()).bytes(t.header()).bytes(t.boxPub());
-            }
+            case PREPARE_OTP -> ticket(out, platform.prepareOtp(in.str(), in.str(), in.i64()));
+            case PREPARE_UNLOCK -> ticket(out, platform.prepareUnlock(in.str(), in.str(), in.i64()));
             case DELIVER_PREPARED -> platform.deliverPrepared(in.str(), in.i64(), in.bytes());
-            case SEAL_PREPARED -> platform.sealPrepared(in.str(), in.i64(), in.bytes());
-            case SEND_OTP -> {
-                String sender = in.str(), msisdn = in.str();
-                long sid = in.i64();
-                platform.sendOtp(sender, msisdn, sid, new Sop.OtpBody(in.str(), in.i32(), in.i64(), in.str(), in.i64()));
-            }
             case REVOKE -> platform.revoke(in.str(), in.str(), in.i64());
-            case UNLOCK_TO_SIGN -> {
-                Object[] u = platform.unlockToSign(in.str(), in.str(), in.i64());
-                out.i64((Long) u[0]).bytes((byte[]) u[1]);
-            }
-            case SEND_UNLOCK -> platform.sendUnlock(in.str(), in.str(), in.i64(), in.i64(), in.bytes());
             case SEND_INBOX_TEXT -> platform.sendInboxText(in.str(), in.str(), in.str());
             case SLOT_STATE_MSISDN -> {
                 Platform.SlotState s = platform.slotState(in.str(), in.i64());
@@ -304,6 +290,10 @@ final class PlatformStateMachine implements StateMachine {
             default -> throw new IllegalArgumentException("unsupported operation " + op);
         }
         return out.done();
+    }
+
+    private static void ticket(Codec.Out out, Platform.Ticket t) {
+        out.i64(t.id()).bytes(t.header()).bytes(t.keyHash());
     }
 
     private Platform.Webhook captureFor(String sender) {

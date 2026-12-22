@@ -23,7 +23,7 @@ import javacard.framework.AID;
  * One SIM with the SecureOTP applet in jCardSim, in a virtual handset. MO messages the card sends are collected
  * (reassembled from concatenated SMS) instead of going to a network.
  */
-public final class LabCard {
+public class LabCard {
     public static final String AID_HEX = "F0534F545001";
     public static final String SHORT_CODE = "16999";
 
@@ -35,8 +35,8 @@ public final class LabCard {
     private final Map<Integer, byte[][]> parts = new HashMap<>();
     private long otaCounter = 1;
 
-    /** Installs and personalises a card. cardSecret null = keep the card's own random secret. */
-    public LabCard(String msisdn, byte[] simId, byte[] cardSecret, byte[] simPsk, SotpCrypto.KeyPair root, List<Sop.CatalogEntry> catalog) {
+    /** Installs and personalises a card. */
+    public LabCard(String msisdn, byte[] simId, byte[] simPsk, List<Sop.CatalogEntry> catalog) {
         this.simId = simId;
         AID aid = AIDUtil.create(AID_HEX);
         // GlobalPlatform-style install parameters: AID length || AID || control info (none) || applet data (none)
@@ -45,17 +45,20 @@ public final class LabCard {
         sim.installApplet(aid, SecureOtpApplet.class, params, (short) 0, (byte) params.length);
         sim.selectApplet(aid);
         put(1, simId);
-        put(2, root.pub());
         put(3, Tpdu.encodeAddress(SHORT_CODE));
-        if (cardSecret != null) put(4, cardSecret);
         put(7, simPsk);
         byte[] cat = Sop.encodeCatalog(catalog);
         for (int i = 0, chunk = 0; i < cat.length; i += 200, chunk++) {
             put(5, chunk, Hex.slice(cat, i, Math.min(cat.length, i + 200)));
         }
-        put(6, SotpCrypto.sign(root.d(), Sop.catalogSigningMessage(cat)));
+        put(6, catalogMac(simPsk, cat));
         handset = new Handset(msisdn, this::transmit, user);
         handset.connect(this::onMo);
+    }
+
+    /** What the personalisation system computes after checking the platform's signature on the catalog. */
+    byte[] catalogMac(byte[] psk, byte[] cat) {
+        return SotpCrypto.catalogMac(psk, cat);
     }
 
     public byte[] transmit(byte[] apdu) {

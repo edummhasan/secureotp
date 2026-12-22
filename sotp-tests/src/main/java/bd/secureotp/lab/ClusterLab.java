@@ -127,7 +127,7 @@ public final class ClusterLab implements AutoCloseable {
         }
     }
 
-    /** The HTTPS/JSON bank API (plain HTTP in the lab), served by one node. */
+    /** The HTTPS/JSON bank API (plain HTTP on loopback in the lab), served by one node. */
     public BankApiServer bankApi(String nodeId, Map<String, String> senderByKey) throws Exception {
         ClusterNode n = nodes.get(nodeId);
         BankApiServer s = new BankApiServer(n.localClient(webhooks), senderByKey, new InetSocketAddress("127.0.0.1", 0), null, n.metrics());
@@ -169,7 +169,7 @@ public final class ClusterLab implements AutoCloseable {
     public LabNetwork.Subscriber addSubscriber(String msisdn, String iccid, HandsetUser user) {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
-        SimCard card = new SimCard(simId, platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
+        SimCard card = new SimCard(simId, SoftHsm.fromLabSeed(labSeed).simPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         smsc.attach(h);
         platform.provisionSim(msisdn, simId);

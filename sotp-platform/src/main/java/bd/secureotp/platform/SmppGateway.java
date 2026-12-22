@@ -3,7 +3,9 @@ package bd.secureotp.platform;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
 import org.jsmpp.bean.AlertNotification;
@@ -29,11 +31,13 @@ import bd.secureotp.protocol.Tpdu;
 /** SMPP 3.4 transceiver: the same code talks to the lab SMSC, an aggregator, or OsmoMSC's SMPP port. */
 public final class SmppGateway implements SmsGateway, AutoCloseable {
     private final SMPPSession session = new SMPPSession();
-    private final ExecutorService moWorker = Executors.newSingleThreadExecutor(r -> {
+    /** Bounded: a flood of MO messages drops the newest instead of filling the memory. */
+    private final ExecutorService moWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(MO_QUEUE), r -> {
         Thread t = new Thread(r, "platform-mo");
         t.setDaemon(true);
         return t;
-    });
+    }, new ThreadPoolExecutor.DiscardPolicy());
+    private static final int MO_QUEUE = 10_000;
     private volatile BiConsumer<String, Tpdu.Segment> handler = (a, b) -> {};
 
     public SmppGateway(String host, int port, String systemId, String password) throws Exception {
@@ -43,8 +47,10 @@ public final class SmppGateway implements SmsGateway, AutoCloseable {
                 byte[] ud = sm.getShortMessage();
                 byte[] udh = new byte[0];
                 byte[] payload = ud;
+                if (ud == null) return;
                 if ((sm.getEsmClass() & 0x40) != 0) {
-                    int l = ud[0] & 0xFF;
+                    int l = ud.length == 0 ? 0 : ud[0] & 0xFF;
+                    if (ud.length < 1 + l) return;          // malformed: anyone can send this
                     udh = Hex.slice(ud, 1, 1 + l);
                     payload = Hex.slice(ud, 1 + l, ud.length);
                 }

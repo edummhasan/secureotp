@@ -48,6 +48,7 @@ public final class BankPortal {
     private final Clock clock;
     private final SecureRandom rng = new SecureRandom();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+    private volatile boolean labHook;
     private volatile String lastCodeShown;          // lab hook only: lets the virtual phone "read" the page
 
     public BankPortal(DemoBank bank, Platform platform, Clock clock) {
@@ -98,7 +99,7 @@ public final class BankPortal {
             }
         }
         String code = bank.enableSecureOtp(acct, CODE_DIGITS, DemoBank.LONG_SETUP_CODE_TTL_S);
-        lastCodeShown = code;
+        if (labHook) lastCodeShown = code;
         String grouped = code.substring(0, 4) + " " + code.substring(4);
         String hint = acct.substring(acct.length() - 4);
         String text = "Your setup code is " + grouped + ". A SecureOTP screen will open on the phone with number "
@@ -115,8 +116,8 @@ public final class BankPortal {
             case OFF -> "SecureOTP is off. " + bank.name + " sends codes by its usual method.";
             case WAITING_FOR_SIM -> "Waiting for you to enter the setup code on your SIM screen.";
             case ACTIVE -> "SecureOTP is on. Codes from " + bank.name + " go to your SIM only.";
-            case LIMITED_AFTER_SIM_CHANGE -> "SecureOTP is on. Because your SIM changed, payments above Tk 5,000 wait"
-                    + " until the 48-hour safety period ends.";
+            case LIMITED_AFTER_SIM_CHANGE -> "SecureOTP is on. Payments above Tk 5,000 wait until a 48-hour safety"
+                    + " period ends, because your SIM, its PIN or SecureOTP itself was changed.";
             case WAITING_FOR_OLD_SIM -> "Approve the move on your old phone. If you no longer have it, "
                     + inPersonHelp(acct);
         };
@@ -142,7 +143,13 @@ public final class BankPortal {
                         + " branch or agent with your NID.";
     }
 
-    /** Lab hook: the code the page showed last, so the virtual phone can "read" it. Not part of a real portal. */
+    /** Lab demo only: remember the code the page showed last, so that the virtual phone can "read" it. Off by default. */
+    public BankPortal withLabHook() {
+        labHook = true;
+        return this;
+    }
+
+    /** The code the page showed last, or null unless {@link #withLabHook} was called. */
     public String lastCodeShown() {
         return lastCodeShown;
     }

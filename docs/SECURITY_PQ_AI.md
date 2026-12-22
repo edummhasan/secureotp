@@ -1,73 +1,95 @@
-# Post-quantum and AI attacks (protocol 2.1, hybrid)
+# Post-quantum and AI-driven security (protocol 3.0)
 
-Decided 15 December 2026: **hybrid**. Keep the SIM's own keys and add a 256-bit key per SIM from the platform HSM.
-A code can be opened only by someone who has **both**.
+22 December 2026. The owner asked for the old security to be replaced by a post-quantum one with post-quantum
+encryption, decryption and keys, and AI-driven protection. This replaces the hybrid of 15 December (2.1), which kept P-256
+on the SIM.
 
-## 1. What changed from 2.0
+## 1. What protects what
 
-| | 2.0 | 2.1 (hybrid) |
+| Job | Before (2.1) | Now (3.0) | Standard |
+|---|---|---|---|
+| Agree a key between bank and SIM | P-256 ECDH, for every message | **ML-KEM-768**, once per setup | FIPS 203 |
+| Seal a code | AES-256-CCM, 8-byte tag | AES-256-CCM, 16-byte tag, a new key per message | FIPS 197, SP 800-38C |
+| Bank approves a setup | P-256 ECDSA | **ML-DSA-65** | FIPS 204 |
+| Platform signs catalog and events | P-256 ECDSA; events unsigned | **ML-DSA-65**; every event signed | FIPS 204 |
+| SIM proves something to the bank | P-256 ECDSA | HMAC-SHA-384 with the key only the two share | FIPS 198 |
+| Links between servers | TLS, or none | **TLS 1.3 with X25519 + ML-KEM-768 or nothing** | SP 800-227 |
+| Keys derived in the HSM | HMAC-SHA-384 | the same, now for every key the platform has | |
+
+| Attacker | 2.1 | 3.0 |
 |---|---|---|
-| Keys on the SIM | card secret, slot ECDH/ECDSA keys | the same, plus **SIM PSK** (32 bytes, loaded at personalisation) |
-| Message key (OTP, status, move request) | HKDF-SHA-256(ECDH), AES-128-CCM | **HKDF-SHA-384**(salt = slot PSK, ikm = ECDH), **AES-256-CCM** |
-| Setup proof | HMAC-SHA-256, key from ECDH + setup code | **HMAC-SHA-384**, key from ECDH + setup code + slot PSK |
-| Plain MT (ACTIVATE, UNLOCK) | bank ECDSA only | bank ECDSA **+ 16-byte MAC** under the slot PSK |
-| MO (setup proof, fraud report, move answer) | ECDSA by the SIM | ECDSA **+ 16-byte MAC** under the slot PSK |
+| Records SMS now, has a quantum computer later | safe | safe |
+| Inside the platform | could put a code and payee of its choice on the bank's screen | cannot seal a code at all |
+| Quantum computer **and** inside the platform | open | safe: ML-KEM still holds |
+| Breaks ML-KEM one day | not used | still needs the SIM's own AES key |
+| Quantum computer forging bank or platform signatures | possible | ML-DSA |
 
-Key hierarchy:
+A code is worthless three minutes after it is sent, so recorded codes were never the main danger. The gain is against an
+attacker who can break P-256 while the system is in use, and against the platform itself.
 
-    PSK master (in the HSM, never leaves)                      -- Hsm.simPsk
-      SIM PSK   = HMAC-SHA-384(master, "SOTP v3 SIM psk" || sim_id)[0..32]   -> loaded into the SIM once
-        slot PSK  = HKDF-SHA-384(SIM PSK, "SOTP v3 slot psk" || sid || ver, 32) -> given to that bank only
-          message key = HKDF-SHA-384(salt = slot PSK, ikm = ECDH(eph, K_box), "SOTP v3 box" || eph || box_pub, 32)
-          MAC         = HMAC-SHA-384(slot PSK, "SOTP-MAC" || sim_id || message)[0..16]
+## 2. Can a SIM do this?
 
-A bank gets only its own slot's PSK (in `slot.activated`, over the bank link), never the SIM PSK, so one bank
-cannot read another bank's codes.
+The applet contains ML-KEM-768 key encapsulation written for Java Card 3.0.5 Classic (bytes and 16-bit numbers only). It
+gives the same bytes as BouncyCastle in `MlKemTest`, and it converts to a CAP file for the 3.0.5 target.
 
-## 2. Why both are needed
+**What is not known until it runs on a real card:**
 
-| Attacker | Has | Lacks | Result |
-|---|---|---|---|
-| Records SMS today, quantum computer later ("harvest now, decrypt later") | every public key, so every ECDH secret | slot PSK | cannot open codes |
-| Inside the platform (classical) | slot PSK (it can derive it) | the SIM's ECDH key (never leaves the SIM) | cannot open end-to-end codes |
-| Fake SMS / SIM-box injecting messages | nothing | PSK | dropped: bad tag or bad MAC, counter not advanced |
-| Quantum + platform insider | both | nothing | **not covered**; this is the residual risk of hybrid |
+- **Time.** Rough expectation: seconds to tens of seconds for the ML-KEM step, once per bank, while the SIM says it is setting
+  up. Opening a code uses only AES and SHA-384 and should be faster than before. `CardProbe` estimates both, `CardBenchmark`
+  measures both.
+- **Memory.** The CAP is about 54 KB, with about 13 KB of tables, 13 KB of records and buffers, and about 5 KB of RAM. RAM is the tight one on a SIM.
+- **Side channels.** Table look-ups in the ML-KEM code depend on secrets. Someone holding the card with a probe might learn
+  the secret of one setup. A certification laboratory must review this. A card whose operating system has ML-KEM built in
+  removes the problem: Java Card 3.2 adds the API as a preview.
+- **SMS.** A setup takes about 22 SMS (13 to the SIM, 9 back) plus the status. A code stays at one.
 
-Symmetric keys are 256-bit, so Grover's algorithm leaves about 128 bits of security. HKDF/HMAC with SHA-384 meet
-the advice given. The card needs `MessageDigest.ALG_SHA_384` and AES-256 (common on Java Card 3.0.4+; to be confirmed
-on the 3 card models in tier 2a).
+If real cards turn out too slow, the fall-back is AES-only setup keys from the HSM. That is also quantum-safe, but the
+platform could then read codes. It is not built.
 
-## 3. What is not post-quantum yet, and the plan
+## 3. AI-driven protection: the guard
 
-| Item | Today | Risk | Next step |
-|---|---|---|---|
-| Bank signatures checked by the SIM (ACTIVATE, UNLOCK, wording) and the catalog root signature | ECDSA P-256 | a quantum attacker could forge them | already backed by the PSK MAC (ACTIVATE, UNLOCK) or the PSK seal (wording), so an outsider still fails. Later: **LMS** (RFC 8554, hash-based) for the catalog root, which the SIM can check with SHA-256 only |
-| Bank-to-platform link | TLS (planned) | harvest-now of slot PSKs in transit | **hybrid ML-KEM TLS** (X25519MLKEM768) for the bank API, mutual TLS |
-| Platform HSM | SoftHSM2 / PKCS#11 | none for the PSK (symmetric) | ML-DSA for platform-to-bank webhooks once the HSM supports FIPS 204 |
-| PSK delivery to the SIM | lab APDU (INS 20 P1=07) | lab only | production: wrapped by the HSM for the personalisation bureau, or SCP03 (AES-256) |
-| Python reference and frozen vectors | protocol 2.1 (reference 0.6.0, `v21_hybrid` vectors) | none: Java and Python agree byte for byte | done 16 December 2026 |
+`sotp-guard` looks at each payment before a code is sent: amount against this customer's habit, hour, new payee, time since
+the SIM, setup or PIN changed, codes in the last hour, wrong codes, payees today. An isolation forest in plain Java scores how unusual the
+whole is. Fixed rules sit beside it.
+
+- **It can only make the bank stricter.** It says allow, ask the customer another way, or hold. It never opens a code, never
+  replaces the PIN, and never lifts a limit.
+- Every stop has a reason a person can read.
+- Payments under Tk 1,000 are not stopped just for being unusual.
+- It runs inside the bank. No customer data goes to an outside AI service.
+
+**It has only seen made-up data.** On made-up payments it questions 0.55% of ordinary ones, all SIM-swap cash-outs, all mule bursts,
+74% of scam-call payments and **none** of the slow, careful thefts. Those figures say the code works. They say nothing about real
+customers. A bank must train it on its own history, watch it silently first, and set its own thresholds.
 
 ## 4. AI-driven attacks
 
-AI makes social engineering cheap, fluent and personal. What SecureOTP does about each:
+| Attack | What stops or limits it |
+|---|---|
+| Cloned voice: "read me the code" | amount and payee are shown before the PIN; "Never tell anyone this code"; the guard asks for a second check |
+| Cloned voice: "approve the move" | the first large payment after a move needs a check another way |
+| Fake bank page relaying codes | the SIM shows the bank's payee, not the page's; three minutes, one use |
+| SIM swap with forged papers | 48-hour limit that belongs to the number and survives off, on and new setups |
+| Bots guessing or flooding | one try per setup code; limits per account; PIN three tries |
+| Text that pretends to be a bank | only the bank's own key can put wording on the SIM; look-alike bank names are refused; texts carry the caller's own name |
+| Reading traffic | fixed message sizes hide amount and payee; that a code was sent, and to which number, still shows |
 
-| Attack | How AI helps the attacker | What stops or limits it |
+## 5. Still open
+
+| Item | Why | Next step |
 |---|---|---|
-| Voice deepfake / scam call: "read me the code" | cloned voice of bank staff or family, scripts that adapt in real time | the code screen shows **amount and payee before the PIN**; built-in wording ends "Never tell anyone this code"; "I didn't request this" needs no PIN and reaches the bank signed |
-| Phishing SMS / site relaying codes in real time | perfect Bangla/English text, cloned bank pages, bots that relay instantly | codes never arrive in the Messages inbox; the PIN screen names the real payee from the bank, not the phishing page; codes live 3 minutes, single use |
-| Fake "bank wording" | AI writes convincing text ("call 01... to stop fraud") | a bank's own wording must be **signed by that bank**; the SIM puts the **catalog name** first; unsigned wording is dropped (WordingTest) |
-| SIM-swap fraud with AI-made ID documents | forged NID images, deepfake video KYC | 48-hour cooling-off with payment limit after a swap; the old SIM, if alive, must approve a move with the PIN; "not me" on the old SIM blocks the new SIM (HandoverTest) |
-| Automated guessing of setup codes or PINs | bots at scale | one try per setup code at the bank; PIN 3 tries on the SIM, then only an in-person bank unlock |
-| AI analysis of traffic metadata | learns who banks where, when | alerts show the bank name only on the phone; payloads are sealed; (open) padding to a fixed length to hide amount/payee size |
+| Speed and memory on real SIMs | only a real card tells | gate #18 with `CardProbe` and `CardBenchmark` |
+| ML-DSA seed of the platform is used outside the HSM | the JDK's PKCS#11 provider has no ML-DSA | move it inside when HSM and JDK have it |
+| SIM keys pass through platform memory | needed to seal its notices | a small sealing service inside the HSM |
+| SMSC link (SMPP) | SMPP 3.4 has no protection of its own | run it in a VPN or TLS tunnel; contents are sealed anyway |
+| A SIM's report proves nothing to a court | HMAC: the bank could have made it too | accept, or add hash-based signatures later |
+| Someone who can inject MO SMS from the customer's number can delay a setup | the network decides who may send | a repeat works; limits are in place |
+| Bank sign-in in the web demo is a stand-in | the lab has no real login | the bank's own login and second factor |
+| Personalisation in the lab is in the clear | lab only | the card issuer's secure channel; `ant cap` switches lab commands off |
+| Outside review | we checked our own work | an independent laboratory before any pilot |
 
-Further steps (not built): pad sealed messages to fixed lengths; let banks flag high-risk payees so the SIM adds a
-fixed warning line; rate-limit `startRegistration` per number; tell the customer on the SIM when a bank is being set
-up on another SIM (the old SIM already sees the move request).
+## 6. Patent
 
-## 5. Patent (Addendum B)
-
-A small addition for the patent agent: a dependent claim where **the message key is derived from both an
-ephemeral-static ECDH secret with a key generated on the SIM and a pre-shared symmetric key provisioned to the SIM
-from a hardware security module, diversified per service**, and where **messages without a valid MAC under that
-diversified key are discarded by the SIM before any display**. Addendum B must be reviewed by the patent agent before
-filing; the repository stays private until then.
+Claims in Addendum B cite the ECDH and pre-shared-key design. The patent agent should see 3.0 before filing: a key agreed by an
+**ML-KEM encapsulation made on the SIM and combined with a per-SIM key from the HSM**; a SIM that shows "ready" **only with
+a tag the bank makes with that key**; and a platform that **cannot seal a code**.

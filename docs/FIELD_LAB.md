@@ -6,7 +6,7 @@ It has three parts, each usable on its own:
 | Part | What it proves | Needs |
 |---|---|---|
 | **A. Virtual GSM network** | the platform's SMPP traffic goes through a real MSC, BSC and BTS stack to a phone and back, byte for byte | Ubuntu 24.04 (native or WSL2) or Docker Desktop |
-| **B. Card probe** | a card you may buy has every algorithm, gives correct P-256 results (#19) and is fast enough (#18) | a Java Card + USB reader |
+| **B. Card probe** | a card you may buy has every algorithm, gives correct answers and is fast enough (#18) | a Java Card + USB reader |
 | **C. Real card as the SIM** | every journey (tier 1 tests, part A) runs on the real card instead of jCardSim | part B passed, lab CAP loaded |
 
 Nothing here transmits on radio, so none of it needs a BTRC licence. Fictional banks, numbers and test keys only.
@@ -101,10 +101,9 @@ Run `bd.secureotp.lab.CardProbe` (Eclipse: Run As > Java Application, program ar
 or none for the first reader; `jcardsim` shows a sample report). It prints and saves `card-report-*.md`:
 
 - Java Card version and free persistent and transient memory;
-- every algorithm the applet needs (SHA-256/384, AES-128/256, P-256 keys, ECDH plain and plain XY, ECDSA,
-  secure random) and a few optional ones;
-- ECDH plain, ECDH plain XY and ECDSA results checked against BouncyCastle (**open issue #19**);
-- time per P-256 operation, hash and AES block, and a rough estimate of opening a code (**#18**);
+- every algorithm the applet needs (SHA-384, AES-256, secure random);
+- SHA-384 and AES-256 answers checked against the JDK;
+- time per hash, AES block and 1,000 16-bit steps, and rough estimates of opening a code and of the ML-KEM step (**#18**);
 - a verdict line.
 
 Remove it afterwards (`gp --delete F0534F545099`).
@@ -127,7 +126,7 @@ worst).
 
 | Item | Why | Example |
 |---|---|---|
-| 2 or 3 Java Card 3.0.5 developer cards, P-256, known GP keys | parts B and C (tier 2a) | NXP JCOP4 J3R180 class |
+| 2 or 3 Java Card 3.0.5 developer cards, SHA-384 and AES-256, known GP keys | parts B and C (tier 2a) | NXP JCOP4 J3R180 class |
 | CCID USB reader | parts B and C | any CCID reader |
 | Programmable test USIMs with toolkit and their keys | tier 2b (toolkit shell) | sysmocom sysmoISIM-SJA5 |
 | Later, for tier 3: SIMtrace2 | traces what a real phone sends to the SIM (TERMINAL PROFILE, ENVELOPE) | sysmocom SIMtrace2 |

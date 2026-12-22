@@ -1,6 +1,5 @@
 package bd.secureotp.mockbank;
 
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -8,8 +7,13 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import bd.secureotp.guard.Assessment;
+import bd.secureotp.guard.FraudGuard;
+import bd.secureotp.guard.Payment;
 import bd.secureotp.platform.Platform;
 import bd.secureotp.platform.PlatformApi;
 import bd.secureotp.protocol.Hex;
@@ -17,16 +21,16 @@ import bd.secureotp.protocol.Sop;
 import bd.secureotp.protocol.SotpCrypto;
 
 /**
- * A fictional bank, as SecureOTP sees one (mirrors reference-python/secureotp/institution.py, SIM only).
+ * A fictional bank, as SecureOTP sees one (protocol 3.0, SIM only).
  *
- * Registration: the bank verifies its own customer, issues a 6-digit setup code through its own channel and keeps
- * it, signs the activation, and later checks the SIM's setup proof with its own private key and that code.
- * A proof that does not check (wrong code, or keys swapped on the way) is rejected.
- * OTP: end-to-end by default: the bank seals the OTP to the SIM's public key itself. It checks entered codes
- * against its own issue time and TTL, accepts each once, and burns it after 3 wrong attempts.
- * Change of SIM: keys belong to the ACCOUNT. Setting the account up on another SIM leaves the old keys in use until
- * the old SIM's signed approval (checked here with the old key), the bank's own in-person check, or, after a SIM
- * swap, at once but with a payment limit during the 48-hour cooling-off.
+ * Registration: the bank verifies its own customer, issues a setup code through its own channel and keeps it, signs the
+ * activation (ML-DSA-65), opens the SIM's ML-KEM-768 ciphertext and checks that the setup code was typed on that SIM.
+ * From then on the bank and the SIM share an AES-256 key nobody else has, the platform included.
+ * OTP: the bank seals each code itself, checks entered codes against its own issue time and TTL, accepts each once,
+ * burns it after 3 wrong attempts, and limits how many it sends. Before each one the guard (sotp-guard) looks at the
+ * payment; it can only make the bank stricter.
+ * Limits: payments above Tk 5,000 are refused for 48 hours after a SIM change, after SecureOTP was turned off online,
+ * and after another bank reset the PIN on the SIM. Turning SecureOTP off and on again does not shorten that.
  */
 public final class DemoBank implements Platform.Webhook {
     /** Largest payment allowed during SIM-change cooling-off: Tk 5,000.00. */
@@ -35,7 +39,7 @@ public final class DemoBank implements Platform.Webhook {
     public final String senderId;
     public final String name;
     public final long serviceId;
-    private final SotpCrypto.KeyPair key;          // in production: the bank's HSM
+    private final SotpCrypto.BankKeys key = SotpCrypto.BankKeys.generate();   // in production: the bank's HSM
     private final Clock clock;
     private final SecureRandom rng = new SecureRandom();
     private PlatformApi platform;
@@ -72,12 +76,36 @@ public final class DemoBank implements Platform.Webhook {
 
     private record PendingSetup(String code, String accountNo, long expiresAt) {}
 
-    private record Issued(String msisdn, String otp, long issuedAt, int ttl, long amount, String payee, int[] attempts, boolean[] used) {}
+    private record Issued(String accountNo, String msisdn, String otp, long issuedAt, int ttl, long amount, String payee, int[] attempts, boolean[] used) {}
 
-    /** Keys the bank accepted for an account, on one SIM. */
-    private record Keys(byte[] simId, String msisdn, byte[] signPub, byte[] boxPub, int keyVersion, byte[] slotKey, long limitedUntil) {
-        Keys limited(long until) {
-            return new Keys(simId, msisdn, signPub, boxPub, keyVersion, slotKey, until);
+    /** The key the bank shares with one SIM for an account. keyHash is its public name. */
+    private record Keys(byte[] simId, String msisdn, byte[] keyHash, byte[] bankKey, int keyVersion) {
+        Sop.Address address(long serviceId) {
+            return new Sop.Address(simId, serviceId, keyVersion);
+        }
+    }
+
+    /** What the guard and the rate limits need to remember about an account. Production: a table with expiry. */
+    private static final class History {
+        final java.util.ArrayDeque<Long> codes = new java.util.ArrayDeque<>(), wrong = new java.util.ArrayDeque<>(), setups = new java.util.ArrayDeque<>();
+        final Map<String, Long> payees = new java.util.HashMap<>();       // payee -> last paid
+        final java.util.ArrayDeque<Long> amounts = new java.util.ArrayDeque<>();  // the latest confirmed payments
+        long reportedAt = NEVER, changedAt = NEVER;
+        long approvedReference = -1;                                        // confirmed with the customer another way
+    }
+
+    private static final long NEVER = Long.MIN_VALUE / 2, HOUR = 3600, DAY = 24 * HOUR;
+    /** Codes per account: enough for a busy customer, too few to guess or to pester someone with. */
+    public static final int MAX_CODES_PER_10_MIN = 5, MAX_WRONG_PER_DAY = 9, MAX_SETUPS_PER_DAY = 5;
+
+    /** The guard wants the bank to confirm with the customer another way first ({@link #confirmedWithCustomer}). */
+    public static final class StepUpRequired extends IllegalStateException {
+        private static final long serialVersionUID = 1;
+        public final transient Assessment assessment;
+
+        StepUpRequired(Assessment a) {
+            super("confirm with the customer first: " + String.join("; ", a.reasons()));
+            assessment = a;
         }
     }
 
@@ -87,6 +115,10 @@ public final class DemoBank implements Platform.Webhook {
     private final Map<String, Keys> current = new ConcurrentHashMap<>();          // account -> keys in use
     private final Map<String, Keys> pending = new ConcurrentHashMap<>();          // account -> new SIM awaiting the move
     private final Map<Long, Issued> issued = new ConcurrentHashMap<>();
+    private final Map<String, Long> limitedUntil = new ConcurrentHashMap<>();     // account -> end of the payment limit
+    private final Map<String, CountDownLatch> confirming = new ConcurrentHashMap<>();
+    private final Map<String, History> history = new ConcurrentHashMap<>();
+    private final FraudGuard guard = FraudGuard.lab();
     private volatile String wording;                                              // null = the SIM's built-in wording
     private final List<String> log = new CopyOnWriteArrayList<>();
 
@@ -94,10 +126,10 @@ public final class DemoBank implements Platform.Webhook {
         this.senderId = senderId;
         this.name = name;
         this.serviceId = serviceId;
-        this.key = SotpCrypto.KeyPair.generate();
         this.clock = clock;
     }
 
+    /** ML-KEM-768 key (for the SIMs) and ML-DSA-65 key (for the platform), one after the other. */
     public byte[] publicKey() {
         return key.pub();
     }
@@ -176,19 +208,34 @@ public final class DemoBank implements Platform.Webhook {
         if (digits < 6 || digits > 8) throw new IllegalArgumentException("setup codes have 6 to 8 digits");
         String msisdn = accounts.get(accountNo);
         if (msisdn == null) throw new IllegalArgumentException("unknown account");
+        History h = historyOf(accountNo);
+        synchronized (this) {
+            h.setups.removeIf(t -> t <= now() - DAY);
+            if (h.setups.size() >= MAX_SETUPS_PER_DAY) throw new IllegalStateException("too many setup codes for this account today");
+            h.setups.addLast(now());
+            setups.values().removeIf(s -> now() > s.expiresAt() + DAY);
+        }
         int bound = (int) Math.pow(10, digits);
         String code = String.format("%0" + digits + "d", rng.nextInt(bound));
         String hint = accountNo.substring(accountNo.length() - 4);
         long reg = platform.startRegistration(senderId, msisdn, serviceId, accountNo);
-        byte[] sig = SotpCrypto.sign(key.d(), platform.activationToSign(reg, hint, Sop.DEFAULT_POLICY));
-        setups.put(Hex.encode(platform.registrationSim(reg)), new PendingSetup(code, accountNo, clock.millis() / 1000 + ttlSeconds));
+        byte[] sig = key.dsa().sign(platform.activationToSign(senderId, reg, hint, Sop.DEFAULT_POLICY));
+        setups.put(Hex.encode(platform.registrationSim(senderId, reg)), new PendingSetup(code, accountNo, now() + ttlSeconds));
         platform.institutionConfirm(senderId, reg, sig, hint, Sop.DEFAULT_POLICY);
         log.add("setup.code_issued " + accountNo);
         return code;
     }
 
     /** Event ids already handled (the platform cluster delivers at least once). Production: a table with expiry. */
-    private final java.util.Set<String> handledEvents = ConcurrentHashMap.newKeySet();
+    private final java.util.Set<String> handledEvents = java.util.Collections.synchronizedSet(java.util.Collections.newSetFromMap(
+            new java.util.LinkedHashMap<String, Boolean>() {
+                private static final long serialVersionUID = 1;
+
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> e) {
+                    return size() > 100_000;
+                }
+            }));
 
     @Override
     public void onEvent(String eventId, Platform.Event e) {
@@ -203,7 +250,8 @@ public final class DemoBank implements Platform.Webhook {
     public void onEvent(Platform.Event e) {
         switch (e.type()) {
             case "slot.activated" -> onSlotActivated(e);
-            case "fraud.reported" -> log.add("fraud.reported " + e.msisdn() + " ref " + e.reference());
+            case "fraud.reported" -> onFraudReported(e);
+            case "sim.pin_reset" -> onPinReset(e);
             case "account.endpoint_changed" -> onSimSwapped(e);
             case "account.handover_approved", "fraud.endpoint_change_rejected" -> onHandoverAnswer(e);
             default -> { }
@@ -211,51 +259,96 @@ public final class DemoBank implements Platform.Webhook {
     }
 
     /**
-     * Checks the SIM's setup proof with the bank's own key, the code it issued (one try per code) and the slot's
-     * pre-shared key (hybrid 2.1).
+     * Opens the SIM's ciphertext and checks that the setup code was typed on that SIM. Returns the key the bank now
+     * shares with it, or null. Nobody but the holder of the bank's ML-KEM key can compute it, and nobody without the
+     * SIM's own key either.
      */
-    public boolean checkSetupProof(byte[] simId, int keyVersion, byte[] signPub, byte[] boxPub, byte[] tag, String code, byte[] slotKey) {
-        if (slotKey == null || slotKey.length != 32) return false;
-        byte[] k = SotpCrypto.slotProofKey3(SotpCrypto.ecdh(key.d(), boxPub), slotKey, code);
-        byte[] expected = SotpCrypto.proof3(k, Sop.slotProofMessage(simId, serviceId, keyVersion, signPub, boxPub));
-        return MessageDigest.isEqual(expected, tag);
+    public byte[] openSetup(byte[] simId, int keyVersion, byte[] kemCt, byte[] tag, String code, byte[] slotKey) {
+        if (slotKey == null || slotKey.length != 32 || kemCt == null || kemCt.length != SotpCrypto.KEM_CT_LEN) return null;
+        byte[] k = SotpCrypto.bankKey(key.kem().decapsulate(kemCt), slotKey, simId, serviceId, keyVersion, key.kem().pub(), kemCt);
+        return SotpCrypto.equal(SotpCrypto.slotProof(k, code, simId, serviceId, keyVersion, kemCt), tag) ? k : null;
     }
 
     private void onSlotActivated(Platform.Event e) {
         PendingSetup s = setups.remove(Hex.encode(e.simId()));      // one try per code, only for a SIM we signed for
-        if (s == null || !s.accountNo().equals(e.accountRef()) || clock.millis() / 1000 > s.expiresAt()
-                || !checkSetupProof(e.simId(), e.keyVersion(), e.signPub(), e.boxPub(), e.tag(), s.code(), e.slotKey())) {
+        byte[] bankKey = s == null || !s.accountNo().equals(e.accountRef()) || now() > s.expiresAt() ? null
+                : openSetup(e.simId(), e.keyVersion(), e.kemCt(), e.tag(), s.code(), e.slotKey());
+        if (bankKey == null) {
             log.add("setup.rejected " + (s == null ? e.msisdn() : s.accountNo()));
             platform.rejectSlot(senderId, e.simId(), serviceId);
             return;
         }
         String acct = s.accountNo();
-        Keys k = new Keys(e.simId(), e.msisdn(), e.signPub(), e.boxPub(), e.keyVersion(), e.slotKey().clone(), 0);
+        Keys k = new Keys(e.simId(), e.msisdn(), SotpCrypto.slotKeyHash(e.kemCt()), bankKey, e.keyVersion());
         Keys old = current.get(acct);
         boolean move = old != null && !Arrays.equals(old.simId(), e.simId());
         if (move) pending.put(acct, k);
+        historyOf(acct).changedAt = now();
         log.add("setup.confirmed " + acct);
-        Platform.SlotState st = platform.confirmSlot(senderId, e.simId(), serviceId);
-        if (st == Platform.SlotState.ACTIVE) {
-            pending.remove(acct);
-            current.put(acct, k);
-        } else if (st == Platform.SlotState.COOLING) {
-            pending.remove(acct);
-            current.put(acct, k.limited(clock.millis() / 1000 + Platform.COOLING_OFF_S));
+        CountDownLatch done = new CountDownLatch(1);
+        confirming.put(acct, done);                                  // the SIM may say "ready" before we have noted it
+        try {
+            confirm(acct, k, bankKey);
+        } finally {
+            confirming.remove(acct, done);
+            done.countDown();
         }
     }
 
-    /** SIM swap: the old SIM could not answer. The new SIM works, with a payment limit until cooling-off ends. */
+    private void confirm(String acct, Keys k, byte[] bankKey) {
+        Platform.SlotState st = platform.confirmSlot(senderId, k.simId(), serviceId,
+                SotpCrypto.confirmTag(bankKey, k.simId(), serviceId, k.keyVersion()));
+        if (st == Platform.SlotState.ACTIVE || st == Platform.SlotState.COOLING) {
+            pending.remove(acct);
+            current.put(acct, k);
+            if (st == Platform.SlotState.COOLING) limitUntil(acct, now() + Platform.COOLING_OFF_S);
+        }
+    }
+
+    /** The SIM behind the number changed. The new SIM works, with a payment limit until cooling-off ends. */
     private void onSimSwapped(Platform.Event e) {
+        limitUntil(e.accountRef(), e.coolingUntil());
+        log.add("account.sim_swapped " + e.accountRef());
+    }
+
+    /** Only the SIM can write a report: its tag needs the key the bank shares with that SIM. */
+    private void onFraudReported(Platform.Event e) {
         String acct = e.accountRef();
         Keys k = current.get(acct);
-        if (k != null && Arrays.equals(k.simId(), e.simId())) current.put(acct, k.limited(e.coolingUntil()));
-        log.add("account.sim_swapped " + acct);
+        if (k == null || !SotpCrypto.equal(e.tag(), SotpCrypto.moTag(k.bankKey(), k.simId(), serviceId, k.keyVersion(), e.report()))) {
+            log.add("fraud.report_invalid " + e.msisdn());
+            return;
+        }
+        historyOf(acct).reportedAt = now();
+        Issued i = issued.get(e.reference());
+        if (i != null && i.accountNo().equals(acct)) i.used()[0] = true;        // the reported code no longer works
+        log.add("fraud.reported " + e.msisdn() + " ref " + e.reference());
+    }
+
+    /** Another bank let this SIM take a new PIN. The PIN guards this bank's codes too, so payments are limited for a while. */
+    private void onPinReset(Platform.Event e) {
+        if (!current.containsKey(e.accountRef())) return;
+        limitUntil(e.accountRef(), now() + Platform.COOLING_OFF_S);
+        historyOf(e.accountRef()).changedAt = now();
+        log.add("account.pin_reset_elsewhere " + e.accountRef());
+    }
+
+    private History historyOf(String accountNo) {
+        return history.computeIfAbsent(accountNo, k -> new History());
+    }
+
+    /** Extends the payment limit; never shortens it. */
+    private void limitUntil(String accountNo, long until) {
+        limitedUntil.merge(accountNo, until, Math::max);
+    }
+
+    private long now() {
+        return clock.millis() / 1000;
     }
 
     /**
-     * The old SIM answered the move. The bank does not take the platform's word: it checks the old key's signature
-     * itself, and that the request the customer approved names exactly the new SIM and its new key.
+     * The old SIM answered the move. The bank does not take the platform's word: it checks the old SIM's tag itself, and
+     * that the request the customer approved names exactly the new SIM and its new key. Only then it confirms the move.
      */
     private void onHandoverAnswer(Platform.Event e) {
         String acct = e.accountRef();
@@ -265,15 +358,16 @@ public final class DemoBank implements Platform.Webhook {
                 && Arrays.equals(p.oldSimId(), old.simId()) && p.keyVersion() == old.keyVersion()
                 && Arrays.equals(p.newSimId(), neu.simId())
                 && Arrays.equals(Hex.slice(p.requestBody(), 1, 9), neu.simId())
-                && Arrays.equals(Hex.slice(p.requestBody(), 9, 25), SotpCrypto.h16(neu.signPub()))
-                && SotpCrypto.verify(old.signPub(), Sop.handoverSigningMessage(p.oldSimId(), serviceId, p.keyVersion(),
-                        p.counter(), p.requestBody(), p.decision()), p.signature());
+                && Arrays.equals(Hex.slice(p.requestBody(), 9, 25), neu.keyHash())
+                && SotpCrypto.equal(p.bankTag(), SotpCrypto.handoverTag(old.bankKey(), old.simId(), serviceId, old.keyVersion(),
+                        p.counter(), p.requestBody(), p.decision()));
         if (!valid) {
             log.add("move.proof_invalid " + acct);
             return;
         }
         pending.remove(acct);
         if (p.decision() == Sop.DECISION_APPROVE) {
+            platform.confirmEndpointChange(senderId, neu.simId(), serviceId);
             current.put(acct, neu);
             log.add("move.approved " + acct);
         } else {
@@ -295,7 +389,8 @@ public final class DemoBank implements Platform.Webhook {
         if (target == null) throw new IllegalStateException("no change of SIM for this account");
         platform.confirmEndpointChange(senderId, target.simId(), serviceId);
         pending.remove(accountNo);
-        current.put(accountNo, target.limited(0));
+        current.put(accountNo, target);
+        limitedUntil.remove(accountNo);                       // the customer stood in front of us
         log.add("move.bank_confirmed " + accountNo);
     }
 
@@ -309,62 +404,106 @@ public final class DemoBank implements Platform.Webhook {
         return k == null ? null : k.simId().clone();
     }
 
-    /** True while a SIM-change cooling-off limits payments on this account. */
+    /** True while payments on this account are limited (SIM change, turned off online, PIN reset by another bank). */
     public boolean limited(String accountNo) {
-        Keys k = current.get(accountNo);
-        return k != null && clock.millis() / 1000 < k.limitedUntil();
+        return now() < limitedUntil.getOrDefault(accountNo, 0L);
     }
 
     // ------------------------------------------------------------------ OTP
     /**
-     * Issues a 6-digit OTP and sends it end to end: the bank seals it to the SIM's public receiving key itself,
-     * using the header the platform reserved. The platform never has the code.
+     * Issues a 6-digit OTP and sends it end to end, sealed with the key only this bank and the SIM have, under the
+     * header the platform reserved. Refuses (IllegalStateException) above the payment limit, above the number of codes
+     * per account, or when the guard says stop; {@link StepUpRequired} when the guard wants a check with the customer.
      */
-    public void sendOtp(String accountNo, long reference, long amountPoisha, String payee) {
+    public synchronized void sendOtp(String accountNo, long reference, long amountPoisha, String payee) {
+        CountDownLatch setup = confirming.get(accountNo);
+        try {
+            if (setup != null) setup.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         Keys k = current.get(accountNo);
         if (k == null) throw new IllegalStateException("SecureOTP not set up for this customer");
         if (limited(accountNo) && amountPoisha > COOLING_LIMIT_POISHA) {
             log.add("otp.refused_cooling " + accountNo + " ref " + reference);
             throw new IllegalStateException("payment above the limit during the SIM-change cooling-off");
         }
+        long now = now();
+        issued.values().removeIf(i -> now > i.issuedAt() + DAY);
+        if (issued.containsKey(reference)) throw new IllegalArgumentException("reference " + reference + " was already used");
+        History h = historyOf(accountNo);
+        h.codes.removeIf(t -> t <= now - HOUR);
+        h.wrong.removeIf(t -> t <= now - DAY);
+        if (h.codes.stream().filter(t -> t > now - 600).count() >= MAX_CODES_PER_10_MIN || h.wrong.size() >= MAX_WRONG_PER_DAY) {
+            log.add("otp.refused_too_many " + accountNo + " ref " + reference);
+            throw new IllegalStateException("too many codes or wrong codes on this account; try again later");
+        }
+        if (h.approvedReference != reference) {
+            Assessment a = guard.assess(describe(h, amountPoisha, payee, now));
+            if (a.decision() != Assessment.Decision.ALLOW) {
+                log.add("guard." + a.decision().name().toLowerCase() + " " + accountNo + " ref " + reference + ": " + String.join("; ", a.reasons()));
+                if (a.decision() == Assessment.Decision.STEP_UP) throw new StepUpRequired(a);
+                throw new IllegalStateException("held for review: " + String.join("; ", a.reasons()));
+            }
+        }
+        h.approvedReference = -1;
+        Platform.Ticket t = platform.prepareOtp(senderId, k.msisdn(), serviceId);
+        if (!Arrays.equals(t.keyHash(), k.keyHash())) throw new SecurityException("the platform names a SIM key the bank did not confirm");
         String otp = String.format("%06d", rng.nextInt(1_000_000));
         int ttl = 180;
-        issued.put(reference, new Issued(k.msisdn(), otp, clock.millis() / 1000, ttl, amountPoisha, payee, new int[1], new boolean[1]));
-        Platform.Ticket t = platform.prepareOtp(senderId, k.msisdn(), serviceId);
-        if (!Arrays.equals(t.boxPub(), k.boxPub())) {
-            throw new SecurityException("platform offered a receiving key the bank did not confirm");
-        }
-        byte[] body = new Sop.OtpBody(otp, ttl, amountPoisha, payee, reference).encode();
-        String w = wording;
-        if (w != null) {
-            // The bank signs its wording (with the code and the header) so the SIM shows only what this bank wrote.
-            body = Hex.concat(body, Sop.encodeWording(w));
-            byte[] sig = SotpCrypto.sign(key.d(), Sop.wordingSigningMessage(k.simId(), serviceId, k.keyVersion(), t.header(), body));
-            body = Hex.concat(body, sig);
-        }
-        byte[] msg = Sop.boxSeal(k.boxPub(), k.slotKey(), Sop.Header.decode(t.header()), body, null);
-        platform.deliverPrepared(senderId, t.id(), msg);
+        issued.put(reference, new Issued(accountNo, k.msisdn(), otp, now, ttl, amountPoisha, payee, new int[1], new boolean[1]));
+        h.codes.addLast(now);
+        byte[] body = Sop.otpPlaintext(new Sop.OtpBody(otp, ttl, amountPoisha, payee, reference), wording);
+        platform.deliverPrepared(senderId, t.id(), Sop.seal(k.bankKey(), k.address(serviceId), Sop.Header.decode(t.header()), body));
         log.add("otp.sent " + accountNo + " ref " + reference);
+    }
+
+    /** What the guard gets to see: numbers about the payment, no names. */
+    private Payment describe(History h, long amountPoisha, String payee, long now) {
+        long[] past = h.amounts.stream().mapToLong(Long::longValue).sorted().toArray();
+        long usual = past.length < 3 ? 0 : past[past.length / 2];
+        int hour = clock.instant().atZone(java.time.ZoneId.of("Asia/Dhaka")).getHour();
+        int payeesToday = (int) h.payees.values().stream().filter(t -> t > now - DAY).count();
+        return new Payment(amountPoisha, usual, hour, amountPoisha > 0 && !h.payees.containsKey(payee),
+                h.changedAt == NEVER ? 24 * 365 : (now - h.changedAt) / 3600.0, h.codes.size(), h.wrong.size(),
+                amountPoisha > 0 ? payeesToday + 1 : payeesToday, h.reportedAt > now - DAY);
+    }
+
+    /**
+     * The bank confirmed this one request with the customer another way (a call to a number it already had, or a
+     * branch). The guard lets it through once; the payment limit and the number of codes still apply.
+     */
+    public synchronized void confirmedWithCustomer(String accountNo, long reference) {
+        historyOf(accountNo).approvedReference = reference;
+        log.add("guard.confirmed_with_customer " + accountNo + " ref " + reference);
     }
 
     /** The customer types the code on the bank's own screen. TTL, single use, 3 attempts. */
     public synchronized boolean verifyEnteredOtp(long reference, String entered) {
         Issued i = issued.get(reference);
         if (i == null || i.used()[0] || i.attempts()[0] >= 3) return false;
-        if (clock.millis() / 1000 > i.issuedAt() + i.ttl()) return false;
-        if (!i.otp().equals(entered)) {
+        long now = now();
+        if (now > i.issuedAt() + i.ttl()) return false;
+        History h = historyOf(i.accountNo());
+        if (entered == null || !SotpCrypto.equal(i.otp().getBytes(java.nio.charset.StandardCharsets.UTF_8), entered.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
             i.attempts()[0]++;
+            h.wrong.addLast(now);
             return false;
         }
         i.used()[0] = true;
-        if (i.amount() > 0) receipt(i);
+        if (i.amount() > 0) {
+            h.payees.put(i.payee(), now);
+            h.amounts.addLast(i.amount());
+            if (h.amounts.size() > 50) h.amounts.removeFirst();
+            receipt(i);
+        }
         return true;
     }
 
     /** Optional plain receipt to the inbox: never contains the code. */
     private void receipt(Issued i) {
         long taka = i.amount() / 100, poisha = i.amount() % 100;
-        platform.sendInboxText(name.replace(" ", "").toUpperCase(), i.msisdn(),
+        platform.sendInboxText(senderId, i.msisdn(),
                 String.format("%s: code used for Tk %,d.%02d to %s. Not you? Call your bank.", name, taka, poisha, i.payee()));
     }
 
@@ -376,12 +515,16 @@ public final class DemoBank implements Platform.Webhook {
     /** As above, naming the check. A check that cannot verify this customer's document is refused. */
     public void unlockPinAfterCheck(String accountNo, InPersonCheck check) {
         requireFits(accountNo, check);
+        CountDownLatch setup = confirming.get(accountNo);
+        try {
+            if (setup != null) setup.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         Keys k = current.get(accountNo);
         if (k == null) throw new IllegalStateException("SecureOTP not set up for this customer");
-        String msisdn = k.msisdn();
-        Object[] u = platform.unlockToSign(senderId, msisdn, serviceId);
-        byte[] sig = SotpCrypto.sign(key.d(), (byte[]) u[1]);
-        platform.sendUnlock(senderId, msisdn, serviceId, (long) u[0], sig);
+        Platform.Ticket t = platform.prepareUnlock(senderId, k.msisdn(), serviceId);
+        platform.deliverPrepared(senderId, t.id(), Sop.seal(k.bankKey(), k.address(serviceId), Sop.Header.decode(t.header()), new byte[] {1}));
     }
 
     private void requireFits(String accountNo, InPersonCheck check) {
@@ -405,8 +548,8 @@ public final class DemoBank implements Platform.Webhook {
     /**
      * The customer turns SecureOTP off, or reports the phone lost, from the bank's own signed-in channel. The bank
      * removes itself from the SIM (the SIM says so if it is still reachable), forgets the keys and goes back to its
-     * own method. Turning off only ever lowers what the SIM can do, so it needs no SIM approval; the bank tells the
-     * registered number by plain SMS so a customer whose online login was stolen notices.
+     * own method. That method is weaker, so a thief with a stolen online login would do this first: payments stay limited
+     * for 48 hours, and the bank tells the registered number by plain SMS so the customer notices.
      */
     public void turnOff(String accountNo, String reason) {
         if (!accounts.containsKey(accountNo)) throw new IllegalArgumentException("unknown account");
@@ -418,12 +561,13 @@ public final class DemoBank implements Platform.Webhook {
             log.add("setup.cancelled " + accountNo);             // a SIM that answers now is rejected: no code on file
             return;
         }
+        limitUntil(accountNo, now() + Platform.COOLING_OFF_S);
         try {
             platform.revoke(senderId, k.msisdn(), serviceId);
         } catch (IllegalArgumentException | IllegalStateException unreachable) {
             log.add("revoke.sim_unreachable " + accountNo);   // e.g. the number now has another SIM
         }
-        platform.sendInboxText(name.replace(" ", "").toUpperCase(), accounts.get(accountNo),
+        platform.sendInboxText(senderId, accounts.get(accountNo),
                 name + ": SecureOTP was turned off for account ending " + accountNo.substring(accountNo.length() - 4)
                         + ". Not you? Call " + name + " now.");
         log.add("secureotp.turned_off " + accountNo + " " + reason);
@@ -440,6 +584,6 @@ public final class DemoBank implements Platform.Webhook {
 
     @Override
     public String toString() {
-        return name + " (" + senderId + ", key " + Hex.encode(SotpCrypto.h16(key.pub())) + ")";
+        return name + " (" + senderId + ", key " + Hex.encode(SotpCrypto.kemKeyHash(key.kem().pub())).substring(0, 16) + ")";
     }
 }

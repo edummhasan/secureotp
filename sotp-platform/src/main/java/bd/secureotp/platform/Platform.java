@@ -18,22 +18,24 @@ import bd.secureotp.protocol.SotpCrypto;
 import bd.secureotp.protocol.Tpdu;
 
 /**
- * The SecureOTP platform (KGES in the design documents), protocol 2.0, SIM only.
+ * The SecureOTP platform (KGES in the design documents), protocol 3.0, SIM only.
  *
- * What it does: keeps the signed catalog of banks, a directory of SIMs and their slots (public keys only),
- * sends ACTIVATE_SLOT for a bank, relays the SIM's SLOT_PROOF to the bank (it cannot check it: that needs the
- * setup code and the bank's private key), seals OTPs to a slot's public receiving key (simple mode) or forwards
- * OTPs the bank sealed itself (end-to-end mode), and relays signed reports.
+ * What it does: keeps the signed catalog of banks and a directory of SIMs and their slots, sends a bank's ML-KEM key and
+ * ACTIVATE_SLOT to a SIM, relays the SIM's SLOT_PROOF to the bank (it cannot check it: that needs the bank's private
+ * key and the setup code), forwards codes the bank sealed, and relays the SIM's reports.
  *
- * Moving a bank to another SIM (PROTOCOL section 6, ported from reference-python/secureotp/kges.py):
+ * Moving a bank to another SIM (PROTOCOL section 6):
  *   The bank registers the same account on the new SIM. Once the bank accepts the new SIM's setup proof:
- *   - the old SIM still answers (a second SIM, a new number): the old SIM is asked to approve (HANDOVER_REQUEST);
- *     the old key's signed answer moves the bank, or blocks the new SIM if the customer says "not me";
+ *   - the old SIM still answers (a second SIM, a new number): the old SIM is asked to approve (HANDOVER_REQUEST). The
+ *     bank checks the answer and confirms the move (confirmEndpointChange). "Not me" blocks the new SIM at once;
  *   - the old SIM is gone (SIM swap on the same number): the new SIM works, but in cooling-off for 48 hours and the
  *     bank is told (account.endpoint_changed) so it can limit payments;
  *   - the bank can always confirm a move itself after its own in-person check (confirmEndpointChange).
  *
- * What it never has: a setup code, a PIN, an OTP in end-to-end mode, or any key that opens a sealed message.
+ * Any setup within 48 hours of a SIM swap is in cooling-off, whatever happened on the account in between (turned off and
+ * on, set up twice, never set up before). Only the bank's own confirmation ends it early.
+ *
+ * What it never has: a setup code, a PIN, an OTP, or a key that opens or makes a code message.
  */
 public final class Platform implements PlatformApi {
     /** SIM-swap cooling-off. */
@@ -52,21 +54,23 @@ public final class Platform implements PlatformApi {
         }
     }
 
-    /** Everything a bank needs to check the OLD SIM's handover answer with the old key itself. */
+    /** Everything a bank needs to check the OLD SIM's answer to a move with the key it shares with that SIM. */
     public record HandoverProof(byte[] oldSimId, int keyVersion, long counter, byte[] requestBody, int decision,
-                                byte[] signature, byte[] newSimId, byte[] newSignPub) {}
+                                byte[] bankTag, byte[] newSimId, byte[] newKeyHash) {}
 
     /**
      * @param type     slot.activated | fraud.reported | account.endpoint_change_requested | account.endpoint_changed |
-     *                 account.handover_approved | fraud.endpoint_change_rejected
+     *                 account.handover_approved | fraud.endpoint_change_rejected | sim.pin_reset
      * @param simId    the SIM the event is about (the new SIM for a move)
-     * @param tag      setup proof tag (slot.activated) for the bank to check
+     * @param kemCt    slot.activated: the SIM's ML-KEM-768 ciphertext, for the bank to open
+     * @param report   fraud.reported: header and body of the report as the SIM sent it
+     * @param tag      the SIM's proof for the bank to check (slot.activated, fraud.reported)
      * @param replaces slot.activated: the SIM this account was on before, or null for a first setup
-     * @param slotKey  slot.activated: the slot's share of the SIM's pre-shared key (hybrid 2.1). The bank needs it
-     *                 to check the setup proof and to seal codes. Production: only over the PQ-TLS bank link.
+     * @param slotKey  slot.activated: the slot's share of the SIM's key. The bank needs it to derive its own key.
+     *                 Only over the bank's TLS link. Alone it opens nothing.
      */
     public record Event(String type, String msisdn, long serviceId, int keyVersion, byte[] simId,
-                        byte[] signPub, byte[] boxPub, byte[] tag, long reference,
+                        byte[] kemCt, byte[] report, byte[] tag, long reference,
                         String accountRef, byte[] replaces, long coolingUntil, HandoverProof handover, byte[] slotKey) {
         Event(String type, String msisdn, long serviceId, int keyVersion, byte[] simId, String accountRef) {
             this(type, msisdn, serviceId, keyVersion, simId, null, null, null, 0, accountRef, null, 0, null, null);
@@ -76,7 +80,7 @@ public final class Platform implements PlatformApi {
     /**
      * How a bank's codes are worded on the SIM, chosen per bank.
      * BUILT_IN (recommended default): the SIM's own approved wording; one SMS per code.
-     * BANK_WORDING: the bank's own wording, up to 160 characters, signed by the bank, in each code (up to 3 SMS).
+     * BANK_WORDING: the bank's own wording, up to 160 characters, sealed with each code (2 SMS).
      */
     public enum WordingMode { BUILT_IN, BANK_WORDING }
 
@@ -90,8 +94,12 @@ public final class Platform implements PlatformApi {
         String accountRef;
         int keyVersion;
         long counter;
-        byte[] signPub;
-        byte[] boxPub;
+        byte[] keyHash;                 // names the key the SIM and the bank agreed (SHA-384 of the ciphertext)
+        byte[] confirmTag;              // the bank's acceptance; the SIM wants to see it before it says "ready"
+        long activateCounter;           // SLOT_PROOF must answer exactly this ACTIVATE_SLOT
+        int nextVersion;                // a new setup on a slot in use, until its SLOT_PROOF arrives (0 = none)
+        String nextAccountRef;
+        final List<Long> reported = new ArrayList<>();   // counters of the latest fraud reports, to drop replays
         SlotState state = SlotState.WAITING_PROOF;
         String replaces;                // hex sim id of the SIM this account was on before
         long coolingUntil;
@@ -110,12 +118,9 @@ public final class Platform implements PlatformApi {
             return state;
         }
 
-        public byte[] boxPub() {
-            return boxPub == null ? null : boxPub.clone();
-        }
     }
 
-    private record Sender(String id, String name, byte[] instPub, int nameIdx, Webhook webhook) {}
+    private record Sender(String id, String name, byte[] keys, int nameIdx, Webhook webhook) {}
 
     private final Map<String, WordingMode> wordingModes = new ConcurrentHashMap<>();
 
@@ -127,7 +132,12 @@ public final class Platform implements PlatformApi {
     }
 
     private record Registration(long id, String senderId, String simId, long serviceId, int slot, int keyVersion,
-                                String accountRef) {}
+                                String accountRef, long at) {}
+
+    private record Reserved(Slot slot, byte[] header, long at) {}
+
+    /** Parts of one concatenated MO message. */
+    private record Partial(byte[][] parts, long at) {}
 
     private static final class Handover {
         final Slot old, neu;
@@ -143,8 +153,15 @@ public final class Platform implements PlatformApi {
         }
     }
 
-    /** A reserved OTP_DELIVER header for end-to-end mode: the bank seals to boxPub with exactly this header. */
-    public record Ticket(long id, byte[] header, byte[] boxPub) {}
+    /**
+     * A reserved header (OTP_DELIVER or UNLOCK): the bank seals its message under its own key with exactly this header.
+     * keyHash names the key the SIM holds, so the bank notices if the platform is out of step.
+     */
+    public record Ticket(long id, byte[] header, byte[] keyHash) {}
+
+    /** Limits on what strangers and banks can make the platform keep. */
+    static final long REGISTRATION_TTL_S = 3600, TICKET_TTL_S = 600, MO_PART_TTL_S = 600;
+    static final int MAX_PARTIALS_PER_NUMBER = 4, MAX_AUDIT = 10_000;
 
     private final Hsm hsm;
     private final SmsGateway sms;
@@ -157,11 +174,13 @@ public final class Platform implements PlatformApi {
     private final Map<String, String> accountBindings = new ConcurrentHashMap<>(); // sid/accountRef -> sim id
     private final List<Handover> handovers = new CopyOnWriteArrayList<>();
     private final Map<Long, Registration> registrations = new ConcurrentHashMap<>();
-    private final Map<Long, Object[]> tickets = new ConcurrentHashMap<>();
-    private final Map<String, Map<Integer, byte[][]>> moParts = new ConcurrentHashMap<>();
+    private final Map<Long, Reserved> tickets = new ConcurrentHashMap<>();
+    private final Map<String, Map<Integer, Partial>> moParts = new ConcurrentHashMap<>();
     private final AtomicLong ids = new AtomicLong(1);
     private final AtomicLong otaCounter = new AtomicLong(1);
-    private final List<String> audit = new CopyOnWriteArrayList<>();
+    private final java.util.ArrayDeque<String> audit = new java.util.ArrayDeque<>();       // the latest MAX_AUDIT lines
+    private final Map<String, Long> swappedAt = new ConcurrentHashMap<>();                // msisdn -> its last SIM swap
+    private final java.util.Set<String> verified = ConcurrentHashMap.newKeySet();         // account@SIM the bank itself confirmed
     private byte[] catalog;
     private byte[] catalogSig;
 
@@ -177,6 +196,12 @@ public final class Platform implements PlatformApi {
     @Override
     public synchronized void registerSender(String senderId, String displayName, byte[] institutionPub,
                                             List<Long> serviceIds, Webhook webhook) {
+        SotpCrypto.kemPubOf(institutionPub);                        // both keys, right sizes
+        if (senders.containsKey(senderId)) throw new IllegalArgumentException("bank already registered");
+        for (long s : serviceIds) if (serviceOwner.containsKey(s)) throw new IllegalArgumentException("service " + s + " belongs to another bank");
+        for (Sender s : senders.values()) {
+            if (smsName(s.name(), s.id()).equals(smsName(displayName, senderId))) throw new IllegalArgumentException("the name is too close to " + s.name());
+        }
         if (catalog != null) throw new IllegalStateException("catalog already issued; add banks before personalising SIMs");
         senders.put(senderId, new Sender(senderId, displayName, institutionPub, senders.size(), webhook));
         for (long s : serviceIds) serviceOwner.put(s, senderId);
@@ -195,12 +220,15 @@ public final class Platform implements PlatformApi {
         return wordingModes.getOrDefault(senderId, WordingMode.BUILT_IN);
     }
 
-    /** The catalog the applet is personalised with, and the root signature over it. */
+    /**
+     * The catalog the applet is personalised with, and the platform's ML-DSA-65 signature over it. The personalisation
+     * system checks the signature, then gives each SIM the catalog with a MAC under that SIM's own key.
+     */
     @Override
     public synchronized byte[][] signedCatalog() {
         if (catalog == null) {
             List<Sop.CatalogEntry> entries = new ArrayList<>();
-            for (Sender s : senders.values()) entries.add(new Sop.CatalogEntry(s.name(), SotpCrypto.h16(s.instPub())));
+            for (Sender s : senders.values()) entries.add(new Sop.CatalogEntry(s.name(), SotpCrypto.kemKeyHash(SotpCrypto.kemPubOf(s.keys()))));
             catalog = Sop.encodeCatalog(entries);
             catalogSig = hsm.signWithRoot(Sop.catalogSigningMessage(catalog));
         }
@@ -217,21 +245,15 @@ public final class Platform implements PlatformApi {
      * that already had one is a SIM swap: the old SIM can no longer be reached, exactly as the operator disables it.
      */
     @Override
-    public void provisionSim(String msisdn, byte[] simId) {
+    public synchronized void provisionSim(String msisdn, byte[] simId) {
         String k = Hex.encode(simId);
         Sim sim = sims.computeIfAbsent(k, x -> new Sim(msisdn, simId.clone(), new ConcurrentHashMap<>()));
         if (!sim.msisdn().equals(msisdn)) throw new IllegalArgumentException("SIM already serves another number");
         String before = current.put(msisdn, k);
-        if (before != null && !before.equals(k)) log("sim.swapped", msisdn, 0);
-    }
-
-    /**
-     * LAB: the SIM's pre-shared key for personalisation. Production: the HSM exports it wrapped for the
-     * personalisation bureau (or loads it over SCP03); it never exists in clear outside an HSM or the SIM.
-     */
-    @Override
-    public byte[] personalisationPsk(byte[] simId) {
-        return hsm.simPsk(simId);
+        if (before != null && !before.equals(k)) {
+            swappedAt.put(msisdn, now());
+            log("sim.swapped", msisdn, 0);
+        }
     }
 
     /** The SIM serving a number now (sim id), or null. */
@@ -253,109 +275,148 @@ public final class Platform implements PlatformApi {
      * account (never shown to anyone): setting the same account up on another SIM is a move. Returns a registration id.
      */
     @Override
-    public long startRegistration(String senderId, String msisdn, long serviceId, String accountRef) {
+    public synchronized long startRegistration(String senderId, String msisdn, long serviceId, String accountRef) {
         authorise(senderId, serviceId);
+        expire();
         Sim sim = currentSimOf(msisdn);
         Slot existing = findSlot(sim, serviceId);
         int index;
         int ver = 1;
         if (existing != null) {
             index = existing.index;
-            ver = existing.keyVersion + (existing.signPub != null ? 1 : 0);   // rotation = fresh setup, fresh keys
+            boolean used = existing.keyHash != null || existing.nextVersion != 0;
+            ver = used ? Math.max(existing.keyVersion, existing.nextVersion) % 255 + 1 : existing.keyVersion;
         } else {
-            index = 0;
-            while (sim.slots().containsKey(index)) index++;
+            index = -1;
+            java.util.Set<Integer> taken = new java.util.HashSet<>(sim.slots().keySet());
+            for (Registration r : registrations.values()) {          // slots promised to banks that have not confirmed yet
+                if (!r.simId().equals(sim.key())) continue;
+                if (r.serviceId() == serviceId) index = r.slot();
+                taken.add(r.slot());
+            }
+            if (index < 0) {
+                index = 0;
+                while (taken.contains(index)) index++;
+            }
             if (index > 255) throw new IllegalStateException("SIM full");
         }
+        registrations.values().removeIf(r -> r.simId().equals(sim.key()) && r.serviceId() == serviceId);   // the newest wins
         long id = ids.getAndIncrement();
-        registrations.put(id, new Registration(id, senderId, sim.key(), serviceId, index, ver, accountRef));
+        registrations.put(id, new Registration(id, senderId, sim.key(), serviceId, index, ver, accountRef, now()));
         log("registration.started", msisdn, serviceId);
         return id;
     }
 
-    /** The exact bytes the bank must sign (its HSM): "SOTP-ACTIVATE-2" || sim_id || sid || ver || name_idx || slot || hint || policy. */
-    @Override
-    public byte[] activationToSign(long regId, String hint, int policy) {
+    private Registration registrationOf(String senderId, long regId) {
         Registration r = registrations.get(regId);
-        if (r == null) throw new IllegalArgumentException("unknown registration");
-        return activationToSignFor(r, hint, policy);
+        if (r == null || !r.senderId().equals(senderId)) throw new IllegalArgumentException("unknown registration");
+        return r;
+    }
+
+    /** The exact bytes the bank must sign with its ML-DSA-65 key (Sop.activationSigningMessage). */
+    @Override
+    public byte[] activationToSign(String senderId, long regId, String hint, int policy) {
+        return activationToSignFor(registrationOf(senderId, regId), hint, policy);
     }
 
     /** The SIM a registration is for (the bank records which SIM it signed an activation for). */
     @Override
-    public byte[] registrationSim(long regId) {
-        Registration r = registrations.get(regId);
-        if (r == null) throw new IllegalArgumentException("unknown registration");
-        return sims.get(r.simId()).simId().clone();
+    public byte[] registrationSim(String senderId, long regId) {
+        return sims.get(registrationOf(senderId, regId).simId()).simId().clone();
     }
 
-    /** The bank sends its signature. The platform never sees the setup code. Sends ACTIVATE_SLOT. */
+    /**
+     * The bank sends its signature. The platform never sees the setup code. Sends the bank's ML-KEM key and
+     * ACTIVATE_SLOT. A slot in use keeps working until the person has answered on the SIM.
+     */
     @Override
-    public void institutionConfirm(String senderId, long regId, byte[] signature, String hint, int policy) {
-        Registration r = registrations.remove(regId);
-        if (r == null || !r.senderId().equals(senderId)) throw new IllegalArgumentException("unknown registration");
+    public synchronized void institutionConfirm(String senderId, long regId, byte[] signature, String hint, int policy) {
+        Registration r = registrationOf(senderId, regId);
         Sender s = senders.get(senderId);
-        if (!SotpCrypto.verify(s.instPub(), activationToSignFor(r, hint, policy), signature)) {
+        if (!SotpCrypto.verify(SotpCrypto.dsaPubOf(s.keys()), activationToSignFor(r, hint, policy), signature)) {
             throw new IllegalArgumentException("bad institution signature");
         }
+        registrations.remove(regId);
         Sim sim = sims.get(r.simId());
         Slot slot = sim.slots().computeIfAbsent(r.slot(),
                 k -> new Slot(r.simId(), r.slot(), r.serviceId(), r.keyVersion(), senderId, r.accountRef()));
+        if (slot.serviceId != r.serviceId()) throw new IllegalStateException("slot taken by another bank");
+        byte[] kemPub = SotpCrypto.kemPubOf(s.keys());
         synchronized (slot) {
-            slot.keyVersion = r.keyVersion();
-            slot.accountRef = r.accountRef();
-            slot.state = SlotState.WAITING_PROOF;
-            slot.signPub = null;
-            slot.boxPub = null;
-            slot.replaces = null;
-            long ctr = ++slot.counter;
-            Sop.Header h = new Sop.Header(Sop.ACTIVATE_SLOT, r.slot(), ctr, now(), r.serviceId(), r.keyVersion());
-            send(sim, Sop.withMac(slotPsk(slot), sim.simId(), Sop.plain(h, Sop.activateBody(s.nameIdx(), s.instPub(), signature, hint, policy))));
+            if (slot.state == SlotState.ACTIVE || slot.state == SlotState.COOLING) {
+                slot.nextVersion = r.keyVersion();
+                slot.nextAccountRef = r.accountRef();
+            } else {
+                handovers.removeIf(h -> h.old == slot || h.neu == slot);        // questions about the previous setup
+                slot.keyVersion = r.keyVersion();
+                slot.accountRef = r.accountRef();
+                slot.nextVersion = 0;
+                slot.state = SlotState.WAITING_PROOF;
+                slot.keyHash = null;
+                slot.replaces = null;
+            }
+            byte[] psk = slotPsk(slot, r.keyVersion());
+            for (int part = 0; part < Sop.BANK_KEY_PARTS; part++) {
+                send(sim, Sop.withMac(psk, sim.simId(), Sop.plain(new Sop.Header(Sop.BANK_KEY, r.slot(), slot.counter, now()),
+                        Sop.bankKeyBody(r.serviceId(), r.keyVersion(), s.nameIdx(), part, kemPub))));
+            }
+            slot.activateCounter = ++slot.counter;
+            Sop.Header h = new Sop.Header(Sop.ACTIVATE_SLOT, r.slot(), slot.activateCounter, now(), r.serviceId(), r.keyVersion());
+            send(sim, Sop.withMac(psk, sim.simId(), Sop.plain(h, Sop.activateBody(s.nameIdx(), hint, policy))));
         }
         log("activate.sent", sim.msisdn(), r.serviceId());
     }
 
     private byte[] activationToSignFor(Registration r, String hint, int policy) {
         return Sop.activationSigningMessage(sims.get(r.simId()).simId(), r.serviceId(), r.keyVersion(),
-                senders.get(r.senderId()).nameIdx(), r.slot(), hint, policy);
+                senders.get(r.senderId()).nameIdx(), r.slot(), hint, policy, SotpCrypto.kemPubOf(senders.get(r.senderId()).keys()));
     }
 
     /** confirmSlot for the setup waiting on the number's current SIM. */
     @Override
-    public SlotState confirmSlot(String senderId, String msisdn, long serviceId) {
-        return confirmSlot(senderId, currentSimOf(msisdn).simId(), serviceId);
+    public SlotState confirmSlot(String senderId, String msisdn, long serviceId, byte[] confirmTag) {
+        return confirmSlot(senderId, currentSimOf(msisdn).simId(), serviceId, confirmTag);
     }
 
     /**
      * The bank checked the setup proof and accepts the SIM. First setup: ready. Same account on another SIM: the
-     * old SIM approves the move if it still answers (PENDING_HANDOVER), otherwise cooling-off (COOLING).
+     * old SIM approves the move if it still answers (PENDING_HANDOVER), otherwise cooling-off (COOLING), as for every
+     * setup within 48 hours of a SIM swap. confirmTag (SotpCrypto.confirmTag) lets the SIM see that the bank agreed.
      */
     @Override
-    public synchronized SlotState confirmSlot(String senderId, byte[] simId, long serviceId) {
+    public synchronized SlotState confirmSlot(String senderId, byte[] simId, long serviceId, byte[] confirmTag) {
         authorise(senderId, serviceId);
+        if (confirmTag == null || confirmTag.length != Sop.MAC_LEN) throw new IllegalArgumentException("confirmation tag missing");
         Sim sim = simById(simId);
         Slot slot = findSlot(sim, serviceId);
         if (slot == null || slot.state != SlotState.AWAITING_BANK) throw new IllegalStateException("no setup waiting for the bank on this SIM");
         slot.activatedAt = now();
         Slot old = slot.replaces == null ? null : findSlot(sims.get(slot.replaces), serviceId);
-        if (old == null || (old.state != SlotState.ACTIVE && old.state != SlotState.COOLING)) {
-            slot.state = SlotState.ACTIVE;
-            accountBindings.put(binding(slot), sim.key());
-            sendStatus(slot, Sop.ST_READY);
-        } else if (reachable(sims.get(old.simId))) {
+        slot.confirmTag = confirmTag.clone();
+        boolean usable = old != null && (old.state == SlotState.ACTIVE || old.state == SlotState.COOLING);
+        long swapEnds = verified.contains(verifiedKey(slot)) ? 0 : swappedAt.getOrDefault(sim.msisdn(), -COOLING_OFF_S) + COOLING_OFF_S;
+        if (usable && reachable(sims.get(old.simId))) {
             slot.state = SlotState.PENDING_HANDOVER;          // not used for delivery until the move is approved
             sendStatus(slot, Sop.ST_WAITING_OLD);
             notify(senderId, new Event("account.endpoint_change_requested", sim.msisdn(), serviceId, slot.keyVersion,
                     sim.simId().clone(), slot.accountRef));
             sendHandoverRequest(old, slot);
-        } else {                                              // SIM swap: the old SIM can no longer answer
-            slot.state = SlotState.COOLING;
-            slot.coolingUntil = now() + COOLING_OFF_S;
+        } else {
+            long until = Math.max(slot.coolingUntil, Math.max(swapEnds, usable ? now() + COOLING_OFF_S : 0));
             accountBindings.put(binding(slot), sim.key());
-            old.state = SlotState.MOVED;
-            sendStatus(slot, Sop.ST_COOLING);
-            notify(senderId, new Event("account.endpoint_changed", sim.msisdn(), serviceId, slot.keyVersion,
-                    sim.simId().clone(), null, null, null, 0, slot.accountRef, Hex.decode(old.simId), slot.coolingUntil, null, null));
+            if (usable) old.state = SlotState.MOVED;          // SIM swap: the old SIM can no longer answer
+            if (until > now()) {
+                slot.state = SlotState.COOLING;
+                slot.coolingUntil = until;
+                sendStatus(slot, Sop.ST_COOLING);
+                notify(senderId, new Event("account.endpoint_changed", sim.msisdn(), serviceId, slot.keyVersion,
+                        sim.simId().clone(), null, null, null, 0, slot.accountRef, old == null ? null : Hex.decode(old.simId),
+                        slot.coolingUntil, null, null));
+            } else {
+                slot.state = SlotState.ACTIVE;
+                slot.coolingUntil = 0;
+                sendStatus(slot, Sop.ST_READY);
+            }
         }
         log("slot." + slot.state.name().toLowerCase(), sim.msisdn(), serviceId);
         return slot.state;
@@ -376,13 +437,11 @@ public final class Platform implements PlatformApi {
         if (slot == null || slot.state != SlotState.AWAITING_BANK) throw new IllegalStateException("no setup waiting for the bank on this SIM");
         sendStatus(slot, Sop.ST_FAILED);
         slot.state = SlotState.FAILED;
-        slot.signPub = null;
-        slot.boxPub = null;
         log("slot.rejected", sim.msisdn(), serviceId);
     }
 
     /**
-     * Bank-assisted recovery: the old SIM is lost or never answered, and the bank re-verified the customer itself
+     * The bank confirms a change of SIM: it checked the old SIM's approval itself, or the old SIM is lost or never answered, and the bank re-verified the customer itself
      * (branch, agent with NID biometric, call-back). The new SIM becomes active; the old one stops getting codes.
      */
     @Override
@@ -393,7 +452,8 @@ public final class Platform implements PlatformApi {
         if (neu == null || (neu.state != SlotState.PENDING_HANDOVER && neu.state != SlotState.COOLING)) {
             throw new IllegalStateException("no change of SIM waiting for this SIM");
         }
-        for (Handover h : handovers) if (h.neu == neu && h.result.equals("pending")) h.result = "bank_confirmed";
+        handovers.removeIf(h -> h.neu == neu);
+        verified.add(verifiedKey(neu));
         if (neu.replaces != null) {
             Slot old = findSlot(sims.get(neu.replaces), serviceId);
             if (old != null && (old.state == SlotState.ACTIVE || old.state == SlotState.COOLING)) {
@@ -409,73 +469,70 @@ public final class Platform implements PlatformApi {
     }
 
     // ------------------------------------------------------------------ OTP (PROTOCOL section 7)
-    /** End-to-end mode, step 1: reserve the next header; the bank seals to boxPub itself. */
+    /** Step 1: reserve the next header. The bank seals the code under the key it shares with the SIM. */
     @Override
     public Ticket prepareOtp(String senderId, String msisdn, long serviceId) {
+        return reserve(senderId, msisdn, serviceId, Sop.OTP_DELIVER);
+    }
+
+    /** PIN unlock after the bank re-verified its customer in person: like a code, with body {1}. */
+    @Override
+    public Ticket prepareUnlock(String senderId, String msisdn, long serviceId) {
+        return reserve(senderId, msisdn, serviceId, Sop.UNLOCK);
+    }
+
+    private synchronized Ticket reserve(String senderId, String msisdn, long serviceId, int type) {
         authorise(senderId, serviceId);
+        expire();
         Slot slot = activeSlot(msisdn, serviceId);
         byte[] header;
         synchronized (slot) {
-            header = new Sop.Header(Sop.OTP_DELIVER, slot.index, ++slot.counter, now()).encode();
+            header = new Sop.Header(type, slot.index, ++slot.counter, now()).encode();
         }
         long id = ids.getAndIncrement();
-        tickets.put(id, new Object[] {slot, header});
-        return new Ticket(id, header, slot.boxPub.clone());
+        tickets.put(id, new Reserved(slot, header, now()));
+        return new Ticket(id, header.clone(), slot.keyHash.clone());
     }
 
-    /** End-to-end mode, step 2: forward the bank's sealed message. The OTP never exists on the platform. */
+    /** Step 2: forward the bank's sealed message. The OTP never exists on the platform. */
     @Override
-    public void deliverPrepared(String senderId, long ticketId, byte[] message) {
-        Object[] t = tickets.remove(ticketId);
-        if (t == null) throw new IllegalArgumentException("unknown or used ticket");
-        Slot slot = (Slot) t[0];
-        if (!slot.senderId.equals(senderId)) throw new IllegalArgumentException("not your ticket");
-        byte[] header = (byte[]) t[1];
-        if (message.length < header.length + Sop.EPH_LEN + 8 || !Arrays.equals(header, Hex.slice(message, 0, header.length))) {
+    public synchronized void deliverPrepared(String senderId, long ticketId, byte[] message) {
+        Reserved t = tickets.get(ticketId);
+        if (t == null || !t.slot().senderId.equals(senderId)) throw new IllegalArgumentException("unknown or used ticket");
+        byte[] header = t.header();
+        if (message.length < header.length || !Arrays.equals(header, Hex.slice(message, 0, header.length))) {
             throw new IllegalArgumentException("message does not carry the reserved header");
         }
-        checkSize(senderId, message.length);
+        boolean unlock = header[1] == Sop.UNLOCK;
+        if (unlock && message.length != Sop.HEADER_LEN + Sop.SALT_LEN + 1 + Sop.TAG_LEN) {
+            throw new IllegalArgumentException("not a PIN unlock message");
+        }
+        if (!unlock) checkSize(senderId, message.length);
+        tickets.remove(ticketId);
+        Slot slot = t.slot();
         Sim sim = sims.get(slot.simId);
         send(sim, message);
-        log("otp.forwarded", sim.msisdn(), slot.serviceId);
+        log(unlock ? "unlock.sent" : "otp.forwarded", sim.msisdn(), slot.serviceId);
+        if (unlock) {
+            // One PIN guards every bank on the SIM: the others hear that it was reset and can limit payments for a while.
+            for (Slot other : sim.slots().values()) {
+                if (other.senderId.equals(senderId) || (other.state != SlotState.ACTIVE && other.state != SlotState.COOLING)) continue;
+                notify(other.senderId, new Event("sim.pin_reset", sim.msisdn(), other.serviceId, other.keyVersion, sim.simId().clone(),
+                        null, null, null, 0, other.accountRef, null, now() + COOLING_OFF_S, null, null));
+            }
+        }
     }
 
-    /**
-     * Simple mode with the bank's own wording: the bank reserved a header with prepareOtp, signed its wording over
-     * it (Sop.wordingSigningMessage) and sends body || wording || signature; the platform seals it and forgets it.
-     */
-    @Override
-    public void sealPrepared(String senderId, long ticketId, byte[] body) {
-        Object[] t = tickets.remove(ticketId);
-        if (t == null) throw new IllegalArgumentException("unknown or used ticket");
-        Slot slot = (Slot) t[0];
-        if (!slot.senderId.equals(senderId)) throw new IllegalArgumentException("not your ticket");
-        byte[] msg = Sop.boxSeal(slot.boxPub, slotPsk(slot), Sop.Header.decode((byte[]) t[1]), body, null);
-        checkSize(senderId, msg.length);
-        Sim sim = sims.get(slot.simId);
-        send(sim, msg);
-        log("otp.sealed_and_sent", sim.msisdn(), slot.serviceId);
-    }
-
-    /** Built-in wording fits one SMS; the bank's own wording may take up to three. */
+    /** Exactly one of the two lengths a code message can have. */
     private void checkSize(String senderId, int length) {
-        int max = wordingMode(senderId) == WordingMode.BANK_WORDING ? Sop.OTP_MAX_BANK_WORDING : Sop.OTP_MAX_BUILT_IN;
-        if (length > max) throw new IllegalArgumentException("code message too long for this bank's wording setting ("
-                + length + " > " + max + " bytes)");
-    }
-
-    /** Simple mode (small senders over mutual TLS): the platform seals and forgets the OTP. */
-    @Override
-    public void sendOtp(String senderId, String msisdn, long serviceId, Sop.OtpBody otp) {
-        authorise(senderId, serviceId);
-        Slot slot = activeSlot(msisdn, serviceId);
-        sendSealed(slot, Sop.OTP_DELIVER, otp.encode());
-        log("otp.sealed_and_sent", msisdn, serviceId);
+        if (length == Sop.OTP_LEN_BUILT_IN) return;
+        if (length == Sop.OTP_LEN_BANK_WORDING && wordingMode(senderId) == WordingMode.BANK_WORDING) return;
+        throw new IllegalArgumentException("code message has the wrong length for this bank's wording setting (" + length + " bytes)");
     }
 
     /** Remove a bank from the SIM. */
     @Override
-    public void revoke(String senderId, String msisdn, long serviceId) {
+    public synchronized void revoke(String senderId, String msisdn, long serviceId) {
         authorise(senderId, serviceId);
         Slot slot = activeSlot(msisdn, serviceId);
         sendSealed(slot, Sop.REVOKE_SLOT, new byte[] {1});
@@ -484,34 +541,28 @@ public final class Platform implements PlatformApi {
         log("slot.revoked", msisdn, serviceId);
     }
 
-    /** PIN unlock, step 1: the bank re-verified its customer in person; it signs these bytes. Returns {counter, bytes}. */
+    /**
+     * Plain SMS from a bank to its customer (a receipt, never a code). The sender name is the bank's own catalog name,
+     * so one bank cannot write as another.
+     */
     @Override
-    public Object[] unlockToSign(String senderId, String msisdn, long serviceId) {
-        authorise(senderId, serviceId);
-        Slot slot = activeSlot(msisdn, serviceId);
-        long ctr;
-        synchronized (slot) {
-            ctr = ++slot.counter;
-        }
-        return new Object[] {ctr, Sop.unlockSigningMessage(sims.get(slot.simId).simId(), slot.index, ctr)};
-    }
-
-    /** PIN unlock, step 2: send UNLOCK with the bank's signature. */
-    @Override
-    public void sendUnlock(String senderId, String msisdn, long serviceId, long counter, byte[] signature) {
-        authorise(senderId, serviceId);
-        Slot slot = activeSlot(msisdn, serviceId);
+    public void sendInboxText(String senderId, String msisdn, String text) {
         Sender s = senders.get(senderId);
-        Sim sim = sims.get(slot.simId);
-        send(sim, Sop.withMac(slotPsk(slot), sim.simId(),
-                Sop.plain(new Sop.Header(Sop.UNLOCK, slot.index, counter, now()), Hex.concat(s.instPub(), signature))));
-        log("unlock.sent", msisdn, serviceId);
+        if (s == null) throw new IllegalArgumentException("unknown sender");
+        sms.sendText(smsName(s.name(), s.id()), msisdn, text);
     }
 
-    /** Lab helper for a bank's plain receipt SMS (banks normally use their own SMS route). Never contains a code. */
+    /** The sender name a phone shows: letters and digits of the bank's name, at most 11. */
+    private static String smsName(String name, String id) {
+        String from = name.replaceAll("[^A-Za-z0-9]", "").toUpperCase(java.util.Locale.ROOT);
+        if (from.isEmpty()) from = id.toUpperCase(java.util.Locale.ROOT);
+        return from.length() > 11 ? from.substring(0, 11) : from;
+    }
+
+    /** True if this bank may ask about this service: which SIMs use it is that bank's customers' business only. */
     @Override
-    public void sendInboxText(String from, String msisdn, String text) {
-        sms.sendText(from, msisdn, text);
+    public synchronized boolean ownsService(String senderId, long serviceId) {
+        return senderId.equals(serviceOwner.get(serviceId));
     }
 
     /** State of the bank's slot on the number's current SIM, or null. */
@@ -533,27 +584,46 @@ public final class Platform implements PlatformApi {
 
     @Override
     public List<String> audit() {
-        return new ArrayList<>(audit);
+        synchronized (audit) {
+            return new ArrayList<>(audit);
+        }
     }
 
     // ------------------------------------------------------------------ MO
-    private void onMoSegment(String msisdn, Tpdu.Segment seg) {
+    /** Anyone who can send an SMS to the short code reaches this: check everything, keep little, and not for long. */
+    private synchronized void onMoSegment(String msisdn, Tpdu.Segment seg) {
+        if (!current.containsKey(msisdn)) return;
         byte[] payload = seg.payload();
         int[] c = concat(seg.udh());
-        if (c != null) {
-            Map<Integer, byte[][]> m = moParts.computeIfAbsent(msisdn, k -> new ConcurrentHashMap<>());
-            byte[][] parts = m.computeIfAbsent(c[0], k -> new byte[c[1]][]);
-            parts[c[2] - 1] = payload;
-            for (byte[] p : parts) if (p == null) return;
-            m.remove(c[0]);
-            payload = Hex.concat(parts);
+        if (c == null) {
+            if (seg.udh().length == 0) onMo(msisdn, payload);
+            return;
         }
-        onMo(msisdn, payload);
+        int total = c[1], seq = c[2];
+        if (total < 2 || total > MAX_MO_PARTS || seq < 1 || seq > total || payload.length == 0 || payload.length > Tpdu.MAX_UD) return;
+        long now = now();
+        Map<Integer, Partial> m = moParts.computeIfAbsent(msisdn, k -> new LinkedHashMap<>());
+        m.values().removeIf(p -> now - p.at() > MO_PART_TTL_S);
+        int key = c[0] << 8 | total;                                // a wrong total cannot disturb the real message
+        Partial p = m.get(key);
+        if (p == null) {
+            if (m.size() >= MAX_PARTIALS_PER_NUMBER) m.remove(m.keySet().iterator().next());
+            p = new Partial(new byte[total][], now);
+            m.put(key, p);
+        }
+        p.parts()[seq - 1] = payload;
+        for (byte[] part : p.parts()) if (part == null) return;
+        m.remove(key);
+        if (m.isEmpty()) moParts.remove(msisdn);
+        onMo(msisdn, Hex.concat(p.parts()));
     }
 
+    private static final int MAX_MO_PARTS = 9;
+
+    /** {ref, total, seq} of an 8-bit concatenation element, or null if there is none or the header is malformed. */
     private static int[] concat(byte[] udh) {
         for (int i = 0; i + 1 < udh.length; i += 2 + (udh[i + 1] & 0xFF)) {
-            if (udh[i] == 0) return new int[] {udh[i + 2] & 0xFF, udh[i + 3] & 0xFF, udh[i + 4] & 0xFF};
+            if (udh[i] == 0) return udh[i + 1] == 3 && i + 4 < udh.length ? new int[] {udh[i + 2] & 0xFF, udh[i + 3] & 0xFF, udh[i + 4] & 0xFF} : null;
         }
         return null;
     }
@@ -571,100 +641,104 @@ public final class Platform implements PlatformApi {
         }
         Slot slot = sim.slots().get(h.slot());
         if (slot == null) return;
-        byte[] withMac = m;
-        m = Sop.checkMac(slotPsk(slot), sim.simId(), withMac);   // hybrid 2.1: only the SIM holding the key
+        boolean proof = h.type() == Sop.SLOT_PROOF;
+        int ver = proof && slot.nextVersion != 0 ? slot.nextVersion : slot.keyVersion;
+        m = Sop.checkMac(slotPsk(slot, ver), sim.simId(), m);          // only the SIM holding the key
         if (m == null) {
             log("mo.bad_mac", msisdn, slot.serviceId);
             return;
         }
-        if (h.type() == Sop.SLOT_PROOF && m.length == 157 && slot.state == SlotState.WAITING_PROOF) {
-            onSlotProof(sim, slot, m);
-        } else if (h.type() == Sop.FRAUD_REPORT && m.length == 80 && slot.signPub != null) {
-            byte[] hdr = Hex.slice(m, 0, 11), body = Hex.slice(m, 11, 16), sig = Hex.slice(m, 16, 80);
-            if (!SotpCrypto.verify(slot.signPub, Sop.moSigningMessage(sim.simId(), slot.serviceId, slot.keyVersion, hdr, body), sig)) {
-                log("fraud.bad_signature", msisdn, slot.serviceId);
-                return;
-            }
+        if (proof) {
+            if (m.length == Sop.SLOT_PROOF_LEN && h.counter() == slot.activateCounter
+                    && (slot.state == SlotState.WAITING_PROOF || slot.nextVersion != 0)) onSlotProof(sim, slot, m);
+        } else if (h.type() == Sop.FRAUD_REPORT && m.length == Sop.FRAUD_REPORT_LEN && slot.keyHash != null) {
+            if (slot.reported.contains(h.counter())) return;           // the same report again
+            slot.reported.add(h.counter());
+            if (slot.reported.size() > 16) slot.reported.remove(0);
             log("fraud.reported", msisdn, slot.serviceId);
             notify(slot.senderId, new Event("fraud.reported", msisdn, slot.serviceId, slot.keyVersion, sim.simId().clone(),
-                    null, null, null, Hex.readU32(body, 1), slot.accountRef, null, 0, null, null));
-        } else if (h.type() == Sop.HANDOVER_RESPONSE && m.length == 76 && slot.signPub != null) {
-            onHandoverResponse(slot, h.counter(), m[11] & 0xFF, Hex.slice(m, 12, 76));
+                    null, Hex.slice(m, 0, 16), Hex.slice(m, 16, 48), Hex.readU32(m, 12), slot.accountRef, null, 0, null, null));
+        } else if (h.type() == Sop.HANDOVER_RESPONSE && m.length == Sop.HANDOVER_RESPONSE_LEN && slot.keyHash != null) {
+            onHandoverResponse(slot, h.counter(), m[11] & 0xFF, Hex.slice(m, 12, 44));
         }
     }
 
     private void onSlotProof(Sim sim, Slot slot, byte[] m) {
-        slot.signPub = Hex.slice(m, 11, 76);
-        slot.boxPub = Hex.slice(m, 76, 141);
+        handovers.removeIf(h -> h.old == slot || h.neu == slot);
+        if (slot.nextVersion != 0) {                                    // the SIM has replaced its old key by now
+            slot.keyVersion = slot.nextVersion;
+            slot.accountRef = slot.nextAccountRef;
+            slot.nextVersion = 0;
+            slot.nextAccountRef = null;
+        }
+        byte[] ct = Hex.slice(m, 11, 11 + SotpCrypto.KEM_CT_LEN);
+        slot.keyHash = SotpCrypto.slotKeyHash(ct);
+        slot.confirmTag = null;
+        slot.reported.clear();
         slot.state = SlotState.AWAITING_BANK;
         String previous = accountBindings.get(binding(slot));
         slot.replaces = previous != null && !previous.equals(sim.key()) ? previous : null;
         log("slot.proof_received", sim.msisdn(), slot.serviceId);
-        // The bank gets the new keys and decides; the SIM says "ready" only after confirmSlot.
+        // The bank opens the ciphertext, checks the setup code and decides; the SIM says "ready" only after confirmSlot.
         notify(slot.senderId, new Event("slot.activated", sim.msisdn(), slot.serviceId, slot.keyVersion, sim.simId().clone(),
-                slot.signPub.clone(), slot.boxPub.clone(), Hex.slice(m, 141, 157), 0, slot.accountRef,
-                slot.replaces == null ? null : Hex.decode(slot.replaces), 0, null, slotPsk(slot)));
+                ct, null, Hex.slice(m, 11 + SotpCrypto.KEM_CT_LEN, m.length), 0, slot.accountRef,
+                slot.replaces == null ? null : Hex.decode(slot.replaces), 0, null, slotPsk(slot, slot.keyVersion)));
     }
 
     // ------------------------------------------------------------------ HANDOVER (move a bank to another SIM)
     private void sendHandoverRequest(Slot old, Slot neu) {
-        byte[] body = Sop.handoverRequestBody(sims.get(neu.simId).simId(), neu.signPub, "a new SIM");
-        byte[] msg;
-        long ctr;
-        synchronized (old) {
-            ctr = ++old.counter;
-            msg = Sop.boxSeal(old.boxPub, slotPsk(old), new Sop.Header(Sop.HANDOVER_REQUEST, old.index, ctr, now()), body, null);
-        }
+        byte[] body = Sop.handoverRequestBody(sims.get(neu.simId).simId(), neu.keyHash, "a new SIM");
+        long ctr = sendSealed(old, Sop.HANDOVER_REQUEST, body);
+        handovers.removeIf(h -> h.old == old || h.neu == neu);
         handovers.add(new Handover(old, neu, ctr, body));
-        send(sims.get(old.simId), msg);
         log("handover.requested", sims.get(old.simId).msisdn(), old.serviceId);
     }
 
-    private void onHandoverResponse(Slot old, long counter, int decision, byte[] sig) {
+    /**
+     * The old SIM answered. Only the bank can check the answer (it carries a tag under the key the bank shares with
+     * that SIM), so an approval changes nothing here until the bank confirms. "Not me" blocks the new SIM at once:
+     * the safe side needs no second opinion.
+     */
+    private void onHandoverResponse(Slot old, long counter, int decision, byte[] bankTag) {
         Handover h = null;
         for (Handover x : handovers) if (x.old == old && x.counter == counter && x.result.equals("pending")) h = x;
-        if (h == null) return;
+        if (h == null || (decision != Sop.DECISION_APPROVE && decision != Sop.DECISION_NOT_ME)) return;
         Sim oldSim = sims.get(old.simId), newSim = sims.get(h.neu.simId);
-        byte[] signed = Sop.handoverSigningMessage(oldSim.simId(), old.serviceId, old.keyVersion, counter, h.body, decision);
-        if (!SotpCrypto.verify(old.signPub, signed, sig)) {
-            h.result = "invalid_signature";
-            log("handover.bad_signature", oldSim.msisdn(), old.serviceId);
-            return;
-        }
-        HandoverProof proof = new HandoverProof(oldSim.simId().clone(), old.keyVersion, counter, h.body.clone(), decision,
-                sig.clone(), newSim.simId().clone(), h.neu.signPub.clone());
         Slot neu = h.neu;
-        if (decision == Sop.DECISION_APPROVE) {
+        HandoverProof proof = new HandoverProof(oldSim.simId().clone(), old.keyVersion, counter, h.body.clone(), decision,
+                bankTag, newSim.simId().clone(), neu.keyHash.clone());
+        boolean approved = decision == Sop.DECISION_APPROVE;
+        if (approved) {
             h.result = "approved";
-            neu.state = SlotState.ACTIVE;
-            neu.coolingUntil = 0;
-            old.state = SlotState.MOVED;
-            accountBindings.put(binding(neu), newSim.key());
-            sendStatus(neu, Sop.ST_READY);
-            sendStatus(old, Sop.ST_MOVED);
-            notify(neu.senderId, new Event("account.handover_approved", newSim.msisdn(), neu.serviceId, neu.keyVersion,
-                    newSim.simId().clone(), null, null, null, 0, neu.accountRef, oldSim.simId().clone(), 0, proof, null));
         } else {
-            h.result = "not_me";
+            handovers.remove(h);
             neu.state = SlotState.BLOCKED;
             sendStatus(neu, Sop.ST_BLOCKED);
-            notify(neu.senderId, new Event("fraud.endpoint_change_rejected", newSim.msisdn(), neu.serviceId, neu.keyVersion,
-                    newSim.simId().clone(), null, null, null, 0, neu.accountRef, oldSim.simId().clone(), 0, proof, null));
         }
-        log("handover." + h.result, newSim.msisdn(), old.serviceId);
+        log(approved ? "handover.approved" : "handover.not_me", newSim.msisdn(), old.serviceId);
+        notify(neu.senderId, new Event(approved ? "account.handover_approved" : "fraud.endpoint_change_rejected", newSim.msisdn(),
+                neu.serviceId, neu.keyVersion, newSim.simId().clone(), null, null, null, 0, neu.accountRef, oldSim.simId().clone(), 0, proof, null));
     }
 
     // ------------------------------------------------------------------ internals
     private void sendStatus(Slot slot, int status) {
-        sendSealed(slot, Sop.SLOT_STATUS, new byte[] {(byte) status});
+        byte[] body = {(byte) status};
+        if (status == Sop.ST_READY || status == Sop.ST_COOLING) body = Hex.concat(body, slot.confirmTag);
+        sendSealed(slot, Sop.SLOT_STATUS, body);
     }
 
-    private void sendSealed(Slot slot, int type, byte[] body) {
+    /** A notice of the platform (status, remove, move), sealed with its own key for the slot. Returns its counter. */
+    private long sendSealed(Slot slot, int type, byte[] body) {
+        Sim sim = sims.get(slot.simId);
+        long ctr;
         byte[] msg;
         synchronized (slot) {
-            msg = Sop.boxSeal(slot.boxPub, slotPsk(slot), new Sop.Header(type, slot.index, ++slot.counter, now()), body, null);
+            ctr = ++slot.counter;
+            byte[] key = SotpCrypto.platformKey(hsm.simPsk(sim.simId()), slot.serviceId, slot.keyVersion);
+            msg = Sop.seal(key, new Sop.Address(sim.simId(), slot.serviceId, slot.keyVersion), new Sop.Header(type, slot.index, ctr, now()), body);
         }
-        send(sims.get(slot.simId), msg);
+        send(sim, msg);
+        return ctr;
     }
 
     /** Sends to a SIM only while the operator still serves its number with it: never to the SIM that replaced it. */
@@ -677,9 +751,9 @@ public final class Platform implements PlatformApi {
         sms.sendDataDownload(shortCode, sim.msisdn(), Tpdu.commandPacketSegments(cp));
     }
 
-    /** The slot's share of the SIM's pre-shared key: HKDF-SHA-384(sim psk from the HSM, sid, ver). */
-    private byte[] slotPsk(Slot slot) {
-        return SotpCrypto.slotPsk(hsm.simPsk(sims.get(slot.simId).simId()), slot.serviceId, slot.keyVersion);
+    /** The slot's share of the SIM's key: HKDF-SHA-384(sim psk from the HSM, sid, ver). */
+    private byte[] slotPsk(Slot slot, int keyVersion) {
+        return SotpCrypto.slotPsk(hsm.simPsk(sims.get(slot.simId).simId()), slot.serviceId, keyVersion);
     }
 
     private boolean reachable(Sim sim) {
@@ -728,6 +802,17 @@ public final class Platform implements PlatformApi {
         return s.serviceId + "/" + s.accountRef;
     }
 
+    private static String verifiedKey(Slot s) {
+        return binding(s) + "@" + s.simId;
+    }
+
+    /** Forgets reservations nobody used. */
+    private void expire() {
+        long now = now();
+        registrations.values().removeIf(r -> now - r.at() > REGISTRATION_TTL_S);
+        tickets.values().removeIf(t -> now - t.at() > TICKET_TTL_S);
+    }
+
     private void authorise(String senderId, long serviceId) {
         if (!senderId.equals(serviceOwner.get(serviceId))) throw new SecurityException("service does not belong to sender");
     }
@@ -737,7 +822,10 @@ public final class Platform implements PlatformApi {
     }
 
     private void log(String event, String msisdn, long serviceId) {
-        audit.add(event + " " + msisdn + " " + serviceId);
+        synchronized (audit) {
+            if (audit.size() >= MAX_AUDIT) audit.removeFirst();
+            audit.addLast(event + " " + msisdn + " " + serviceId);
+        }
     }
 
     // ------------------------------------------------------------------ whole-state snapshot (high-availability cluster)
@@ -745,7 +833,7 @@ public final class Platform implements PlatformApi {
     /**
      * Writes the platform's whole state (banks, catalog, SIMs and slots, registrations, tickets, moves in progress,
      * partial MO messages, counters, audit). With {@link #readState} it lets a replicated platform take snapshots and
-     * compact its log. Holds public keys and counters only: no secret of any SIM or bank.
+     * compact its log. Holds no secret of a SIM or a bank.
      */
     public synchronized void writeState(java.io.DataOutputStream out) throws java.io.IOException {
         out.writeInt(STATE_VERSION);
@@ -753,7 +841,7 @@ public final class Platform implements PlatformApi {
         for (Sender sd : senders.values()) {
             str(out, sd.id());
             str(out, sd.name());
-            bytes(out, sd.instPub());
+            bytes(out, sd.keys());
             out.writeInt(sd.nameIdx());
             WordingMode w = wordingModes.get(sd.id());
             str(out, w == null ? null : w.name());
@@ -777,8 +865,13 @@ public final class Platform implements PlatformApi {
                 str(out, sl.accountRef);
                 out.writeInt(sl.keyVersion);
                 out.writeLong(sl.counter);
-                bytes(out, sl.signPub);
-                bytes(out, sl.boxPub);
+                bytes(out, sl.keyHash);
+                bytes(out, sl.confirmTag);
+                out.writeLong(sl.activateCounter);
+                out.writeInt(sl.nextVersion);
+                str(out, sl.nextAccountRef);
+                out.writeInt(sl.reported.size());
+                for (long c : sl.reported) out.writeLong(c);
                 out.writeByte(sl.state.ordinal());
                 str(out, sl.replaces);
                 out.writeLong(sl.coolingUntil);
@@ -787,6 +880,13 @@ public final class Platform implements PlatformApi {
         }
         strMap(out, current);
         strMap(out, accountBindings);
+        out.writeInt(swappedAt.size());
+        for (Map.Entry<String, Long> e : swappedAt.entrySet()) {
+            str(out, e.getKey());
+            out.writeLong(e.getValue());
+        }
+        out.writeInt(verified.size());
+        for (String v : verified) str(out, v);
         out.writeInt(handovers.size());
         for (Handover h : handovers) {
             str(out, h.old.simId);
@@ -806,29 +906,33 @@ public final class Platform implements PlatformApi {
             out.writeInt(r.slot());
             out.writeInt(r.keyVersion());
             str(out, r.accountRef());
+            out.writeLong(r.at());
         }
         out.writeInt(tickets.size());
-        for (Map.Entry<Long, Object[]> e : tickets.entrySet()) {
-            Slot sl = (Slot) e.getValue()[0];
+        for (Map.Entry<Long, Reserved> e : tickets.entrySet()) {
+            Slot sl = e.getValue().slot();
             out.writeLong(e.getKey());
             str(out, sl.simId);
             out.writeInt(sl.index);
-            bytes(out, (byte[]) e.getValue()[1]);
+            bytes(out, e.getValue().header());
+            out.writeLong(e.getValue().at());
         }
         out.writeInt(moParts.size());
-        for (Map.Entry<String, Map<Integer, byte[][]>> e : moParts.entrySet()) {
+        for (Map.Entry<String, Map<Integer, Partial>> e : moParts.entrySet()) {
             str(out, e.getKey());
             out.writeInt(e.getValue().size());
-            for (Map.Entry<Integer, byte[][]> m : e.getValue().entrySet()) {
+            for (Map.Entry<Integer, Partial> m : e.getValue().entrySet()) {
                 out.writeInt(m.getKey());
-                out.writeInt(m.getValue().length);
-                for (byte[] part : m.getValue()) bytes(out, part);
+                out.writeLong(m.getValue().at());
+                out.writeInt(m.getValue().parts().length);
+                for (byte[] part : m.getValue().parts()) bytes(out, part);
             }
         }
         out.writeLong(ids.get());
         out.writeLong(otaCounter.get());
-        out.writeInt(audit.size());
-        for (String a : audit) str(out, a);
+        List<String> lines = audit();
+        out.writeInt(lines.size());
+        for (String a : lines) str(out, a);
     }
 
     /**
@@ -849,7 +953,8 @@ public final class Platform implements PlatformApi {
         registrations.clear();
         tickets.clear();
         moParts.clear();
-        audit.clear();
+        swappedAt.clear();
+        verified.clear();
         int n = in.readInt();
         for (int i = 0; i < n; i++) {
             String id = str(in), name = str(in);
@@ -876,8 +981,12 @@ public final class Platform implements PlatformApi {
                 int ver = in.readInt();
                 Slot sl = new Slot(sim.key(), index, sid, ver, sender, account);
                 sl.counter = in.readLong();
-                sl.signPub = bytes(in);
-                sl.boxPub = bytes(in);
+                sl.keyHash = bytes(in);
+                sl.confirmTag = bytes(in);
+                sl.activateCounter = in.readLong();
+                sl.nextVersion = in.readInt();
+                sl.nextAccountRef = str(in);
+                for (int c = in.readInt(); c > 0; c--) sl.reported.add(in.readLong());
                 sl.state = SlotState.values()[in.readUnsignedByte()];
                 sl.replaces = str(in);
                 sl.coolingUntil = in.readLong();
@@ -889,6 +998,10 @@ public final class Platform implements PlatformApi {
         strMapInto(in, current);
         strMapInto(in, accountBindings);
         n = in.readInt();
+        for (int i = 0; i < n; i++) swappedAt.put(str(in), in.readLong());
+        n = in.readInt();
+        for (int i = 0; i < n; i++) verified.add(str(in));
+        n = in.readInt();
         for (int i = 0; i < n; i++) {
             Slot old = sims.get(str(in)).slots().get(in.readInt());
             Slot neu = sims.get(str(in)).slots().get(in.readInt());
@@ -898,25 +1011,26 @@ public final class Platform implements PlatformApi {
         }
         n = in.readInt();
         for (int i = 0; i < n; i++) {
-            Registration r = new Registration(in.readLong(), str(in), str(in), in.readLong(), in.readInt(), in.readInt(), str(in));
+            Registration r = new Registration(in.readLong(), str(in), str(in), in.readLong(), in.readInt(), in.readInt(), str(in), in.readLong());
             registrations.put(r.id(), r);
         }
         n = in.readInt();
         for (int i = 0; i < n; i++) {
             long id = in.readLong();
             Slot sl = sims.get(str(in)).slots().get(in.readInt());
-            tickets.put(id, new Object[] {sl, bytes(in)});
+            tickets.put(id, new Reserved(sl, bytes(in), in.readLong()));
         }
         n = in.readInt();
         for (int i = 0; i < n; i++) {
             String msisdn = str(in);
-            Map<Integer, byte[][]> m = new ConcurrentHashMap<>();
+            Map<Integer, Partial> m = new LinkedHashMap<>();
             int refs = in.readInt();
             for (int j = 0; j < refs; j++) {
                 int ref = in.readInt();
+                long at = in.readLong();
                 byte[][] parts = new byte[in.readInt()][];
                 for (int k = 0; k < parts.length; k++) parts[k] = bytes(in);
-                m.put(ref, parts);
+                m.put(ref, new Partial(parts, at));
             }
             moParts.put(msisdn, m);
         }
@@ -925,10 +1039,13 @@ public final class Platform implements PlatformApi {
         n = in.readInt();
         List<String> a = new ArrayList<>(n);
         for (int i = 0; i < n; i++) a.add(str(in));
-        audit.addAll(a);
+        synchronized (audit) {
+            audit.clear();
+            audit.addAll(a);
+        }
     }
 
-    private static final int STATE_VERSION = 1;
+    private static final int STATE_VERSION = 2;
 
     private static void str(java.io.DataOutputStream out, String s) throws java.io.IOException {
         bytes(out, s == null ? null : s.getBytes(java.nio.charset.StandardCharsets.UTF_8));

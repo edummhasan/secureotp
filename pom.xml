@@ -20,6 +20,7 @@
     <module>sotp-uicc-sim</module>
     <module>sotp-applet</module>
     <module>sotp-platform</module>
+    <module>sotp-guard</module>
     <module>sotp-mockbank</module>
     <module>sotp-smpp-sim</module>
     <module>sotp-cluster</module>
@@ -29,10 +30,10 @@
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>17</maven.compiler.release>
-    <bouncycastle.version>1.80</bouncycastle.version>
+    <bouncycastle.version>1.87</bouncycastle.version>
     <jcardsim.version>3.0.5.11</jcardsim.version>
-    <jsmpp.version>3.0.0</jsmpp.version>
-    <jackson.version>2.18.2</jackson.version>
+    <jsmpp.version>3.0.2</jsmpp.version>
+    <jackson.version>2.18.13</jackson.version>
     <junit.version>5.11.4</junit.version>
     <slf4j.version>1.7.36</slf4j.version>
   </properties>
@@ -61,6 +62,11 @@
       </dependency>
       <dependency>
         <groupId>bd.secureotp</groupId>
+        <artifactId>sotp-guard</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>bd.secureotp</groupId>
         <artifactId>sotp-mockbank</artifactId>
         <version>${project.version}</version>
       </dependency>
@@ -77,6 +83,11 @@
       <dependency>
         <groupId>org.bouncycastle</groupId>
         <artifactId>bcprov-jdk18on</artifactId>
+        <version>${bouncycastle.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bctls-jdk18on</artifactId>
         <version>${bouncycastle.version}</version>
       </dependency>
       <dependency>

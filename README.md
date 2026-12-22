@@ -2,10 +2,13 @@
 
 **Confidential until the patent application is filed. Keep this repository private.**
 
-One-time codes delivered to the SIM card, not the SMS inbox. Protocol 2.0 (design v0.5.1, System Design v1.3):
+One-time codes delivered to the SIM card, not the SMS inbox. Protocol 3.0, post-quantum:
 
-- **Keys on the SIM only.** The card secret, each bank's signing and receiving keys, and the PIN never leave the SIM.
-  The platform and the bank hold public keys only.
+- **Only the bank and the SIM can open a code.** At setup they agree an AES-256 key with ML-KEM-768. The platform in between
+  cannot read a code or make one up. No elliptic curves on the SIM.
+- **Post-quantum signatures and links.** ML-DSA-65 for banks and platform, TLS with ML-KEM between servers.
+- **A fraud guard** (machine learning, inside the bank) that can only make the bank stricter.
+- **The PIN never leaves the SIM.**
 - **OTP only.** The bank confirms payments itself.
 - **One SecureOTP PIN** for every code from every bank.
 - **Codes arrive by SIM data download** (TP-PID 7F, class 2), never in the Messages inbox, and are wiped from
@@ -22,14 +25,15 @@ One-time codes delivered to the SIM card, not the SMS inbox. Protocol 2.0 (desig
 | `sotp-protocol` | SOP messages, crypto, SMS / OTA / ENVELOPE codecs |
 | `sotp-applet` | The SIM applet (Java Card 3.0.5) and `build.xml` for CAP files |
 | `sotp-platform` | The SecureOTP platform, HSM interface, SMPP client |
+| `sotp-guard` | The fraud guard: an isolation forest and fixed rules, in plain Java ([docs/SECURITY_PQ_AI.md](docs/SECURITY_PQ_AI.md)) |
 | `sotp-mockbank` | A fictional bank, and its SecureOTP web app (`BankPortal`, `PortalServer`, route R8) |
 | `sotp-uicc-sim` | SIM Toolkit simulator: our `uicc.toolkit` API copy and a simulated UICC on jCardSim (docs/STK_SIMULATOR.md) |
 | `sotp-smpp-sim` | Lab SMSC (SMPP server) and virtual handsets |
 | `sotp-cluster` | High-availability platform: 3 or 5 nodes, Raft consensus in core Java, fail-over, snapshots, live membership changes, HTTPS/JSON bank API, metrics ([docs/CLUSTER.md](docs/CLUSTER.md)) |
 | `sotp-tests` | Applet tests in jCardSim, end-to-end tests (single platform and cluster), `LabDemo`, `ClusterLabDemo`, `PortalLabDemo` (R8 in a browser), field lab (`FieldLabDemo`, `CardProbe`, `CardBenchmark`) |
 | `lab/virtual-gsm` | Virtual GSM network (Osmocom, no radio): scripts, configs, lab patches, Docker image |
-| `reference-python` | The v0.6.0 Python reference implementation (protocol 2.1) and its 109 tests |
-| `testvectors` | Shared test vectors (test keys only) |
+| `reference-python` | History: the Python reference of protocol 2.1, frozen. The Java code has moved on to 3.0 |
+| `testvectors` | Test vectors, test keys only: `v30.json` for protocol 3.0, `vectors.json` for the older ones |
 
 ## Quick start
 
@@ -39,10 +43,10 @@ mvn -q -pl sotp-tests exec:java               # the demo
 mvn -q -pl sotp-tests exec:java -Dexec.mainClass=bd.secureotp.lab.ClusterLabDemo   # 3 nodes, leader killed
 ```
 
-The whole system is Java. The Python reference is only a cross-check that CI runs; you do not need Python to build,
-run or change anything.
+The whole system is Java. You do not need Python to build, run or change anything.
 
 Eclipse: [docs/ECLIPSE_SETUP.md](docs/ECLIPSE_SETUP.md). Real cards and networks: [docs/LAB_SETUP.md](docs/LAB_SETUP.md).
 Dummy GSM network, card probe and real-card runs: [docs/FIELD_LAB.md](docs/FIELD_LAB.md).
 What is next: [docs/ROADMAP.md](docs/ROADMAP.md). Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+Security: [docs/SECURITY_PQ_AI.md](docs/SECURITY_PQ_AI.md).
 Decisions and gates: [docs/OPEN_ISSUES.md](docs/OPEN_ISSUES.md).

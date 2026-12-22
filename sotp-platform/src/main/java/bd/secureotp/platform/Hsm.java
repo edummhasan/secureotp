@@ -1,17 +1,36 @@
 package bd.secureotp.platform;
 
+import bd.secureotp.protocol.SotpCrypto;
+
 /**
- * The platform HSM. It holds two keys: the root key that signs the institution catalog the applet trusts, and
- * (hybrid 2.1) the master key from which each SIM's AES-256 pre-shared key is derived. It holds no customer key
- * that opens anything alone: every message key also needs the SIM's own ECDH key, which never leaves the SIM.
+ * The platform HSM. It holds one 384-bit master key, used only through HMAC-SHA-384. Everything else the platform
+ * needs is derived from it: each SIM's AES-256 key, the ML-DSA-65 key that signs the catalog and the webhooks, and the
+ * key that encrypts the cluster's log. All of it is symmetric or lattice-based: nothing for a quantum computer to break.
+ *
+ * It holds nothing that opens a customer's code: codes are sealed with a key only the bank and the SIM have.
  */
 public interface Hsm {
-    /** 65-byte uncompressed P-256 public key (personalised into every applet as its trust anchor). */
-    byte[] rootPublicKey();
-
-    /** ECDSA-P256-SHA256 over message, raw r||s. */
-    byte[] signWithRoot(byte[] message);
-
-    /** The SIM's 32-byte pre-shared key: HMAC-SHA-384(master, "SOTP v3 SIM psk" || sim_id)[0..32], computed inside. */
+    /** The SIM's 32-byte key: HMAC-SHA-384(master, "SOTP v4 SIM psk" || sim_id)[0..32], computed inside. */
     byte[] simPsk(byte[] simId);
+
+    /** A 32-byte key for one named purpose: HMAC-SHA-384(master, "SOTP v4 derive " || purpose)[0..32], computed inside. */
+    byte[] deriveKey(String purpose);
+
+    /**
+     * The platform's ML-DSA-65 signing key. Its seed is derived in the HSM but the signing itself runs in this
+     * process, because the JDK's PKCS#11 provider has no ML-DSA yet. Move it inside once the HSM and JDK support it.
+     */
+    default SotpCrypto.DsaKeyPair signingKey() {
+        return SotpCrypto.DsaKeyPair.of(deriveKey("ML-DSA-65 root"));
+    }
+
+    /** ML-DSA-65 public key: banks and the personalisation system pin it. */
+    default byte[] rootPublicKey() {
+        return signingKey().pub();
+    }
+
+    /** ML-DSA-65 signature over message. */
+    default byte[] signWithRoot(byte[] message) {
+        return signingKey().sign(message);
+    }
 }

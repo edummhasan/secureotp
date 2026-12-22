@@ -71,12 +71,7 @@ class TcpClusterTest {
         try (var in = java.nio.file.Files.newInputStream(ks)) {
             store.load(in, "labpass".toCharArray());
         }
-        var kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
-        kmf.init(store, "labpass".toCharArray());
-        var tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
-        tmf.init(store);
-        tls = javax.net.ssl.SSLContext.getInstance("TLSv1.3");
-        tls.init(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
+        tls = bd.secureotp.cluster.PqTls.context(store, "labpass".toCharArray(), store);
         for (String id : List.of("n1", "n2", "n3")) {
             try (ServerSocket s = new ServerSocket(0)) {
                 addresses.put(id, new InetSocketAddress("127.0.0.1", s.getLocalPort()));

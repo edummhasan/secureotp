@@ -36,12 +36,22 @@
 |---|---|---|---|
 | 25 | Customers without USSD banking, first of all foreign residents (passport, no NID) | Route R8: the bank's own app or internet banking turns SecureOTP on and off and shows status, with an 8-digit setup code valid 30 minutes. It is a control panel only: keys, setup code entry and PIN stay on the SIM, so #16 is unchanged. Number change, PIN unlock and recovery stay in person; passport holders go to a branch with passport and visa or work permit, and NID checks are refused for them. iPhone reach still depends on #21 | docs/JOURNEYS_R8_PORTAL.md; `PortalTest` |
 
+## Added 22 December 2026 (red-team review)
+
+| # | Issue | Decision | Where |
+|---|---|---|---|
+| 26 | A quantum computer breaks P-256, and with an insider's help the 2.1 hybrid | Protocol 3.0: ML-KEM-768, ML-DSA-65, AES-256. This changes #1: the bank and the SIM now share a key per slot. The platform still has none that opens a code | PROTOCOL 2 |
+| 27 | 13 attacks shown on the old version (limits lifted by turning off and on, mixed-up banks, forged codes from inside the platform, open node port, and others) | All closed, one test each | `RedTeamTest`, `RedTeamInfraTest` |
+| 28 | Simple mode (the platform seals the code) | Withdrawn. #3 is now end to end only | PROTOCOL 7 |
+| 29 | Table look-ups in the applet's ML-KEM may leak through side channels | Open: laboratory review, or a card with ML-KEM built in | SECURITY_PQ_AI 2 |
+| 30 | The guard knows only made-up data | Open: train and watch silently at a bank first | SECURITY_PQ_AI 3 |
+
 ## Cannot be settled on paper (gates with pass criteria)
 
 | # | Issue | Gate and pass criterion | Stage |
 |---|---|---|---|
-| 18 | ECDH per message on the SIM: speed | On the target USIMs, open a sealed code in under 1 second, measured in jCardSim timing and on 3 card models | S1 |
-| 19 | Java Card support for P-256 point multiplication (public key from card secret) | Java Card 3.0.5 `ALG_EC_SVDP_DH_PLAIN_XY` or vendor API present on the chosen card; otherwise store the two public keys per slot (130 bytes) | S1 |
+| 18 | Speed and memory on the SIM (3.0: AES and SHA-384 per code, ML-KEM-768 once per setup) | On 3 card models: a sealed code opens in under 1 second, the ML-KEM step takes under 30 seconds, and the applet fits in the RAM. `CardProbe`, `CardBenchmark` | S1 |
+| 19 | Java Card support for P-256 point multiplication | **Closed 22 December 2026**: protocol 3.0 has no elliptic curves on the SIM. SHA-384 and AES-256 are needed | |
 | 20 | Bangla screen length (UCS2 halves what fits) | Every Bangla screen readable without scrolling on the 20 most common handsets | Validation |
 | 21 | SIM Toolkit display on iPhones, HarmonyOS and eSIM-only phones | Per-operator handset test on the top 20 models; decides who needs the bank's own method (#16) | Validation |
 | 22 | Customers understanding setup code vs PIN, and the report button | Unaided study, target 90% correct, median under 15 s to see a code | Validation |

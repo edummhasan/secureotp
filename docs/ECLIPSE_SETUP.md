@@ -47,6 +47,7 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 | `sotp-protocol` | Message formats, crypto, SMS/OTA/ENVELOPE codecs (Java 17) |
 | `sotp-applet` | The SIM applet. Java Card code only (Java 8 level, no `int`/`String`/`long`) |
 | `sotp-platform` | The SecureOTP platform: registration, sealing, SMPP client, HSM interface |
+| `sotp-guard` | The fraud guard (machine learning in plain Java) |
 | `sotp-mockbank` | A fictional bank: setup code, signs activations, checks the proof, sends OTPs |
 | `sotp-smpp-sim` | Lab SMSC (real SMPP 3.4 server) and virtual handsets |
 | `sotp-cluster` | The high-availability platform: 3 or 5 nodes, Raft in core Java ([CLUSTER.md](CLUSTER.md)) |
@@ -55,16 +56,17 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 ## 4. Run the tests
 
 - All of them: right-click `secureotp-parent` > **Run As > Maven build...**, Goals `install`, **Run**.
-  The Console ends with `BUILD SUCCESS`. 86 tests run (`Pkcs11HsmTest` is skipped unless SoftHSM2 is installed, and `VirtualGsmTest` unless the virtual GSM network is running):
-  - `VectorsTest` (15): the Java port reproduces the Python reference's 2.0 and 2.1 test vectors.
-  - `AppletTest` (20): the real applet in jCardSim, driven through a virtual phone like a real handset drives
-    a SIM. It opens the Python reference's 2.1 sealed code byte for byte.
+  The Console ends with `BUILD SUCCESS`. About 130 tests run (`Pkcs11HsmTest` is skipped unless SoftHSM2 is installed, and `VirtualGsmTest` unless the virtual GSM network is running):
+  - `VectorsTest`: protocol 3.0 against the frozen values in `testvectors/v30.json`.
+  - `AppletTest` (25): the real applet in jCardSim, driven through a virtual phone like a real handset drives
+    a SIM. `MlKemTest` checks its ML-KEM against BouncyCastle byte for byte.
   - `EndToEndTest` (7), `HandoverTest` (4) and `WordingTest` (6): bank, platform, SMPP, SMSC, phone and applet
     together.
-  - `RaftTest` (11), `FileStorageTest` (4), `TcpClusterTest` (2), `JsonTest` (2): the cluster's consensus,
+  - `RaftTest` (11), `FileStorageTest` (4), `TcpClusterTest` (2), `LinkSecurityTest` (5), `JsonTest` (2): the cluster's consensus,
     snapshots, membership changes, reads, disk log, TCP and TLS, and the bank API's JSON.
   - `ClusterEndToEndTest` (6): the real applet against a 3-node platform cluster: leaders killed, a wiped node
     rebuilt from a snapshot, a node added and one removed, and a bank using the HTTP/JSON API.
+  - `RedTeamTest` (11) and `RedTeamInfraTest` (4): the attacks of the December review; each passes only if the attack fails.
 - One class: open it (for example `sotp-tests/src/test/java/bd/secureotp/lab/EndToEndTest.java`),
   right-click in the editor > **Run As > JUnit Test**. The JUnit view shows each test.
 - One test: in the JUnit view, right-click a test > **Run**. Or put the cursor in a test method and run.

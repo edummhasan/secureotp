@@ -39,14 +39,14 @@ final class OutboundCodec {
     }
 
     static void writeEvent(Codec.Out out, Platform.Event e) {
-        out.str(e.type()).str(e.msisdn()).i64(e.serviceId()).i32(e.keyVersion()).bytes(e.simId()).bytes(e.signPub())
-                .bytes(e.boxPub()).bytes(e.tag()).i64(e.reference()).str(e.accountRef()).bytes(e.replaces())
+        out.str(e.type()).str(e.msisdn()).i64(e.serviceId()).i32(e.keyVersion()).bytes(e.simId()).bytes(e.kemCt())
+                .bytes(e.report()).bytes(e.tag()).i64(e.reference()).str(e.accountRef()).bytes(e.replaces())
                 .i64(e.coolingUntil()).bytes(e.slotKey());
         Platform.HandoverProof h = e.handover();
         out.bool(h != null);
         if (h != null) {
             out.bytes(h.oldSimId()).i32(h.keyVersion()).i64(h.counter()).bytes(h.requestBody()).i32(h.decision())
-                    .bytes(h.signature()).bytes(h.newSimId()).bytes(h.newSignPub());
+                    .bytes(h.bankTag()).bytes(h.newSimId()).bytes(h.newKeyHash());
         }
     }
 
@@ -54,7 +54,7 @@ final class OutboundCodec {
         String type = in.str(), msisdn = in.str();
         long sid = in.i64();
         int ver = in.i32();
-        byte[] simId = in.bytes(), signPub = in.bytes(), boxPub = in.bytes(), tag = in.bytes();
+        byte[] simId = in.bytes(), kemCt = in.bytes(), report = in.bytes(), tag = in.bytes();
         long ref = in.i64();
         String account = in.str();
         byte[] replaces = in.bytes();
@@ -64,6 +64,6 @@ final class OutboundCodec {
         if (in.bool()) {
             h = new Platform.HandoverProof(in.bytes(), in.i32(), in.i64(), in.bytes(), in.i32(), in.bytes(), in.bytes(), in.bytes());
         }
-        return new Platform.Event(type, msisdn, sid, ver, simId, signPub, boxPub, tag, ref, account, replaces, cooling, h, slotKey);
+        return new Platform.Event(type, msisdn, sid, ver, simId, kemCt, report, tag, ref, account, replaces, cooling, h, slotKey);
     }
 }

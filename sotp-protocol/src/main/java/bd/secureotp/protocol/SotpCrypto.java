@@ -1,190 +1,187 @@
 package bd.secureotp.protocol;
 
-import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 
-import org.bouncycastle.asn1.x9.X9ECParameters;
-import org.bouncycastle.crypto.digests.SHA256Digest;
+import org.bouncycastle.crypto.InvalidCipherTextException;
+import org.bouncycastle.crypto.SecretWithEncapsulation;
 import org.bouncycastle.crypto.digests.SHA384Digest;
-import org.bouncycastle.crypto.ec.CustomNamedCurves;
 import org.bouncycastle.crypto.engines.AESEngine;
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator;
+import org.bouncycastle.crypto.kems.MLKEMExtractor;
+import org.bouncycastle.crypto.kems.MLKEMGenerator;
 import org.bouncycastle.crypto.macs.HMac;
 import org.bouncycastle.crypto.modes.CCMBlockCipher;
 import org.bouncycastle.crypto.params.AEADParameters;
-import org.bouncycastle.crypto.params.ECDomainParameters;
-import org.bouncycastle.crypto.params.ECPrivateKeyParameters;
-import org.bouncycastle.crypto.params.ECPublicKeyParameters;
 import org.bouncycastle.crypto.params.HKDFParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
-import org.bouncycastle.crypto.signers.ECDSASigner;
-import org.bouncycastle.crypto.signers.HMacDSAKCalculator;
-import org.bouncycastle.math.ec.ECPoint;
-import org.bouncycastle.util.BigIntegers;
+import org.bouncycastle.crypto.params.MLDSAParameters;
+import org.bouncycastle.crypto.params.MLDSAPrivateKeyParameters;
+import org.bouncycastle.crypto.params.MLDSAPublicKeyParameters;
+import org.bouncycastle.crypto.params.MLKEMParameters;
+import org.bouncycastle.crypto.params.MLKEMPrivateKeyParameters;
+import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters;
+import org.bouncycastle.crypto.signers.MLDSASigner;
 
 /**
- * Host-side crypto for protocol 2.0 (docs/PROTOCOL.md section 2). Mirrors reference-python/secureotp/crypto.py
- * and the applet's own implementation, so all three can be checked against testvectors/vectors.json.
- *
- * P-256 everywhere; public keys are 65-byte uncompressed points, signatures raw r||s (64 bytes).
+ * Host-side crypto for protocol 3.0 (docs/PROTOCOL.md section 2). No elliptic curves and no RSA anywhere:
+ * <ul>
+ *   <li>ML-KEM-768 (FIPS 203): once per bank setup the SIM encapsulates a fresh secret to the bank's key.</li>
+ *   <li>ML-DSA-65 (FIPS 204): banks sign setups and the platform signs the catalog and webhooks. Off the card only:
+ *       a signature is about 25 SMS long.</li>
+ *   <li>AES-256-CCM with a 128-bit tag, HMAC-SHA-384 and HKDF-SHA-384 for everything after the setup.</li>
+ * </ul>
+ * The slot's bank key needs both the ML-KEM secret and the per-SIM key loaded at personalisation, so breaking
+ * ML-KEM alone, or the platform alone, opens nothing. testvectors/v30.json holds known answers.
  */
 public final class SotpCrypto {
     private SotpCrypto() {}
 
-    public static final X9ECParameters CURVE = CustomNamedCurves.getByName("secp256r1");
-    public static final ECDomainParameters DOMAIN =
-            new ECDomainParameters(CURVE.getCurve(), CURVE.getG(), CURVE.getN(), CURVE.getH());
-    public static final BigInteger N = CURVE.getN();
     private static final SecureRandom RNG = new SecureRandom();
 
-    public static final byte[] LBL_SIGN = ascii("SIGN");
-    public static final byte[] LBL_BOX = ascii("BOX");
-    public static final byte[] LBL_STORAGE = ascii("SOTP v1 storage");
-    public static final byte[] LBL_BOX_MT = ascii("SOTP v2 box");
-    public static final byte[] LBL_SLOT_PROOF2 = ascii("SOTP v2 slot proof");
-    public static final byte[] CTX_CATALOG = ascii("SOTP-CATALOG");
-    public static final byte[] CTX_ACTIVATE2 = ascii("SOTP-ACTIVATE-2");
-    public static final byte[] CTX_SLOT_PROOF2 = ascii("SOTP-SLOT-2");
-    public static final byte[] CTX_MO2 = ascii("SOTP-MO-2");
-    public static final byte[] CTX_UNLOCK2 = ascii("SOTP-UNLOCK-2");
-    public static final byte[] CTX_HANDOVER = ascii("SOTP-HANDOVER");
-    public static final byte[] CTX_WORDING = ascii("SOTP-WORDING");
+    public static final int KEM_PUB_LEN = 1184, KEM_CT_LEN = 1088, DSA_PUB_LEN = 1952, DSA_SIG_LEN = 3309;
+
+    public static final byte[] LBL_SIM_PSK = ascii("SOTP v4 SIM psk");
+    public static final byte[] LBL_SLOT_PSK = ascii("SOTP v4 slot psk");
+    public static final byte[] LBL_PLATFORM = ascii("SOTP v4 platform");
+    public static final byte[] LBL_BANK = ascii("SOTP v4 bank");
+    public static final byte[] LBL_MSG = ascii("SOTP v4 msg");
+    public static final byte[] LBL_SLOT_PROOF = ascii("SOTP v4 slot proof");
+    public static final byte[] CTX_MAC = ascii("SOTP-MAC-4");
+    public static final byte[] CTX_CATALOG = ascii("SOTP-CATALOG-4");
+    public static final byte[] CTX_ACTIVATE = ascii("SOTP-ACTIVATE-4");
+    public static final byte[] CTX_SLOT_PROOF = ascii("SOTP-SLOT-4");
+    public static final byte[] CTX_READY = ascii("SOTP-READY-4");
+    public static final byte[] CTX_MO = ascii("SOTP-MO-4");
+    public static final byte[] CTX_HANDOVER = ascii("SOTP-HANDOVER-4");
 
     public static byte[] ascii(String s) {
         return s.getBytes(StandardCharsets.US_ASCII);
     }
 
-    // ------------------------------------------------------------------ EC
-    /** A P-256 key pair held as a scalar. Only test code and the mock bank / platform HSM keep these. */
-    public record KeyPair(BigInteger d, byte[] pub) {
-        public static KeyPair of(BigInteger d) {
-            return new KeyPair(d, pubFromScalar(d));
+    public static byte[] random(int n) {
+        byte[] b = new byte[n];
+        RNG.nextBytes(b);
+        return b;
+    }
+
+    // ------------------------------------------------------------------ ML-KEM-768
+    /** An ML-KEM-768 key pair, held as its 64-byte seed (d || z). */
+    public record KemKeyPair(byte[] seed, byte[] pub) {
+        public static KemKeyPair of(byte[] seed) {
+            return new KemKeyPair(seed.clone(), new MLKEMPrivateKeyParameters(MLKEMParameters.ml_kem_768, seed).getPublicKey());
         }
 
-        public static KeyPair of(byte[] scalar32) {
-            return of(new BigInteger(1, scalar32));
+        public static KemKeyPair generate() {
+            return of(random(64));
         }
 
-        public static KeyPair generate() {
-            BigInteger d;
-            do {
-                d = new BigInteger(256, RNG);
-            } while (d.signum() == 0 || d.compareTo(N) >= 0);
-            return of(d);
+        /** The 32-byte shared secret. A forged ciphertext gives an unrelated secret (implicit rejection), never an error. */
+        public byte[] decapsulate(byte[] ct) {
+            if (ct.length != KEM_CT_LEN) throw new IllegalArgumentException("ML-KEM-768 ciphertext must be " + KEM_CT_LEN + " bytes");
+            return new MLKEMExtractor(new MLKEMPrivateKeyParameters(MLKEMParameters.ml_kem_768, seed)).extractSecret(ct);
         }
     }
 
-    public static byte[] pubFromScalar(BigInteger d) {
-        return DOMAIN.getG().multiply(d).normalize().getEncoded(false);
+    /** {shared secret, ciphertext} for the 32 random bytes m. The SIM does this itself; tests and vectors use this one. */
+    public static byte[][] encapsulate(byte[] kemPub, byte[] m) {
+        SecretWithEncapsulation s = MLKEMGenerator.internalGenerateEncapsulated(
+                new MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, kemPub), m);
+        return new byte[][] {s.getSecret(), s.getEncapsulation()};
     }
 
-    public static ECPoint decodePoint(byte[] pub) {
-        if (pub.length != 65 || pub[0] != 0x04) throw new IllegalArgumentException("expected 65-byte uncompressed P-256 point");
-        ECPoint p = CURVE.getCurve().decodePoint(pub);
-        if (!p.isValid()) throw new IllegalArgumentException("point not on P-256");
-        return p;
+    // ------------------------------------------------------------------ ML-DSA-65
+    /** An ML-DSA-65 key pair, held as its 32-byte seed. */
+    public record DsaKeyPair(byte[] seed, byte[] pub) {
+        public static DsaKeyPair of(byte[] seed) {
+            return new DsaKeyPair(seed.clone(), new MLDSAPrivateKeyParameters(MLDSAParameters.ml_dsa_65, seed).getPublicKey());
+        }
+
+        public static DsaKeyPair generate() {
+            return of(random(32));
+        }
+
+        public byte[] sign(byte[] message) {
+            MLDSASigner s = new MLDSASigner();
+            s.init(true, new MLDSAPrivateKeyParameters(MLDSAParameters.ml_dsa_65, seed));
+            s.update(message, 0, message.length);
+            try {
+                return s.generateSignature();
+            } catch (org.bouncycastle.crypto.CryptoException e) {
+                throw new IllegalStateException(e);
+            }
+        }
     }
 
-    /** ECDH shared secret: the 32-byte X coordinate (Java Card ALG_EC_SVDP_DH_PLAIN). */
-    public static byte[] ecdh(BigInteger d, byte[] peerPub) {
-        ECPoint s = decodePoint(peerPub).multiply(d).normalize();
-        return BigIntegers.asUnsignedByteArray(32, s.getAffineXCoord().toBigInteger());
-    }
-
-    /** ECDSA-P256-SHA256, deterministic k (RFC 6979), returned as raw r||s. */
-    public static byte[] sign(BigInteger d, byte[] message) {
-        ECDSASigner s = new ECDSASigner(new HMacDSAKCalculator(new SHA256Digest()));
-        s.init(true, new ECPrivateKeyParameters(d, DOMAIN));
-        BigInteger[] rs = s.generateSignature(sha256(message));
-        return Hex.concat(BigIntegers.asUnsignedByteArray(32, rs[0]), BigIntegers.asUnsignedByteArray(32, rs[1]));
-    }
-
-    public static boolean verify(byte[] pub, byte[] message, byte[] sig) {
-        if (sig == null || sig.length != 64) return false;
+    public static boolean verify(byte[] dsaPub, byte[] message, byte[] sig) {
+        if (dsaPub == null || dsaPub.length != DSA_PUB_LEN || sig == null || sig.length != DSA_SIG_LEN) return false;
         try {
-            ECDSASigner s = new ECDSASigner();
-            s.init(false, new ECPublicKeyParameters(decodePoint(pub), DOMAIN));
-            return s.verifySignature(sha256(message), new BigInteger(1, Hex.slice(sig, 0, 32)), new BigInteger(1, Hex.slice(sig, 32, 64)));
+            MLDSASigner s = new MLDSASigner();
+            s.init(false, new MLDSAPublicKeyParameters(MLDSAParameters.ml_dsa_65, dsaPub));
+            s.update(message, 0, message.length);
+            return s.verifySignature(sig);
         } catch (RuntimeException e) {
             return false;
         }
     }
 
+    /**
+     * A bank's two keys. The public half is one 3,136-byte string, ML-KEM key || ML-DSA key: the SIMs use the first
+     * part (its hash is in the catalog), the platform checks the bank's signatures with the second.
+     */
+    public record BankKeys(KemKeyPair kem, DsaKeyPair dsa) {
+        public static BankKeys generate() {
+            return new BankKeys(KemKeyPair.generate(), DsaKeyPair.generate());
+        }
+
+        public byte[] pub() {
+            return Hex.concat(kem.pub(), dsa.pub());
+        }
+    }
+
+    public static byte[] kemPubOf(byte[] bankPub) {
+        requireBankPub(bankPub);
+        return Hex.slice(bankPub, 0, KEM_PUB_LEN);
+    }
+
+    public static byte[] dsaPubOf(byte[] bankPub) {
+        requireBankPub(bankPub);
+        return Hex.slice(bankPub, KEM_PUB_LEN, bankPub.length);
+    }
+
+    private static void requireBankPub(byte[] b) {
+        if (b == null || b.length != KEM_PUB_LEN + DSA_PUB_LEN) {
+            throw new IllegalArgumentException("a bank's public key is ML-KEM-768 (1184 bytes) followed by ML-DSA-65 (1952 bytes)");
+        }
+    }
+
     // ------------------------------------------------------------------ hashes, HKDF, HMAC
+    public static byte[] sha384(byte[] data) {
+        return digest("SHA-384", data);
+    }
+
     public static byte[] sha256(byte[] data) {
+        return digest("SHA-256", data);
+    }
+
+    private static byte[] digest(String alg, byte[] data) {
         try {
-            return MessageDigest.getInstance("SHA-256").digest(data);
+            return MessageDigest.getInstance(alg).digest(data);
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
     }
 
-    /** First 16 bytes of SHA-256: H16 in the spec. */
-    public static byte[] h16(byte[] data) {
-        return Hex.slice(sha256(data), 0, 16);
+    /** The catalog's fingerprint of a bank's ML-KEM key: SHA-384(ek)[0..32]. */
+    public static byte[] kemKeyHash(byte[] kemPub) {
+        return Hex.slice(sha384(kemPub), 0, 32);
     }
 
-    /** RFC 5869 HKDF-SHA-256. salt null = 32 zero bytes. */
-    public static byte[] hkdf(byte[] ikm, byte[] info, int length, byte[] salt) {
-        HKDFBytesGenerator g = new HKDFBytesGenerator(new SHA256Digest());
-        g.init(new HKDFParameters(ikm, salt, info));
-        byte[] out = new byte[length];
-        g.generateBytes(out, 0, length);
-        return out;
+    /** Names a slot's key set without revealing it: SHA-384(ML-KEM ciphertext)[0..16]. */
+    public static byte[] slotKeyHash(byte[] kemCt) {
+        return Hex.slice(sha384(kemCt), 0, 16);
     }
-
-    public static byte[] hmacSha256(byte[] key, byte[] data) {
-        HMac m = new HMac(new SHA256Digest());
-        m.init(new KeyParameter(key));
-        m.update(data, 0, data.length);
-        byte[] out = new byte[32];
-        m.doFinal(out, 0);
-        return out;
-    }
-
-    /** 16-byte truncated HMAC used for proofs. */
-    public static byte[] proof(byte[] key, byte[] data) {
-        return Hex.slice(hmacSha256(key, data), 0, 16);
-    }
-
-    // ------------------------------------------------------------------ key derivation (section 2)
-    private static byte[] svcInfo(byte[] label, long serviceId, int keyVersion) {
-        return Hex.concat(label, Hex.u32(serviceId), new byte[] {(byte) keyVersion});
-    }
-
-    /** scalar = HKDF(card_secret, label || sid || ver, 40) mod (n-1) + 1. */
-    public static BigInteger slotScalar(byte[] cardSecret, byte[] label, long serviceId, int keyVersion) {
-        BigInteger raw = new BigInteger(1, hkdf(cardSecret, svcInfo(label, serviceId, keyVersion), 40, null));
-        return raw.mod(N.subtract(BigInteger.ONE)).add(BigInteger.ONE);
-    }
-
-    public static byte[] storageKey(byte[] cardSecret) {
-        return hkdf(cardSecret, LBL_STORAGE, 16, null);
-    }
-
-    public static byte[] boxKey(byte[] shared, byte[] ephPub, byte[] boxPub) {
-        return hkdf(shared, Hex.concat(LBL_BOX_MT, ephPub, boxPub), 16, null);
-    }
-
-    public static byte[] slotProofKey(byte[] sharedWithBank, String setupCode) {
-        return hkdf(sharedWithBank, LBL_SLOT_PROOF2, 32, ascii(setupCode));
-    }
-
-    // ------------------------------------------------------------------ hybrid (protocol 2.1): SIM keys + per-SIM AES-256 key
-    /*
-     * Every slot key now needs BOTH secrets:
-     *   - the SIM's own ECDH key (never leaves the SIM; the platform does not have it), and
-     *   - a 256-bit pre-shared key per SIM, derived in the platform HSM and loaded at personalisation
-     *     (a quantum computer that breaks P-256 on recorded SMS still lacks it).
-     * Derivations use HKDF/HMAC-SHA-384; messages use AES-256-CCM. A bank gets only its own slot's key.
-     */
-    public static final byte[] LBL_SIM_PSK = ascii("SOTP v3 SIM psk");
-    public static final byte[] LBL_SLOT_PSK = ascii("SOTP v3 slot psk");
-    public static final byte[] LBL_BOX3 = ascii("SOTP v3 box");
-    public static final byte[] LBL_SLOT_PROOF3 = ascii("SOTP v3 slot proof");
-    public static final byte[] CTX_MAC = ascii("SOTP-MAC");
 
     /** RFC 5869 HKDF-SHA-384. salt null = 48 zero bytes. */
     public static byte[] hkdf384(byte[] ikm, byte[] info, int length, byte[] salt) {
@@ -204,60 +201,102 @@ public final class SotpCrypto {
         return out;
     }
 
-    /** The per-SIM key, computed INSIDE the HSM: HMAC-SHA-384(master, "SOTP v3 SIM psk" || sim_id)[0..32]. */
+    private static byte[] hmac(byte[] key, int length, byte[]... data) {
+        return Hex.slice(hmacSha384(key, Hex.concat(data)), 0, length);
+    }
+
+    public static boolean equal(byte[] a, byte[] b) {
+        return a != null && b != null && MessageDigest.isEqual(a, b);
+    }
+
+    // ------------------------------------------------------------------ key schedule (section 2)
+    static byte[] svc(long serviceId, int keyVersion) {
+        return Hex.concat(Hex.u32(serviceId), new byte[] {(byte) keyVersion});
+    }
+
+    /** The per-SIM key, computed INSIDE the HSM: HMAC-SHA-384(master, "SOTP v4 SIM psk" || sim_id)[0..32]. */
     public static byte[] simPsk(byte[] master, byte[] simId) {
-        return Hex.slice(hmacSha384(master, Hex.concat(LBL_SIM_PSK, simId)), 0, 32);
+        return hmac(master, 32, LBL_SIM_PSK, simId);
     }
 
-    /** A slot's share of it, the only part a bank ever gets: HKDF-SHA-384(sim_psk, label || sid || ver, 32). */
+    /** A slot's share of it, the only part a bank ever gets: HKDF(sim_psk, "SOTP v4 slot psk" || sid || ver, 32). */
     public static byte[] slotPsk(byte[] simPsk, long serviceId, int keyVersion) {
-        return hkdf384(simPsk, svcInfo(LBL_SLOT_PSK, serviceId, keyVersion), 32, null);
+        return hkdf384(simPsk, Hex.concat(LBL_SLOT_PSK, svc(serviceId, keyVersion)), 32, null);
     }
 
-    /** AES-256 message key: HKDF-SHA-384(salt = slot psk, ikm = ECDH, "SOTP v3 box" || eph_pub || box_pub, 32). */
-    public static byte[] boxKey3(byte[] shared, byte[] slotPsk, byte[] ephPub, byte[] boxPub) {
-        return hkdf384(shared, Hex.concat(LBL_BOX3, ephPub, boxPub), 32, slotPsk);
+    /** Seals the platform's own notices (status, remove, move). Never a code, and a bank cannot derive it. */
+    public static byte[] platformKey(byte[] simPsk, long serviceId, int keyVersion) {
+        return hkdf384(simPsk, Hex.concat(LBL_PLATFORM, svc(serviceId, keyVersion)), 32, null);
     }
 
-    /** Setup proof key: HKDF-SHA-384(salt = setup code, ikm = ECDH(K_box, bank) || slot psk, "SOTP v3 slot proof", 32). */
-    public static byte[] slotProofKey3(byte[] sharedWithBank, byte[] slotPsk, String setupCode) {
-        return hkdf384(Hex.concat(sharedWithBank, slotPsk), LBL_SLOT_PROOF3, 32, ascii(setupCode));
+    /**
+     * The key only the bank and the SIM share: HKDF(salt = slot psk, ikm = ML-KEM secret,
+     * "SOTP v4 bank" || sim_id || sid || ver || SHA-384(ek || ct), 32).
+     */
+    public static byte[] bankKey(byte[] shared, byte[] slotPsk, byte[] simId, long serviceId, int keyVersion, byte[] kemPub, byte[] kemCt) {
+        return hkdf384(shared, Hex.concat(LBL_BANK, simId, svc(serviceId, keyVersion), sha384(Hex.concat(kemPub, kemCt))), 32, slotPsk);
     }
 
-    /** 16-byte truncated HMAC-SHA-384. */
-    public static byte[] proof3(byte[] key, byte[] data) {
-        return Hex.slice(hmacSha384(key, data), 0, 16);
+    /** One key per message: HKDF(salt = the message's 16 random bytes, ikm = key, "SOTP v4 msg" || sim_id || sid || ver || header, 32). */
+    public static byte[] messageKey(byte[] key, byte[] simId, long serviceId, int keyVersion, byte[] header, byte[] salt) {
+        return hkdf384(key, Hex.concat(LBL_MSG, simId, svc(serviceId, keyVersion), header), 32, salt);
     }
 
-    /** MAC on every plain or MO message: HMAC-SHA-384(slot psk, "SOTP-MAC" || sim_id || message)[0..16]. */
+    /** Proof that the person typed the bank's setup code on this SIM (32 bytes, carried in SLOT_PROOF). */
+    public static byte[] slotProof(byte[] bankKey, String setupCode, byte[] simId, long serviceId, int keyVersion, byte[] kemCt) {
+        byte[] k = hkdf384(bankKey, LBL_SLOT_PROOF, 32, ascii(setupCode));
+        return hmac(k, 32, CTX_SLOT_PROOF, simId, svc(serviceId, keyVersion), sha384(kemCt));
+    }
+
+    /** The bank's acceptance of a setup. The SIM will not say "ready" without it, whatever the platform sends. */
+    public static byte[] confirmTag(byte[] bankKey, byte[] simId, long serviceId, int keyVersion) {
+        return hmac(bankKey, 16, CTX_READY, simId, svc(serviceId, keyVersion));
+    }
+
+    /** 32-byte MAC of the SIM on a report, checked by the bank: header || body. */
+    public static byte[] moTag(byte[] bankKey, byte[] simId, long serviceId, int keyVersion, byte[] headerAndBody) {
+        return hmac(bankKey, 32, CTX_MO, simId, svc(serviceId, keyVersion), headerAndBody);
+    }
+
+    /** 32-byte MAC of the OLD SIM on its answer to a move, checked by the bank. */
+    public static byte[] handoverTag(byte[] bankKey, byte[] oldSimId, long serviceId, int keyVersion, long counter, byte[] requestBody, int decision) {
+        return hmac(bankKey, 32, CTX_HANDOVER, oldSimId, svc(serviceId, keyVersion), Hex.u32(counter), Hex.slice(requestBody, 0, 25),
+                new byte[] {(byte) decision});
+    }
+
+    /** MAC on every plain or MO message: HMAC-SHA-384(slot psk, "SOTP-MAC-4" || sim_id || message)[0..16]. */
     public static byte[] mac(byte[] slotPsk, byte[] simId, byte[] message) {
-        return proof3(slotPsk, Hex.concat(CTX_MAC, simId, message));
+        return hmac(slotPsk, 16, CTX_MAC, simId, message);
     }
 
-    // ------------------------------------------------------------------ AES-CCM (128 or 256), 8-byte tag, 13-byte nonce
+    /** What a SIM checks at personalisation instead of a signature: HMAC-SHA-384(sim_psk, "SOTP-CATALOG-4" || catalog)[0..32]. */
+    public static byte[] catalogMac(byte[] simPsk, byte[] catalog) {
+        return hmac(simPsk, 32, CTX_CATALOG, catalog);
+    }
+
+    // ------------------------------------------------------------------ AES-256-CCM, 16-byte tag, 13-byte nonce
     public static byte[] ccmEncrypt(byte[] key, byte[] nonce, byte[] plaintext, byte[] aad) {
-        return ccm(true, key, nonce, plaintext, aad);
+        try {
+            return ccm(true, key, nonce, plaintext, aad);
+        } catch (InvalidCipherTextException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** Returns null if the tag does not verify. */
     public static byte[] ccmDecrypt(byte[] key, byte[] nonce, byte[] ciphertext, byte[] aad) {
+        if (ciphertext.length < 16) return null;
         try {
             return ccm(false, key, nonce, ciphertext, aad);
-        } catch (IllegalStateException e) {
+        } catch (InvalidCipherTextException e) {
             return null;
         }
     }
 
-    private static byte[] ccm(boolean enc, byte[] key, byte[] nonce, byte[] in, byte[] aad) {
-        CCMBlockCipher c = new CCMBlockCipher(AESEngine.newInstance());
-        c.init(enc, new AEADParameters(new KeyParameter(key), 64, nonce, aad));
-        byte[] out = new byte[c.getOutputSize(in.length)];
-        try {
-            int n = c.processBytes(in, 0, in.length, out, 0);
-            n += c.doFinal(out, n);
-            return n == out.length ? out : Hex.slice(out, 0, n);
-        } catch (org.bouncycastle.crypto.InvalidCipherTextException e) {
-            throw new IllegalStateException("bad tag", e);
-        }
+    private static byte[] ccm(boolean enc, byte[] key, byte[] nonce, byte[] in, byte[] aad) throws InvalidCipherTextException {
+        if (key.length != 32) throw new IllegalArgumentException("AES-256 key expected");
+        CCMBlockCipher c = (CCMBlockCipher) CCMBlockCipher.newInstance(AESEngine.newInstance());
+        c.init(enc, new AEADParameters(new KeyParameter(key), 128, nonce, aad));
+        return c.processPacket(in, 0, in.length);
     }
 }

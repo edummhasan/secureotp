@@ -29,6 +29,7 @@ public final class FieldLab implements AutoCloseable {
     public final SmppGateway gateway;
     public final Platform platform;
     public final String host;
+    private final Hsm hsm;
     private final List<Handset> handsets = new ArrayList<>();
     private final List<VirtualPhoneBridge> bridges = new ArrayList<>();
     /** Every SMS-DELIVER TPDU the phones received over the air, in order. */
@@ -41,6 +42,7 @@ public final class FieldLab implements AutoCloseable {
     }
 
     public FieldLab(Hsm hsm) throws Exception {
+        this.hsm = hsm;
         host = System.getProperty("sotp.vgsm.host", "127.0.0.1");
         gateway = new SmppGateway(host, Integer.getInteger("sotp.vgsm.smpp", 2775), "sotp", "sotp");
         platform = new Platform(hsm, gateway, clock, SHORT_CODE);
@@ -65,7 +67,7 @@ public final class FieldLab implements AutoCloseable {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
         SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : Cards.virtual(), simId,
-                platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
+                hsm.simPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         VirtualPhoneBridge radio = new VirtualPhoneBridge(host, 4246 + phone, t -> {
             mtSeen.add(t);
