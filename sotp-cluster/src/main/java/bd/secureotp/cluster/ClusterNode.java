@@ -21,7 +21,7 @@ import bd.secureotp.cluster.raft.RaftMessage;
 import bd.secureotp.cluster.raft.RaftNode;
 import bd.secureotp.cluster.raft.RaftStorage;
 import bd.secureotp.cluster.raft.Transport;
-import bd.secureotp.platform.Hsm;
+import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.platform.SmsGateway;
 import bd.secureotp.protocol.Tpdu;
 
@@ -85,12 +85,12 @@ public final class ClusterNode implements AutoCloseable {
     private volatile long lastAckProposed;
     private final Metrics metrics;
 
-    public ClusterNode(Config config, Transport transport, RaftStorage storage, Hsm hsm, SmsGateway sms,
+    public ClusterNode(Config config, Transport transport, RaftStorage storage, PlatformKeys keys, SmsGateway sms,
                        WebhookResolver webhooks, Clock wallClock) {
         this.config = config;
         this.sms = sms;
         this.dispatcher = new Dispatcher(config.nodeId(), sms, webhooks, config.smsLanes(), config.webhookLanes());
-        this.sm = new PlatformStateMachine(hsm, config.shortCode(), wallClock,
+        this.sm = new PlatformStateMachine(keys, config.shortCode(), wallClock,
                 new RateLimiter(config.ratePerSecond(), config.rateBurst()), dispatcher);
         this.raft = new RaftNode(config.nodeId(), config.bootstrap(), config.raft(), storage, transport, sm);
         this.metrics = new Metrics(config.nodeId());

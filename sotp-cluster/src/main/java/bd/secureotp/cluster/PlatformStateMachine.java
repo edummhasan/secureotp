@@ -9,8 +9,8 @@ import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.function.BiConsumer;
 
 import bd.secureotp.cluster.raft.StateMachine;
-import bd.secureotp.platform.Hsm;
 import bd.secureotp.platform.Platform;
+import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.platform.SmsGateway;
 import bd.secureotp.protocol.Tpdu;
 
@@ -55,11 +55,11 @@ final class PlatformStateMachine implements StateMachine {
         }
     };
 
-    PlatformStateMachine(Hsm hsm, String shortCode, Clock wallClock, RateLimiter limiter, Dispatcher dispatcher) {
+    PlatformStateMachine(PlatformKeys keys, String shortCode, Clock wallClock, RateLimiter limiter, Dispatcher dispatcher) {
         this.wallClock = wallClock;
         this.limiter = limiter;
         this.dispatcher = dispatcher;
-        this.platform = new Platform(hsm, new CaptureGateway(), clock, shortCode);
+        this.platform = new Platform(keys, new CaptureGateway(), clock, shortCode);
     }
 
     // ------------------------------------------------------------------ StateMachine
@@ -248,9 +248,9 @@ final class PlatformStateMachine implements StateMachine {
         switch (op) {
             case REGISTER_SENDER -> {
                 String sender = in.str(), name = in.str();
-                byte[] pub = in.bytes();
+                byte[] pub = in.bytes(), entrySignature = in.bytes();
                 List<Long> services = in.longs();
-                platform.registerSender(sender, name, pub, services, captureFor(sender));
+                platform.registerSender(sender, name, pub, entrySignature, services, captureFor(sender));
             }
             case SET_WORDING -> platform.setWordingMode(in.str(), Platform.WordingMode.valueOf(in.str()));
             case WORDING_MODE -> out.str(platform.wordingMode(in.str()).name());
@@ -258,6 +258,13 @@ final class PlatformStateMachine implements StateMachine {
                 byte[][] c = platform.signedCatalog();
                 out.bytes(c[0]).bytes(c[1]);
             }
+            case REKEY_SENDER -> platform.rekeySender(in.str(), in.bytes(), in.bytes());
+            case ENTRY_SIGNATURES -> {
+                List<byte[]> all = platform.entrySignatures();
+                out.i32(all.size());
+                for (byte[] s : all) out.bytes(s);
+            }
+            case SEND_CATALOG_ENTRY -> platform.sendCatalogEntry(in.str(), in.bytes());
             case ROOT_PUB -> out.bytes(platform.rootPublicKey());
             case PROVISION_SIM -> platform.provisionSim(in.str(), in.bytes());
             case OWNS_SERVICE -> out.bool(platform.ownsService(in.str(), in.i64()));

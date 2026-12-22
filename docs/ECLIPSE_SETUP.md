@@ -56,7 +56,7 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 ## 4. Run the tests
 
 - All of them: right-click `secureotp-parent` > **Run As > Maven build...**, Goals `install`, **Run**.
-  The Console ends with `BUILD SUCCESS`. About 125 tests run (`Pkcs11HsmTest` is skipped unless SoftHSM2 is installed, and `VirtualGsmTest` unless the virtual GSM network is running):
+  The Console ends with `BUILD SUCCESS`. About 150 tests run (`Pkcs11HsmTest` is skipped unless SoftHSM2 is installed, and `VirtualGsmTest` unless the virtual GSM network is running):
   - `VectorsTest`: protocol 3.0 against the frozen values in `testvectors/v30.json`.
   - `AppletTest` (25): the real applet in jCardSim, driven through a virtual phone like a real handset drives
     a SIM. `MlKemTest` checks its ML-KEM against BouncyCastle byte for byte.

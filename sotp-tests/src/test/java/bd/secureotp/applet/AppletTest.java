@@ -151,6 +151,80 @@ class AppletTest {
         assertEquals(1, card.takeMo().size());
     }
 
+    byte[] entryMessage(byte[] key, long counter, int idx, Sop.CatalogEntry e) {
+        return Sop.catalogEntryMessage(key, SIM_ID, counter, TS, idx, e);
+    }
+
+    @Test
+    void theIssuerAddsABankToASimInUse() {
+        byte[] issuer = SotpCrypto.issuerKey(LabCard.ISSUER_MASTER, SIM_ID);
+        SotpCrypto.BankKeys late = SotpCrypto.BankKeys.generate();
+        setUpBank();
+        byte[] add = entryMessage(issuer, 5, 2, entry("Late Bank", late));
+        assertTrue(bd.secureotp.protocol.Ota.commandPacket(bd.secureotp.protocol.Ota.SECUREOTP_TAR, 1, add).length <= 140 - 3, "one SMS");
+        card.deliver(add);
+        card.user.type(CODE);
+        deliverKey(late, 2, 3003, 5);
+        card.deliver(activate(2, 3003, 5, 1, ""));
+        assertTrue(card.user.screens().contains("Add Late Bank to SecureOTP. Enter the setup code from Late Bank."), card.user.screens().toString());
+        assertEquals(1, card.takeMo().size());
+        card.user.choose("Show code").type("1234");
+        card.deliver(otp(50, "123456", 100, "Shop"));
+        assertTrue(card.user.lastScreen().startsWith("123 456"), "the first bank still works");
+    }
+
+    @Test
+    void theIssuerGivesABankANewKey() {
+        byte[] issuer = SotpCrypto.issuerKey(LabCard.ISSUER_MASTER, SIM_ID);
+        SotpCrypto.BankKeys next = SotpCrypto.BankKeys.generate();
+        setUpBank();
+        byte[] m = entryMessage(issuer, 5, 0, entry("Demo Bank", next));
+        card.deliver(m);
+        card.user.choose("Show code").type("1234");
+        card.deliver(otp(50, "123456", 100, "Shop"));
+        assertTrue(card.user.lastScreen().startsWith("123 456"), "the agreed key does not change");
+        int n = card.user.screens().size();
+        card.user.type(CODE);
+        deliverKey(BANK, 0, SID, SLOT);                                                 // the retired key
+        card.deliver(activate(0, SID, SLOT, 60, ""));
+        assertEquals(n, card.user.screens().size(), "refused");
+        card.deliver(entryMessage(issuer, 6, 0, entry("Demo Bank", BANK)));             // back again: the issuer may
+        card.deliver(m);                                                                // a replay: ignored
+        deliverKey(BANK, 0, SID, SLOT);
+        assertTrue(card.user.screens().size() > n);
+    }
+
+    @Test
+    void nobodyButTheIssuerChangesTheCatalog() {
+        SotpCrypto.BankKeys attacker = SotpCrypto.BankKeys.generate();
+        for (byte[] key : new byte[][] {SIM_PSK, PSK, PLATFORM_KEY, new byte[32], SotpCrypto.issuerKey(LabCard.ISSUER_MASTER, new byte[8])}) {
+            card.deliver(entryMessage(key, 9, 0, entry("Demo Bank", attacker)));
+        }
+        byte[] issuer = SotpCrypto.issuerKey(LabCard.ISSUER_MASTER, SIM_ID);
+        card.deliver(entryMessage(issuer, 10, 0, entry("Demo Bamk", attacker)));        // a bank's name never changes
+        card.deliver(entryMessage(issuer, 11, 9, entry("Far Bank", attacker)));         // no gaps
+        card.user.type(CODE);
+        deliverKey(attacker, 0, SID, SLOT);
+        card.deliver(activate(0, SID, SLOT, 40, ""));
+        assertTrue(card.user.screens().isEmpty(), "the attacker's key is not the bank's");
+        card.user.type("1234").type("1234");
+        deliverKey(BANK, 0, SID, SLOT);
+        assertEquals(1, card.takeMo().size(), "the real one still is");
+    }
+
+    @Test
+    void aFullCatalogOf256BanksFits() {
+        java.util.ArrayList<Sop.CatalogEntry> all = new java.util.ArrayList<>();
+        for (int i = 0; i < 255; i++) all.add(new Sop.CatalogEntry(String.format("Bank No. %03d", i), new byte[32]));
+        all.add(entry("Demo Bank", BANK));
+        card = new LabCard("+8801711000005", SIM_ID, SIM_PSK, all);
+        card.user.type(CODE).type("1234").type("1234");
+        deliverKey(BANK, 255, SID, SLOT);
+        card.deliver(activate(255, SID, SLOT, 40, "4821"));
+        assertEquals(1, card.takeMo().size());
+        assertTrue(card.user.screens().get(0).startsWith("Set up SecureOTP for Demo Bank"));
+    }
+
     @Test
     void setupMessagesWithoutThePlatformMacAreIgnored() {
         card.user.type(CODE);

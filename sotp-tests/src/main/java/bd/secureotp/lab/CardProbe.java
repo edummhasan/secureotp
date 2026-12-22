@@ -38,8 +38,8 @@ public final class CardProbe {
             {"SHA-384", "needed"}, {"AES-128 block cipher, ECB (also used with a 256-bit key)", "needed"}, {"AES-256 key", "needed"},
             {"AES-256 key in RAM", "needed"}, {"Secure random", "needed"}, {"SHA3-256 (native)", "optional (the applet brings its own Keccak)"}};
 
-    /** 16-bit steps in one ML-KEM-768 encapsulation: about 45 Keccak permutations of 24 rounds, about 300 steps each. */
-    private static final double ML_KEM_THOUSAND_STEPS = 330;
+    /** Thousand-step loops in one ML-KEM-768 encapsulation: 20.4 million bytecodes against 37,000 for the probe's loop, both counted. */
+    private static final double ML_KEM_THOUSAND_STEPS = 550;
 
     public static void main(String[] args) throws Exception {
         String target = args.length > 0 ? args[0] : null;
@@ -77,7 +77,7 @@ public final class CardProbe {
         r.append(String.format("- Java Card version: %d.%d%s%n", ver >> 8, ver & 0xFF,
                 ver >= 0x0305 || simulator ? "" : "  **(SecureOTP needs 3.0.5)**"));
         if (ver < 0x0305 && !simulator) problems++;
-        r.append(String.format("- Free persistent memory: %,d bytes (the SecureOTP CAP is about 54 KB plus about 25 KB of tables and data)%n", Hex.readU32(info, 2)));
+        r.append(String.format("- Free persistent memory: %,d bytes (the SecureOTP CAP is about 55 KB plus about 29 KB of records, bank list and buffers)%n", Hex.readU32(info, 2)));
         r.append(String.format("- Free transient memory: %,d bytes clear-on-reset, %,d bytes clear-on-deselect (the applet needs about 5 KB)%n%n",
                 Hex.readU32(info, 6), Hex.readU32(info, 10)));
 

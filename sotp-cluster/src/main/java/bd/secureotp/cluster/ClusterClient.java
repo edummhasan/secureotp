@@ -148,10 +148,28 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
     // ------------------------------------------------------------------ PlatformApi
 
     @Override
-    public void registerSender(String senderId, String displayName, byte[] institutionPub, List<Long> serviceIds,
+    public void registerSender(String senderId, String displayName, byte[] institutionPub, byte[] entrySignature, List<Long> serviceIds,
                                Platform.Webhook webhook) {
         if (webhooks != null && webhook != null) webhooks.put(senderId, webhook);
-        call(Op.REGISTER_SENDER, o -> o.str(senderId).str(displayName).bytes(institutionPub).longs(serviceIds));
+        call(Op.REGISTER_SENDER, o -> o.str(senderId).str(displayName).bytes(institutionPub).bytes(entrySignature).longs(serviceIds));
+    }
+
+    @Override
+    public void rekeySender(String senderId, byte[] institutionPub, byte[] entrySignature) {
+        call(Op.REKEY_SENDER, o -> o.str(senderId).bytes(institutionPub).bytes(entrySignature));
+    }
+
+    @Override
+    public List<byte[]> entrySignatures() {
+        Codec.In in = call(Op.ENTRY_SIGNATURES, o -> {});
+        List<byte[]> all = new java.util.ArrayList<>();
+        for (int n = in.i32(); n > 0; n--) all.add(in.bytes());
+        return all;
+    }
+
+    @Override
+    public void sendCatalogEntry(String msisdn, byte[] message) {
+        call(Op.SEND_CATALOG_ENTRY, o -> o.str(msisdn).bytes(message));
     }
 
     @Override

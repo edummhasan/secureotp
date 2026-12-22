@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import bd.secureotp.mockbank.BankPortal;
+import bd.secureotp.mockbank.CustomerSignIn;
 import bd.secureotp.mockbank.DemoBank;
 import bd.secureotp.platform.Platform;
 import bd.secureotp.protocol.Sop;
@@ -47,6 +48,11 @@ class RedTeamTest {
         await("set up", () -> u.screens().size() > n && u.lastScreen() != null && (u.lastScreen().contains("is ready") || u.lastScreen().contains("48 hours")));
     }
 
+    void turnOff(BankPortal p) {
+        byte[] app = p.enrol(ACCOUNT, "correct horse battery");
+        p.turnOff(p.signIn(ACCOUNT, "correct horse battery", CustomerSignIn.codeAt(app, lab.clock.millis() / 1000)));
+    }
+
     void bigPaymentMustBeRefused() {
         assertThrows(IllegalStateException.class, () -> bank.sendOtp(ACCOUNT, 1, 5_000_000, "Mule"), "Tk 50,000 right after a SIM swap");
     }
@@ -58,7 +64,7 @@ class RedTeamTest {
         lab.swapSim(MSISDN, "8988011234567890999", thief);
         setup(bank, thief, true);
         BankPortal p = new BankPortal(bank, lab.platform, lab.clock);
-        p.turnOff(p.signIn(ACCOUNT));
+        turnOff(p);
         await("removed", () -> thief.lastScreen().contains("was removed"));
         setup(bank, thief, false);
         bigPaymentMustBeRefused();
@@ -68,7 +74,7 @@ class RedTeamTest {
     void a2_offBeforeTheSimSwapKeepsTheLimit() {
         setup(bank, user, true);
         BankPortal p = new BankPortal(bank, lab.platform, lab.clock);
-        p.turnOff(p.signIn(ACCOUNT));
+        turnOff(p);
         ScriptedUser thief = new ScriptedUser(false);
         lab.swapSim(MSISDN, "8988011234567890999", thief);
         setup(bank, thief, true);
@@ -135,6 +141,42 @@ class RedTeamTest {
             }
         } catch (IllegalStateException stop) { /* refused: good */ }
         assertTrue(sent < 40, "40 codes in a row, 3 guesses each, no limit");
+    }
+
+    /** A thief who knows the guard: ordinary amounts, by day, a new payee each time. No single payment looks wrong. */
+    @Test
+    void b5_slowTheftIsNoticedAfterAFewPayments() {
+        setup(bank, user, true);
+        lab.advance(3 * 24 * 3600);
+        for (int day = 0; day < 40; day++) pay(day, "Shop " + day % 4, true);
+        int taken = 0;
+        String why = "";
+        try {
+            for (; taken < 30; taken++) pay(100 + taken, "Mule " + taken, false);
+        } catch (DemoBank.StepUpRequired asked) {
+            why = asked.getMessage();
+        }
+        assertTrue(taken < 12, taken + " payments before anyone asked");
+        assertTrue(why.contains("new payees over the last weeks"), why);
+        bank.confirmedWithCustomer(ACCOUNT, 100 + taken);
+        pay(100 + taken, "Mule " + taken, false);
+        pay(200, "Mule x", false);                                     // confirmed: the count starts again
+    }
+
+    private void pay(long reference, String payee, boolean confirmIfAsked) {
+        lab.advance(24 * 3600);
+        int n = user.screens().size();
+        user.choose("Show code").type(PIN);
+        try {
+            bank.sendOtp(ACCOUNT, reference, 150_000 + reference * 100, payee);
+        } catch (DemoBank.StepUpRequired e) {
+            if (!confirmIfAsked) throw e;
+            bank.confirmedWithCustomer(ACCOUNT, reference);
+            bank.sendOtp(ACCOUNT, reference, 150_000 + reference * 100, payee);
+        }
+        await("code", () -> user.screens().size() >= n + 3 && user.lastScreen().contains("Never tell"));
+        String s = user.lastScreen();
+        assertTrue(bank.verifyEnteredOtp(reference, s.substring(0, s.indexOf('\n')).replace(" ", "")));
     }
 
     @Test

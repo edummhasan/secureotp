@@ -40,7 +40,7 @@ public final class HttpPlatformClient implements PlatformApi {
     }
 
     public HttpPlatformClient(HttpClient http, String baseUrl, String apiKey, PlatformApi operator) {
-        PlainText.requireTls(URI.create(baseUrl), "the bank API (the API key and slot keys travel over it)");
+        PlainText.requireTls(URI.create(baseUrl), "the bank API (the API key travels over it)");
         this.http = http;
         this.base = URI.create(baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl);
         this.apiKey = apiKey;
@@ -118,9 +118,19 @@ public final class HttpPlatformClient implements PlatformApi {
     // ------------------------------------------------------------------ operator calls
 
     @Override
-    public void registerSender(String senderId, String displayName, byte[] institutionPub, List<Long> serviceIds,
+    public void registerSender(String senderId, String displayName, byte[] institutionPub, byte[] entrySignature, List<Long> serviceIds,
                                Platform.Webhook webhook) {
-        operator().registerSender(senderId, displayName, institutionPub, serviceIds, webhook);
+        operator().registerSender(senderId, displayName, institutionPub, entrySignature, serviceIds, webhook);
+    }
+
+    @Override
+    public List<byte[]> entrySignatures() {
+        return operator().entrySignatures();
+    }
+
+    @Override
+    public void sendCatalogEntry(String msisdn, byte[] message) {
+        operator().sendCatalogEntry(msisdn, message);
     }
 
     @Override
@@ -154,6 +164,11 @@ public final class HttpPlatformClient implements PlatformApi {
     }
 
     // ------------------------------------------------------------------ bank calls (senderId comes from the API key)
+
+    @Override
+    public void rekeySender(String senderId, byte[] institutionPub, byte[] entrySignature) {
+        call("PUT", "/v1/keys", body("publicKey", b64(institutionPub), "entrySignature", b64(entrySignature)));
+    }
 
     @Override
     public void setWordingMode(String senderId, Platform.WordingMode mode) {

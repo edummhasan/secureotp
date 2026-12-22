@@ -22,7 +22,9 @@ BouncyCastle, for post-quantum TLS.
 | Fast reads | Read-only calls (slot state, wording, audit...) use ReadIndex: no log entry, one heartbeat round, still linearizable |
 | Banks in any language | HTTPS/JSON bank API with per-bank API keys and `Idempotency-Key` retries; `HttpPlatformClient` is a Java client for it |
 | Operations | `GET /health`, `GET /leader` (for a load balancer), `GET /status` (JSON), `GET /metrics` (Prometheus), `POST /admin/add-node`, `POST /admin/remove-node` |
-| Node-to-node security | Mutual TLS 1.3 with X25519 + ML-KEM-768 (`--node-tls`). Without it a node refuses to listen beyond its own machine |
+| Node-to-node security | Mutual TLS 1.3 with X25519 + ML-KEM-768 (`--node-tls`), and one role per certificate: a node, the operator, or one bank (`NodeAccess`). Without TLS a node refuses to listen beyond its own machine |
+| Keys | In a small separate process beside each node, the key service. The node asks it to seal, check or sign and never sees a key |
+| SMS centre link | SMPP over TLS (`--smpp-tls pq` or `classical`). Plain SMPP only to the same machine |
 | Bank links | The same TLS for the bank API and webhooks; webhooks are signed with ML-DSA-65 (`WebhookSignature` checks them) |
 
 ## How it fits together
@@ -53,6 +55,7 @@ Code map (all under `sotp-cluster/src/main/java/bd/secureotp/cluster`):
 | `ClusterClient` | `PlatformApi` for banks: finds the leader, fails over, retries safely |
 | `StatusServer` | Health, status, metrics and membership over HTTP (JDK built-in server) |
 | `BankApiServer`, `Json`, `HttpPlatformClient` | The HTTPS/JSON bank API, a strict JSON reader/writer, and a Java client |
+| `NodeAccess` | What each certificate role may do |
 | `Metrics` | Counters and gauges in Prometheus text format |
 | `ClusterNodeMain` | Starts a node in its own process |
 
@@ -77,10 +80,33 @@ java -cp <classpath> bd.secureotp.cluster.ClusterNodeMain --id n1 \
 Repeat with `--id n2 --data data/n2 --http 8102` and `--id n3 --data data/n3 --http 8103`. Open
 http://localhost:8101/status. Stop the leader and watch another node take over. Other options:
 `--smpp host:port:systemId:password` (otherwise SMS are only logged), `--webhook demobank=https://...`,
-`--rate 50:100` (calls per second per bank, burst), `--pkcs11 library:slot:pin:alias` instead of the lab seed (create the key once with `--create-master`),
+`--smpp-tls pq` or `--smpp-tls classical` (needed unless the SMS centre is on the same machine), `--rate 50:100` (calls per second per bank, burst),
+`--key-service SOCKET` instead of the lab seed (next section),
 `--snapshot-every 10000`, `--node-tls node.p12:password` (mutual TLS between nodes). Write a password, PIN or key as `@FILE` to read
 it from a file, so that it does not show in the list of running programs. Nodes on other machines need `--node-tls`; `--lab` lifts that
 in a closed lab only.
+
+**Keys in production: the key service.** Beside each node runs a small program with a user of its own. It alone talks to the HSM:
+
+```
+java -cp <classpath> bd.secureotp.cluster.ClusterNodeMain --pkcs11 library:slot:@pin.txt:master --create-master    # once, for the whole cluster
+java -cp <classpath> bd.secureotp.platform.KeyServiceMain --socket /run/secureotp/keys.sock --client secureotp \
+     --banks /var/lib/secureotp-keys/banks --pkcs11 library:slot:@pin.txt:master                                   # user secureotp-keys
+java -cp <classpath> bd.secureotp.cluster.ClusterNodeMain ... --key-service /run/secureotp/keys.sock               # user secureotp
+```
+
+The two users must be different, and only the group of `secureotp` may open the socket. The service checks which user is calling. A
+node that loses its key service stops and another one leads. `--pkcs11` on the node itself still works with `--lab`.
+
+**Certificates.** Each needs exactly one role, as a URI in the certificate. With keytool:
+
+```
+keytool -gencert ... -ext san=uri:urn:secureotp:node:n1        # node n1, and only as n1
+keytool -gencert ... -ext san=uri:urn:secureotp:operator       # registers banks and SIMs, adds and removes nodes
+keytool -gencert ... -ext san=uri:urn:secureotp:bank:demobank  # that bank's own calls
+```
+
+A certificate from the right authority without a role is refused.
 
 **Add a fourth node while the cluster runs:** start it with `--id n4 --join --listen 127.0.0.1:7104 --data data/n4
 --lab-seed-file lab-seed.txt`, then ask any node (the founders need `--admin-token SECRET`):
@@ -104,7 +130,7 @@ The endpoints are listed at the top of `BankApiServer.java`. **Metrics:** point 
 
 **Tests:** `mvn install` runs them all. The cluster ones are `RaftTest` (elections, crashes, partitions, 8 clients
 through two leader crashes with exactly-once results, snapshots sent in chunks, whole-cluster restart from snapshots,
-adding and removing nodes including the leader, ReadIndex reads), `FileStorageTest` (restart, torn tail,
+adding and removing nodes including the leader, ReadIndex reads), `NodeAccessTest` (roles), `FileStorageTest` (restart, torn tail,
 encryption, compaction), `TcpClusterTest` (fail-over and full restart over real sockets, and mutual TLS), `LinkSecurityTest`
 (only post-quantum TLS, signed events, no start without protection), `JsonTest`,
 and `ClusterEndToEndTest` (the real applet: leaders killed between payments, a wiped node rebuilt from a snapshot,
@@ -113,9 +139,9 @@ a fourth node added and a founder removed, and a bank using the HTTP/JSON API).
 ## Production notes
 
 - Run nodes in different racks or data centres. 3 nodes survive 1 failure, 5 survive 2. Never run 2 or 4.
-- All nodes must use the same HSM keys: the same HSM cluster through `Pkcs11Hsm`. `SoftHsm.fromLabSeed` is lab only.
-- Whoever holds a certificate from the cluster CA can run any call as any bank. Give one only to nodes and to the operator's own
-  tools; banks use the bank API.
+- All nodes must use the same HSM keys: the same HSM cluster, each through its own key service. `SoftHsm.fromLabSeed` is lab only.
+- A node's certificate can pass on any call, so guard it like a key. Give the operator's tools the operator role; banks use the bank API.
+- The card issuer keeps its own master key and the banks' public keys away from this system: that is what stops an insider here.
 - Banks need a TLS client with an ML-KEM group (BouncyCastle, OpenSSL 3.5, or JDK 27).
 - The status page listens on the node itself unless you give `--http host:port`.
 - Give every node its own SMPP bind. MO may arrive at any node; a follower forwards it through the log.

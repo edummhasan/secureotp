@@ -12,8 +12,12 @@ import java.util.List;
  */
 public interface PlatformApi {
     // ------------------------------------------------------------------ banks and catalog
-    void registerSender(String senderId, String displayName, byte[] institutionPub, List<Long> serviceIds,
+    /** @param entrySignature the bank's ML-DSA-65 signature over its catalog entry (Sop.entrySigningMessage) */
+    void registerSender(String senderId, String displayName, byte[] institutionPub, byte[] entrySignature, List<Long> serviceIds,
                         Platform.Webhook webhook);
+
+    /** The bank has a new ML-KEM key (its ML-DSA-65 key stays). SIMs learn it from the card issuer: {@link #sendCatalogEntry}. */
+    void rekeySender(String senderId, byte[] institutionPub, byte[] entrySignature);
 
     void setWordingMode(String senderId, Platform.WordingMode mode);
 
@@ -21,12 +25,18 @@ public interface PlatformApi {
 
     byte[][] signedCatalog();
 
+    /** Each bank's own signature over its entry, in catalog order, for the card issuer to check. */
+    List<byte[]> entrySignatures();
+
     byte[] rootPublicKey();
 
     // ------------------------------------------------------------------ operator
     void provisionSim(String msisdn, byte[] simId);
 
     byte[] currentSim(String msisdn);
+
+    /** Passes on the card issuer's CATALOG_ENTRY message for the SIM now serving this number. */
+    void sendCatalogEntry(String msisdn, byte[] message);
 
     // ------------------------------------------------------------------ setup
     long startRegistration(String senderId, String msisdn, long serviceId);

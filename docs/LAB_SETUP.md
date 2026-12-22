@@ -42,7 +42,7 @@ A cable proves the applet; it does not prove that a phone hands SMS-PP to the SI
 ## Platform HSM: SoftHSM2
 
 The platform has one master key. Everything else is derived from it: the SIM keys, the ML-DSA-65 signing key and the key of the
-cluster's log. `Pkcs11Hsm` uses the JDK's SunPKCS11 provider, so the lab can use SoftHSM2 and production a network HSM with no
+cluster's log. In production only the key service talks to the HSM ([CLUSTER.md](CLUSTER.md)). `Pkcs11Hsm` uses the JDK's SunPKCS11 provider, so the lab can use SoftHSM2 and production a network HSM with no
 code change.
 
 On Ubuntu/WSL:

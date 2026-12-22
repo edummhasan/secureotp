@@ -80,6 +80,11 @@ class VectorsTest {
         byte[] catalog = Sop.encodeCatalog(java.util.List.of(new Sop.CatalogEntry("Demo Bank", SotpCrypto.kemKeyHash(kemPub))));
         put(v, "catalog", catalog);
         put(v, "catalog_mac", SotpCrypto.catalogMac(simPsk, catalog));
+        byte[] issuerKey = SotpCrypto.issuerKey(fill(48, 0x50), SIM_ID);
+        put(v, "issuer_key", issuerKey);
+        put(v, "catalog_entry_message", Sop.catalogEntryMessage(issuerKey, SIM_ID, 7, 1796540400L, 0, new Sop.CatalogEntry("Demo Bank", SotpCrypto.kemKeyHash(kemPub))));
+        put(v, "entry_signing_message", Sop.entrySigningMessage("Demo Bank", kemPub));
+        put(v, "wrapped_slot_key_sha384", SotpCrypto.sha384(SotpCrypto.wrapSlotKey(kemPub, SIM_ID, SID, VER, slotPsk)));
         return v;
     }
 

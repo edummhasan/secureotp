@@ -19,7 +19,8 @@ on the SIM.
 | Attacker | 2.1 | 3.0 |
 |---|---|---|
 | Records SMS now, has a quantum computer later | safe | safe |
-| Inside the platform | could put a code and payee of its choice on the bank's screen | cannot seal a code at all |
+| Inside the platform | could put a code and payee of its choice on the bank's screen | cannot seal a code at all, and cannot put its own key under a bank's name: banks sign their entry and only the card issuer can change a SIM's list |
+| Breaks into the platform program | could take SIM keys and the signing key from its memory | finds no keys there: they are in a separate key service. While inside it can still ask for notices, never for a code |
 | Quantum computer **and** inside the platform | open | safe: ML-KEM still holds |
 | Breaks ML-KEM one day | not used | still needs the SIM's own AES key |
 | Quantum computer forging bank or platform signatures | possible | ML-DSA |
@@ -35,12 +36,13 @@ gives the same bytes as BouncyCastle in `MlKemTest`, and it converts to a CAP fi
 **What is not known until it runs on a real card:**
 
 - **Time.** Rough expectation: seconds to tens of seconds for the ML-KEM step, once per bank, while the SIM says it is setting
-  up. Opening a code uses only AES and SHA-384 and should be faster than before. `CardProbe` estimates both, `CardBenchmark`
+  up. The step costs 20.4 million bytecodes (counted), since it no longer uses look-up tables. Opening a code uses only AES and SHA-384 and should be faster than before. `CardProbe` estimates both, `CardBenchmark`
   measures both.
-- **Memory.** The CAP is about 54 KB, with about 13 KB of tables, 13 KB of records and buffers, and about 5 KB of RAM. RAM is the tight one on a SIM.
-- **Side channels.** Table look-ups in the ML-KEM code depend on secrets. Someone holding the card with a probe might learn
-  the secret of one setup. A certification laboratory must review this. A card whose operating system has ML-KEM built in
-  removes the problem: Java Card 3.2 adds the API as a preview.
+- **Memory.** The CAP is about 55 KB, with about 29 KB of records, bank list and buffers, and about 5 KB of RAM. RAM is the tight one on a SIM.
+- **Side channels.** The ML-KEM code has no branch, no table look-up and no division that depends on a secret. `MlKemLeakTest`
+  records every step and every memory position for different secrets and compares them; the earlier table version fails it. A test on a
+  computer cannot see a chip's power use, so a certification laboratory must still measure a real card. A card whose operating system has ML-KEM built in
+  is the other way: Java Card 3.2 adds the API as a preview.
 - **SMS.** A setup takes about 22 SMS (13 to the SIM, 9 back) plus the status. On the virtual GSM network a setup takes about 1 minute 45 seconds, because phones send and receive SMS one at a time. A code stays at one.
 
 If real cards turn out too slow, the fall-back is AES-only setup keys from the HSM. That is also quantum-safe, but the
@@ -62,6 +64,11 @@ whole is. Fixed rules sit beside it.
 74% of scam-call payments and **none** of the slow, careful thefts. Those figures say the code works. They say nothing about real
 customers. A bank must train it on its own history, watch it silently first, and set its own thresholds.
 
+**Slow theft.** `SlowTheftWatch` looks at the last 30 days instead of one payment: how often and how much goes to new payees, against
+what this customer usually does. On made-up customers it wrongly questions 0.9% in a month. Within a month it notices 87% of thieves who pay a new
+mule every day, half of them within 10 payments, 47% of those who do it every second day, and 4% of those who do it weekly. The first
+ordinary-looking payment of a thief cannot be told from a real one; the watch limits how much goes before someone asks.
+
 ## 4. AI-driven attacks
 
 | Attack | What stops or limits it |
@@ -79,12 +86,13 @@ customers. A bank must train it on its own history, watch it silently first, and
 | Item | Why | Next step |
 |---|---|---|
 | Speed and memory on real SIMs | only a real card tells | gate #18 with `CardProbe` and `CardBenchmark` |
-| ML-DSA seed of the platform is used outside the HSM | the JDK's PKCS#11 provider has no ML-DSA | move it inside when HSM and JDK have it |
-| SIM keys pass through platform memory | needed to seal its notices | a small sealing service inside the HSM |
-| SMSC link (SMPP) | SMPP 3.4 has no protection of its own | run it in a VPN or TLS tunnel; contents are sealed anyway |
+| Keys are used in the key service's memory, not inside the HSM's hardware | no HSM or JDK here signs with ML-DSA over PKCS#11 | an HSM with PKCS#11 v3.2 and a Java driver for it; only `PlatformKeys` changes |
+| The key service believes the first keys it is given for a bank | someone inside the platform on the day a bank joins could give their own. SIMs refuse that bank's setups then, since the card issuer checks the bank's own signature | compare the key's fingerprint with the bank when it joins |
+| An SMS centre without ML-KEM | `--smpp-tls classical` protects against today's attackers only | contents are sealed anyway; ask the operator for TLS 1.3 with X25519MLKEM768 |
 | A SIM's report proves nothing to a court | HMAC: the bank could have made it too | accept, or add hash-based signatures later |
 | Someone who can inject MO SMS from the customer's number can delay a setup | the network decides who may send | a repeat works; limits are in place |
-| Bank sign-in in the web demo is a stand-in | the lab has no real login | the bank's own login and second factor |
+| The portal's password and code can be typed into a false page | true of every typed code | passkeys, the bank's step. What a thief can do there is limited: no key or PIN passes through the portal |
+| Slow theft of one ordinary payment a week | it looks like normal life | the bank's own history may show more |
 | Personalisation in the lab is in the clear | lab only | the card issuer's secure channel; `ant cap` switches lab commands off |
 | Outside review | we checked our own work | an independent laboratory before any pilot |
 

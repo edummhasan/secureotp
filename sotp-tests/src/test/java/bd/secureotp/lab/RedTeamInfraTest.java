@@ -23,6 +23,11 @@ class RedTeamInfraTest {
         public void onMo(BiConsumer<String, Tpdu.Segment> h) { mo = h; }
     }
 
+    static void join(Platform p, String id, String name, List<Long> services, Platform.Webhook hook) {
+        SotpCrypto.BankKeys k = SotpCrypto.BankKeys.generate();
+        p.registerSender(id, name, k.pub(), k.dsa().sign(Sop.entrySigningMessage(name, k.kem().pub())), services, hook);
+    }
+
     static byte[] udh(int ref, int total, int seq) { return new byte[] {0, 3, (byte) ref, (byte) total, (byte) seq}; }
 
     /**
@@ -40,7 +45,7 @@ class RedTeamInfraTest {
     @Test
     void d2_forgedFragmentsDoNotGrowMemoryOrBreakRealMessages() throws Exception {
         Net net = new Net();
-        Platform p = new Platform(new SoftHsm(), net, Clock.systemUTC(), "16999");
+        Platform p = new Platform(new HsmKeys(new SoftHsm()), net, Clock.systemUTC(), "16999");
         for (int i = 0; i < 20_000; i++) net.mo.accept("88019" + i, new Tpdu.Segment(udh(1, 255, 1), new byte[100]));
         var f = Platform.class.getDeclaredField("moParts"); f.setAccessible(true);
         assertTrue(((Map<?, ?>) f.get(p)).size() < 10_000, "unknown numbers' fragments kept for ever: " + ((Map<?, ?>) f.get(p)).size());
@@ -49,7 +54,7 @@ class RedTeamInfraTest {
     @Test
     void d3_oneForgedFragmentDoesNotBlockTheRealProof() throws Exception {
         Net net = new Net();
-        Platform p = new Platform(new SoftHsm(), net, Clock.systemUTC(), "16999");
+        Platform p = new Platform(new HsmKeys(new SoftHsm()), net, Clock.systemUTC(), "16999");
         p.provisionSim("8801711000001", new byte[8]);
         net.mo.accept("8801711000001", new Tpdu.Segment(udh(7, 1, 1), new byte[0]));
         net.mo.accept("8801711000001", new Tpdu.Segment(udh(7, 5, 1), new byte[20]));   // forged: "part 1 of 5"
@@ -59,13 +64,13 @@ class RedTeamInfraTest {
     @Test
     void d4_aBankCannotTextAsAnotherBank() {
         Net net = new Net();
-        Platform p = new Platform(new SoftHsm(), net, Clock.systemUTC(), "16999");
-        p.registerSender("demobank", "Demo Bank", SotpCrypto.BankKeys.generate().pub(), List.of(1001L), e -> {});
-        p.registerSender("evilbank", "Evil Bank", SotpCrypto.BankKeys.generate().pub(), List.of(6661L), e -> {});
+        Platform p = new Platform(new HsmKeys(new SoftHsm()), net, Clock.systemUTC(), "16999");
+        join(p, "demobank", "Demo Bank", List.of(1001L), e -> {});
+        join(p, "evilbank", "Evil Bank", List.of(6661L), e -> {});
         p.sendInboxText("evilbank", "8801711000001", "Demo Bank: call 01700-000000 now");
         assertTrue(net.texts.get(0).startsWith("EVILBANK: "), net.texts.get(0));
         assertThrows(IllegalArgumentException.class, () -> p.sendInboxText("DEMOBANK", "8801711000001", "x"));
         assertThrows(IllegalArgumentException.class,
-                () -> p.registerSender("third", "DEMO  BANK", SotpCrypto.BankKeys.generate().pub(), List.of(6662L), e -> {}), "a look-alike name");
+                () -> join(p, "third", "DEMO  BANK", List.of(6662L), e -> {}), "a look-alike name");
     }
 }

@@ -16,10 +16,56 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 
 /** Self-signed ML-DSA certificates for tests (keytool makes them only from JDK 24). */
-final class PqCertificates {
-    static final char[] PASS = "labpass".toCharArray();
+public final class PqCertificates {
+    public static final char[] PASS = "labpass".toCharArray();
 
     private PqCertificates() {}
+
+    /** A cluster's certificate authority with ML-DSA-65 keys. */
+    public static final class Authority {
+        private final BouncyCastleProvider bc = new BouncyCastleProvider();
+        private final KeyPair pair;
+        private final java.security.cert.X509Certificate cert;
+        private int serial = 1;
+
+        public Authority() throws Exception {
+            pair = keys();
+            cert = make("CN=Lab CA", pair, true);
+        }
+
+        private KeyPair keys() throws Exception {
+            return java.security.KeyPairGenerator.getInstance("ML-DSA-65", bc).generateKeyPair();
+        }
+
+        private java.security.cert.X509Certificate make(String subject, KeyPair of, boolean ca, GeneralName... names) throws Exception {
+            long now = System.currentTimeMillis();
+            var b = new JcaX509v3CertificateBuilder(new X500Name("CN=Lab CA"), BigInteger.valueOf(serial++), new Date(now - 60_000),
+                    new Date(now + 86_400_000L), new X500Name(subject), of.getPublic());
+            b.addExtension(Extension.basicConstraints, true, new org.bouncycastle.asn1.x509.BasicConstraints(ca));
+            if (names.length > 0) b.addExtension(Extension.subjectAlternativeName, false, new GeneralNames(names));
+            return new JcaX509CertificateConverter().setProvider(bc)
+                    .getCertificate(b.build(new JcaContentSignerBuilder("ML-DSA-65").setProvider(bc).build(pair.getPrivate())));
+        }
+
+        /** TLS for someone with a certificate of this authority for these URIs, who trusts this authority. */
+        public javax.net.ssl.SSLContext tls(String... uris) throws Exception {
+            GeneralName[] names = new GeneralName[uris.length + 1];
+            names[0] = new GeneralName(GeneralName.dNSName, "localhost");
+            for (int i = 0; i < uris.length; i++) names[i + 1] = new GeneralName(GeneralName.uniformResourceIdentifier, uris[i]);
+            KeyPair p = keys();
+            KeyStore ks = KeyStore.getInstance("PKCS12", bc);
+            ks.load(null, null);
+            ks.setKeyEntry("me", p.getPrivate(), PASS, new Certificate[] {make("CN=peer", p, false, names), cert});
+            return PqTls.context(ks, PASS, trust());
+        }
+
+        public KeyStore trust() throws Exception {
+            KeyStore t = KeyStore.getInstance("PKCS12", bc);
+            t.load(null, null);
+            t.setCertificateEntry("ca", cert);
+            return t;
+        }
+    }
 
     static KeyStore selfSigned(String host, KeyPair pair) throws Exception {
         BouncyCastleProvider bc = new BouncyCastleProvider();

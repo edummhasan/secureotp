@@ -5,7 +5,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import bd.secureotp.platform.Platform;
-import bd.secureotp.protocol.SotpCrypto;
 
 /**
  * Finds where a bank's events go. In one JVM (lab, tests) banks register their {@link Platform.Webhook} object in a
@@ -34,10 +33,10 @@ public interface WebhookResolver {
     /**
      * Fixed URLs per bank (from the node's command line).
      *
-     * @param signer the platform's signing key ({@link bd.secureotp.platform.Hsm#signingKey()}): every event is signed
+     * @param signer signs each event ({@link bd.secureotp.platform.PlatformKeys#signWebhook})
      * @param http   the client to use ({@link PqTls#httpClient})
      */
-    static WebhookResolver urls(Map<String, String> urlBySender, SotpCrypto.DsaKeyPair signer, HttpClient http) {
+    static WebhookResolver urls(Map<String, String> urlBySender, java.util.function.UnaryOperator<byte[]> signer, HttpClient http) {
         Map<String, Platform.Webhook> hooks = new ConcurrentHashMap<>();
         urlBySender.forEach((s, u) -> hooks.put(s, new HttpWebhook(u, signer, http)));
         return hooks::get;

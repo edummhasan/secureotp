@@ -140,7 +140,7 @@ class LinkSecurityTest {
         HttpsServer s = server(got);
         try {
             Platform.Webhook hook = WebhookResolver.urls(Map.of("bank", "https://localhost:" + s.getAddress().getPort() + "/events"),
-                    key, PqTls.httpClient(cas)).resolve("bank");
+                    key::sign, PqTls.httpClient(cas)).resolve("bank");
             Platform.Event e = new Platform.Event("slot.revoked", "8801700000001", 7, 1, new byte[16], null, null, null, 0, "acct", null, 0, null, null);
             ((HttpWebhook) hook).send("12.0", e);
         } finally {

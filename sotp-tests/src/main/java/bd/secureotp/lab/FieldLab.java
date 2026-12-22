@@ -4,12 +4,15 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import bd.secureotp.issuer.CardIssuer;
 import bd.secureotp.mockbank.DemoBank;
 import bd.secureotp.platform.Hsm;
+import bd.secureotp.platform.HsmKeys;
 import bd.secureotp.platform.Platform;
 import bd.secureotp.platform.SmppGateway;
 import bd.secureotp.platform.SoftHsm;
 import bd.secureotp.protocol.Sop;
+import bd.secureotp.protocol.SotpCrypto;
 import bd.secureotp.smppsim.Handset;
 import bd.secureotp.smppsim.HandsetUser;
 import bd.secureotp.smppsim.VirtualPhoneBridge;
@@ -28,6 +31,8 @@ public final class FieldLab implements AutoCloseable {
     public final MutableClock clock = new MutableClock();
     public final SmppGateway gateway;
     public final Platform platform;
+    /** The card vendor's system: not part of the platform, and given the banks' keys by the banks themselves. */
+    public final CardIssuer issuer;
     public final String host;
     private final Hsm hsm;
     private final List<Handset> handsets = new ArrayList<>();
@@ -45,7 +50,8 @@ public final class FieldLab implements AutoCloseable {
         this.hsm = hsm;
         host = System.getProperty("sotp.vgsm.host", "127.0.0.1");
         gateway = new SmppGateway(host, Integer.getInteger("sotp.vgsm.smpp", 2775), "sotp", "sotp");
-        platform = new Platform(hsm, gateway, clock, SHORT_CODE);
+        platform = new Platform(new HsmKeys(hsm), gateway, clock, SHORT_CODE);
+        issuer = new CardIssuer(SotpCrypto.random(48), platform.rootPublicKey());
     }
 
     public static String msisdn(int phone) {
@@ -54,6 +60,7 @@ public final class FieldLab implements AutoCloseable {
 
     public DemoBank addBank(String senderId, String name, long serviceId) {
         DemoBank b = new DemoBank(senderId, name, serviceId, clock);
+        issuer.trustBank(b.name, b.signingPublicKey());
         b.join(platform);
         return b;
     }
@@ -67,7 +74,7 @@ public final class FieldLab implements AutoCloseable {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
         SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : Cards.virtual(), simId,
-                hsm.simPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
+                hsm.simPsk(simId), issuer.personalise(simId, hsm.simPsk(simId), cat[0], cat[1], platform.entrySignatures()), SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         VirtualPhoneBridge radio = new VirtualPhoneBridge(host, 4246 + phone, t -> {
             mtSeen.add(t);

@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -16,8 +17,10 @@ import javax.net.ssl.SSLContext;
 import bd.secureotp.cluster.raft.ClusterConfig;
 import bd.secureotp.cluster.raft.FileStorage;
 import bd.secureotp.cluster.raft.TcpTransport;
-import bd.secureotp.platform.Hsm;
+import bd.secureotp.platform.HsmKeys;
+import bd.secureotp.platform.KeyServiceClient;
 import bd.secureotp.platform.Pkcs11Hsm;
+import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.platform.SmppGateway;
 import bd.secureotp.platform.SmsGateway;
 import bd.secureotp.platform.SoftHsm;
@@ -32,14 +35,19 @@ import bd.secureotp.platform.SoftHsm;
  *   --id n4 --join --listen 10.0.0.4:7101 --data /var/lib/secureotp/n4
  *   then: curl -X POST -H "Authorization: Bearer TOKEN" "http://10.0.0.1:8101/admin/add-node?id=n4&address=10.0.0.4:7101"
  *
- * Keys:      --lab-seed-file FILE (lab: same file on every node) | --pkcs11 library:slot:pin:alias (HSM)
+ * Keys:      --key-service /run/secureotp/keys.sock   (production: a KeyServiceMain process with the HSM; this one has no keys)
+ *            --lab-seed-file FILE (lab: same file on every node) | --pkcs11 library:slot:pin:alias (HSM, lab only: keys
+ *            then pass through this process)
  *            --create-master with --pkcs11 creates the master key in the HSM, once, and stops
  * Node TLS:  --node-tls node.p12:password   (mutual TLS between nodes: the PKCS#12 file holds this node's key and
- *            certificate and the cluster CA; every node must present a certificate from that CA)
+ *            certificate and the cluster CA; every node must present a certificate from that CA whose role is
+ *            urn:secureotp:node:ID, see NodeAccess)
  * Status:    --http 8101 or --http host:port  (GET /health /leader /status /metrics; this machine only unless a host is
  *            given)   --admin-token TOKEN (enables /admin/...)
  * Bank API:  --api 8443 --api-keystore file.p12:password --bank-key demobank=KEY [--bank-key otherbank=KEY2]
  * SMS:       --smpp host:port:systemId:password   (otherwise SMS are only logged)
+ *            --smpp-tls pq (TLS 1.3, hybrid post-quantum) or --smpp-tls classical (for an SMS centre that has no ML-KEM yet)
+ *            [--smpp-ca cas.p12:password]   Without --smpp-tls only a server on this machine is allowed.
  * Webhooks:  --webhook demobank=https://bank.example/sotp/events [--webhook-ca cas.p12:password]
  * Limits:    --rate 50:100   (per bank: 50 calls/s sustained, bursts of 100; this is also the default)
  * Snapshots: --snapshot-every 10000   (entries between snapshots; 0 = never)
@@ -83,23 +91,30 @@ public final class ClusterNodeMain {
             bootstrap = ClusterConfig.ofVoters(voters);
         }
 
-        Hsm hsm;
-        if (a.containsKey("pkcs11")) {
+        PlatformKeys keys;
+        if (a.containsKey("key-service")) {
+            // Without its keys this node could only disagree with the others: stop, and let one of them lead.
+            keys = new KeyServiceClient(Path.of(a.get("key-service")), Duration.ofSeconds(10), () -> {
+                System.err.println("The key service is gone. Stopping this node.");
+                Runtime.getRuntime().halt(3);
+            });
+        } else if (a.containsKey("pkcs11")) {
             String[] p = a.get("pkcs11").split(":", 4);
-            hsm = new Pkcs11Hsm(p[0], Integer.parseInt(p[1]), secret(p[2]).toCharArray(), p[3]);
+            if (!PlainText.allowed()) throw new IllegalArgumentException("use --key-service: with --pkcs11 the SIM keys pass through this process (allowed with --lab)");
+            keys = new HsmKeys(new Pkcs11Hsm(p[0], Integer.parseInt(p[1]), secret(p[2]).toCharArray(), p[3]));
         } else if (a.containsKey("lab-seed-file")) {
             byte[] seed = Files.readString(Path.of(a.get("lab-seed-file")), StandardCharsets.UTF_8).trim().getBytes(StandardCharsets.UTF_8);
-            hsm = SoftHsm.fromLabSeed(seed);
+            keys = new HsmKeys(SoftHsm.fromLabSeed(seed));
         } else {
-            throw new IllegalArgumentException("give --pkcs11 (HSM) or --lab-seed-file (lab keys, same file on every node)");
+            throw new IllegalArgumentException("give --key-service, or --lab-seed-file (lab keys, same file on every node)");
         }
         // The log and snapshots on disk are always encrypted, with a key that comes from the HSM.
-        byte[] logKey = hsm.deriveKey("raft log");
+        byte[] logKey = keys.storageKey();
 
         SmsGateway sms;
         if (a.containsKey("smpp")) {
             String[] s = a.get("smpp").split(":", 4);
-            sms = new SmppGateway(s[0], Integer.parseInt(s[1]), s[2], secret(s[3]));
+            sms = new SmppGateway(s[0], Integer.parseInt(s[1]), s[2], secret(s[3]), smppTls(a, s[0], Integer.parseInt(s[1])));
         } else {
             sms = new LoggingSmsGateway(id);
         }
@@ -112,8 +127,8 @@ public final class ClusterNodeMain {
         Path data = Path.of(a.getOrDefault("data", "data/" + id));
         SSLContext nodeTls = a.containsKey("node-tls") ? tls(a.get("node-tls"), true) : null;
         KeyStore webhookCas = a.containsKey("webhook-ca") ? keyStore(a.get("webhook-ca")) : null;
-        ClusterNode node = new ClusterNode(cfg, new TcpTransport(id, addresses, nodeTls), new FileStorage(data, logKey), hsm,
-                sms, WebhookResolver.urls(pairs(a.get("webhook")), hsm.signingKey(), PqTls.httpClient(webhookCas)), Clock.systemUTC()).start();
+        ClusterNode node = new ClusterNode(cfg, new TcpTransport(id, addresses, nodeTls), new FileStorage(data, logKey), keys,
+                sms, WebhookResolver.urls(pairs(a.get("webhook")), keys::signWebhook, PqTls.httpClient(webhookCas)), Clock.systemUTC()).start();
         StatusServer status = a.containsKey("http")
                 ? new StatusServer(node, statusAddress(a.get("http")), secret(a.get("admin-token"))) : null;
         BankApiServer api = null;
@@ -172,6 +187,29 @@ public final class ClusterNodeMain {
     private static SSLContext tls(String spec, boolean mutual) throws Exception {
         KeyStore ks = keyStore(spec);
         return PqTls.context(ks, password(spec), mutual ? ks : null);
+    }
+
+    /** How to reach the SMS centre: every SMS to a customer, and the password, go over this link. */
+    private static SmppGateway.Connector smppTls(Map<String, String> a, String host, int port) throws Exception {
+        String mode = a.get("smpp-tls");
+        if (mode == null) {
+            PlainText.require(new InetSocketAddress(host, port), "SMPP");
+            return null;
+        }
+        KeyStore cas = a.containsKey("smpp-ca") ? keyStore(a.get("smpp-ca")) : null;
+        SSLContext tls = switch (mode) {
+            case "pq" -> PqTls.context(null, null, cas);
+            case "classical" -> {
+                System.err.println("SMPP uses a key exchange a quantum computer could break. The SMS contents stay sealed; move to --smpp-tls pq when the SMS centre can.");
+                javax.net.ssl.TrustManagerFactory t = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+                t.init(cas);
+                SSLContext c = SSLContext.getInstance("TLS");
+                c.init(null, t.getTrustManagers(), null);
+                yield c;
+            }
+            default -> throw new IllegalArgumentException("--smpp-tls is pq or classical");
+        };
+        return (h, p) -> PqTls.connect(tls, h, p);
     }
 
     private static Map<String, String> pairs(String list) {

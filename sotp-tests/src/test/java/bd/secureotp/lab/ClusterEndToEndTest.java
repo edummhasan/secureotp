@@ -191,6 +191,7 @@ class ClusterEndToEndTest {
         var api = lab.bankApi("n2", java.util.Map.of("key-for-httpbank", "httpbank"));
         var http = new bd.secureotp.cluster.HttpPlatformClient("http://127.0.0.1:" + api.port(), "key-for-httpbank", lab.platform);
         DemoBank httpBank = new DemoBank("httpbank", "HTTP Bank", 3001, lab.clock);
+        lab.issuer.trustBank(httpBank.name, httpBank.signingPublicKey());
         httpBank.join(http);                                 // onboarding by the operator; everything else over HTTP
         String account = "0099887766554", msisdn = "8801711000099";
         httpBank.addAccount(account, msisdn);

@@ -43,8 +43,15 @@
 | 26 | A quantum computer breaks P-256, and with an insider's help the 2.1 hybrid | Protocol 3.0: ML-KEM-768, ML-DSA-65, AES-256. This changes #1: the bank and the SIM now share a key per slot. The platform still has none that opens a code | PROTOCOL 2 |
 | 27 | 13 attacks shown on the old version (limits lifted by turning off and on, mixed-up banks, forged codes from inside the platform, open node port, and others) | All closed, one test each | `RedTeamTest`, `RedTeamInfraTest` |
 | 28 | Simple mode (the platform seals the code) | Withdrawn. #3 is now end to end only | PROTOCOL 7 |
-| 29 | Table look-ups in the applet's ML-KEM may leak through side channels | Open: laboratory review, or a card with ML-KEM built in | SECURITY_PQ_AI 2 |
+| 29 | Table look-ups in the applet's ML-KEM may leak through side channels | Closed in software: no table, branch or division depends on a secret. **Still a gate:** a laboratory must measure the power use of a real card | `MlKemLeakTest`; SECURITY_PQ_AI 2 |
 | 30 | The guard knows only made-up data | Open: train and watch silently at a bank first | SECURITY_PQ_AI 3 |
+| 31 | The platform alone vouched for the banks' keys, so an insider could have put a false key on new SIMs | Closed: each bank signs its entry, the card issuer checks it with a key it got from the bank | PROTOCOL 3; `InsiderTest` |
+| 32 | SIMs in use could not get a new bank or a bank's new key; about 34 banks fitted | Closed: CATALOG_ENTRY, one SMS, made by the card issuer; room for 256 banks | PROTOCOL 3; `InsiderTest`, `AppletTest` |
+| 33 | SIM keys and the signing key were in the memory of the network-facing platform | Closed: a separate key service per node. The keys are still used in that service's memory, not inside the HSM's hardware: **needs an HSM with ML-DSA (PKCS#11 v3.2)** | CLUSTER; `InsiderTest` |
+| 34 | Any certificate of the cluster could do everything | Closed: one role per certificate (node, operator, bank) | `NodeAccess`, `NodeAccessTest` |
+| 35 | The SMS centre link had no protection | Closed: TLS, post-quantum or classical; no start without it beyond the same machine | `SmsLinkTest` |
+| 36 | The portal's sign-in was a stand-in | Closed: password, one-time code, lock-out, a fresh code for every change, HTTPS. Passkeys are the bank's next step | JOURNEYS_R8_PORTAL; `PortalTest` |
+| 37 | The guard saw one payment at a time and missed slow theft | Partly closed: daily theft is noticed (87% on made-up data), weekly theft mostly not | SECURITY_PQ_AI 3; `SlowTheftWatchTest` |
 
 ## Cannot be settled on paper (gates with pass criteria)
 

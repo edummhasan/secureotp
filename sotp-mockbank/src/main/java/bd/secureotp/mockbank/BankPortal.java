@@ -27,14 +27,24 @@ import bd.secureotp.platform.Platform;
  * Changing the registered number, unlocking the PIN and recovering without the old SIM stay in person: a stolen
  * online login must never be enough to point a bank's codes at another SIM.
  *
- * Sign-in is the bank's own (password plus its existing second factor); {@link #signIn} stands in for it here.
+ * Sign-in takes a password and a code from an authenticator app ({@link CustomerSignIn}). Turning SecureOTP on or off, or
+ * reporting the phone lost, needs a sign-in or a new code from the last 5 minutes: a page left open is not enough.
  */
 public final class BankPortal {
     /** Internet banking codes are read off another screen, so they are longer and last longer than USSD codes. */
     public static final int CODE_DIGITS = 8;
-    public static final long SESSION_TTL_S = 900;
+    public static final long SESSION_TTL_S = 900, FRESH_S = 300;
 
-    public record Session(String accountNo, long expiresAt) {}
+    public record Session(String accountNo, long expiresAt, long provedAt) {}
+
+    /** Signed in too long ago for this: give a new code from the authenticator app ({@link #confirm}). */
+    public static final class CodeNeeded extends IllegalStateException {
+        private static final long serialVersionUID = 1;
+
+        CodeNeeded() {
+            super("Enter a new code from your authenticator app first.");
+        }
+    }
 
     /** What the turn-on screen shows. */
     public record SetupCode(String code, String grouped, long expiresAt, String accountHint, String maskedNumber,
@@ -46,6 +56,7 @@ public final class BankPortal {
     private final DemoBank bank;
     private final Platform platform;
     private final Clock clock;
+    private final CustomerSignIn signIn;
     private final SecureRandom rng = new SecureRandom();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private volatile boolean labHook;
@@ -55,16 +66,38 @@ public final class BankPortal {
         this.bank = bank;
         this.platform = platform;
         this.clock = clock;
+        this.signIn = new CustomerSignIn(clock);
     }
 
-    /** Lab stand-in for the bank's own sign-in. Returns a session token. */
-    public String signIn(String accountNo) {
+    /** The bank verified the customer and gives them internet banking. Returns the secret for the authenticator app. */
+    public byte[] enrol(String accountNo, String password) {
         bank.idDocument(accountNo);                  // unknown account -> IllegalArgumentException
+        sessions.values().removeIf(s -> s.accountNo().equals(accountNo));
+        return signIn.enrol(accountNo, password);
+    }
+
+    /** Password and authenticator code. Returns a session token; SecurityException if either is wrong. */
+    public String signIn(String accountNo, String password, String code) {
+        signIn.check(accountNo, password, code);
+        sessions.values().removeIf(s -> now() > s.expiresAt());
         byte[] t = new byte[24];
         rng.nextBytes(t);
         String token = HexFormat.of().formatHex(t);
-        sessions.put(token, new Session(accountNo, now() + SESSION_TTL_S));
+        sessions.put(token, new Session(accountNo, now() + SESSION_TTL_S, now()));
         return token;
+    }
+
+    /** A new authenticator code from someone already signed in. */
+    public void confirm(String token, String code) {
+        String acct = account(token);
+        signIn.checkCode(acct, code);
+        sessions.computeIfPresent(token, (t, s) -> new Session(acct, s.expiresAt(), now()));
+    }
+
+    private String freshAccount(String token) {
+        String acct = account(token);
+        if (now() - sessions.get(token).provedAt() > FRESH_S) throw new CodeNeeded();
+        return acct;
     }
 
     public void signOut(String token) {
@@ -86,7 +119,7 @@ public final class BankPortal {
      * sees that the number's SIM is not the one it sends codes to and sets the account up there, with cooling-off.
      */
     public SetupCode turnOn(String token) {
-        String acct = account(token);
+        String acct = freshAccount(token);
         DemoBank.Status st = bank.status(acct);
         if (st == DemoBank.Status.WAITING_FOR_OLD_SIM) {
             throw new IllegalStateException("A move to a new SIM is already waiting for your old SIM.");
@@ -126,12 +159,12 @@ public final class BankPortal {
 
     /** "Turn off SecureOTP". */
     public void turnOff(String token) {
-        bank.turnOff(account(token), "customer_online");
+        bank.turnOff(freshAccount(token), "customer_online");
     }
 
     /** "My phone is lost or stolen": same as turning off, logged as a loss. */
     public void reportLost(String token) {
-        bank.turnOff(account(token), "lost_reported_online");
+        bank.turnOff(freshAccount(token), "lost_reported_online");
     }
 
     /** Where to go for what the portal deliberately cannot do. */

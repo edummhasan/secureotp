@@ -117,12 +117,14 @@ class EndToEndTest {
         byte[][] kem = SotpCrypto.encapsulate(bankKem, SotpCrypto.random(32));
         byte[] k = SotpCrypto.bankKey(kem[0], slotKey, simId, 1001, 1, bankKem, kem[1]);
         byte[] tag = SotpCrypto.slotProof(k, "123456", simId, 1001, 1, kem[1]);
-        assertArrayEquals(k, bank.openSetup(simId, 1, kem[1], tag, "123456", slotKey));
+        byte[] sent = SotpCrypto.wrapSlotKey(bankKem, simId, 1001, 1, slotKey);
+        assertArrayEquals(k, bank.openSetup(simId, 1, kem[1], tag, "123456", sent));
         byte[] attackers = SotpCrypto.encapsulate(bankKem, SotpCrypto.random(32))[1];
-        assertNull(bank.openSetup(simId, 1, attackers, tag, "123456", slotKey), "another ciphertext");
-        assertNull(bank.openSetup(simId, 1, kem[1], tag, "123457", slotKey), "another setup code");
-        assertNull(bank.openSetup(simId, 2, kem[1], tag, "123456", slotKey), "another key version");
-        assertNull(bank.openSetup(simId, 1, kem[1], tag, "123456", SotpCrypto.slotPsk(new byte[32], 1001, 2)), "without the SIM's own key");
+        assertNull(bank.openSetup(simId, 1, attackers, tag, "123456", sent), "another ciphertext");
+        assertNull(bank.openSetup(simId, 1, kem[1], tag, "123457", sent), "another setup code");
+        assertNull(bank.openSetup(simId, 2, kem[1], tag, "123456", sent), "another key version");
+        assertNull(bank.openSetup(simId, 1, kem[1], tag, "123456",
+                SotpCrypto.wrapSlotKey(bankKem, simId, 1001, 1, SotpCrypto.slotPsk(new byte[32], 1001, 2))), "without the SIM's own key");
     }
 
     @Test

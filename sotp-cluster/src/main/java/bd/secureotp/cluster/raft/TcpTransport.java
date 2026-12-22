@@ -26,6 +26,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 
+import bd.secureotp.cluster.NodeAccess;
 import bd.secureotp.cluster.PlainText;
 import bd.secureotp.cluster.PqTls;
 
@@ -36,9 +37,11 @@ import bd.secureotp.cluster.PqTls;
  * many requests at once (multiplexed by correlation id), so a slow reply never blocks a heartbeat. Each connection
  * has one reader thread; writes are serialised on the connection. A broken connection fails its pending requests
  * at once and is re-opened on the next send. Optional mutual TLS: pass an SSLContext whose key manager holds the
- * node's certificate and whose trust manager holds the cluster CA ({@link PqTls}: hybrid post-quantum key exchange).
+ * node's certificate and whose trust manager holds the cluster CA ({@link PqTls}: hybrid post-quantum key exchange). The role in
+ * the peer's certificate decides what it may send ({@link NodeAccess}); without TLS (loopback, lab) nothing is checked.
  */
 public final class TcpTransport implements Transport {
+    private static final java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(TcpTransport.class.getName());
     private static final int MAX_FRAME = 32 * 1024 * 1024;
     /** Connections one node accepts at a time; a cluster and its clients need far fewer. */
     private static final int MAX_INBOUND = 256;
@@ -161,10 +164,12 @@ public final class TcpTransport implements Transport {
     private void serveConnection(Socket s, Function<RaftMessage, CompletableFuture<RaftMessage>> handler) {
         try (s) {
             s.setTcpNoDelay(true);
+            NodeAccess peer = null;
             if (s instanceof SSLSocket ssl) {                     // prove who you are before anything is read, and soon
                 s.setSoTimeout(HANDSHAKE_MS);
                 ssl.startHandshake();
                 s.setSoTimeout(0);
+                peer = role(ssl);
             }
             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
@@ -182,6 +187,7 @@ public final class TcpTransport implements Transport {
                 }
                 CompletableFuture<RaftMessage> f;
                 try {
+                    if (peer != null) peer.check(request);
                     f = handler.apply(request);
                 } catch (RuntimeException e) {
                     f = CompletableFuture.completedFuture(RaftMessage.ClientReply.error(e));
@@ -193,7 +199,13 @@ public final class TcpTransport implements Transport {
             }
         } catch (IOException e) {
             // peer went away
+        } catch (SecurityException e) {
+            LOG.warning("refused " + s.getRemoteSocketAddress() + ": " + e.getMessage());
         }
+    }
+
+    private static NodeAccess role(SSLSocket s) throws IOException {
+        return NodeAccess.of((java.security.cert.X509Certificate) s.getSession().getPeerCertificates()[0]);
     }
 
     private static void writeFrame(DataOutputStream out, long id, byte[] body) {
@@ -251,10 +263,11 @@ public final class TcpTransport implements Transport {
                     s.setSoTimeout(HANDSHAKE_MS);
                     ssl.startHandshake();
                     s.setSoTimeout(0);
+                    if (!role(ssl).isNode(nodeId)) throw new IOException("the server at " + at + " is not node " + nodeId);
                 }
-            } catch (IOException e) {
+            } catch (IOException | SecurityException e) {
                 s.close();
-                throw e;
+                throw e instanceof IOException io ? io : new IOException(e.getMessage(), e);
             }
             Connection fresh = new Connection(nodeId, s);
             connections.put(nodeId, fresh);

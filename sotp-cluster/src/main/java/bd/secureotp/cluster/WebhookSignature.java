@@ -34,8 +34,8 @@ public final class WebhookSignature {
         this.platformKey = platformKey.clone();
     }
 
-    static String sign(SotpCrypto.DsaKeyPair key, String eventId, long time, String body) {
-        return "t=" + time + ",v1=" + Base64.getEncoder().encodeToString(key.sign(message(eventId, time, body)));
+    static String sign(java.util.function.UnaryOperator<byte[]> signer, String eventId, long time, String body) {
+        return "t=" + time + ",v1=" + Base64.getEncoder().encodeToString(signer.apply(message(eventId, time, body)));
     }
 
     private static byte[] message(String eventId, long time, String body) {

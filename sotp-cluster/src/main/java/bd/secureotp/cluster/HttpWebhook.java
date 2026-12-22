@@ -6,25 +6,25 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.function.UnaryOperator;
 
 import bd.secureotp.platform.Platform;
-import bd.secureotp.protocol.SotpCrypto;
 
 /**
  * POSTs a bank event as JSON with the JDK HTTP client. Byte fields are base64. A non-2xx answer or a network error
  * throws, and the dispatcher retries with back-off. Each POST is signed with the platform's ML-DSA-65 key
- * ({@link WebhookSignature}), so nobody can invent an event, and goes over hybrid post-quantum TLS: it can carry a slot key.
+ * ({@link WebhookSignature}), so nobody can invent an event, and goes over hybrid post-quantum TLS.
  */
 final class HttpWebhook implements Platform.Webhook {
     private final HttpClient http;
-    private final SotpCrypto.DsaKeyPair signer;
+    private final UnaryOperator<byte[]> signer;
     private final URI uri;
 
-    HttpWebhook(String url, SotpCrypto.DsaKeyPair signer, HttpClient http) {
+    HttpWebhook(String url, UnaryOperator<byte[]> signer, HttpClient http) {
         this.uri = URI.create(url);
         this.signer = signer;
         this.http = http;
-        PlainText.requireTls(uri, "webhooks (they carry slot keys)");
+        PlainText.requireTls(uri, "webhooks");
     }
 
     @Override

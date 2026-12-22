@@ -58,6 +58,46 @@ public final class SyntheticPayments {
         return k;
     }
 
+    /** One ordinary customer's payments over this many days, oldest first: their own pace, amounts and taste for new payees. */
+    public List<SlowTheftWatch.Paid> customer(int days) {
+        double usual = Math.exp(7.3 + 0.9 * r.nextGaussian()), perDay = Math.exp(-0.6 + 0.6 * r.nextGaussian());
+        double newShare = 0.05 + 0.35 * r.nextDouble();
+        List<SlowTheftWatch.Paid> out = new ArrayList<>();
+        java.util.Map<Integer, Long> firstPaid = new java.util.HashMap<>();
+        int payees = 2 + r.nextInt(6);
+        for (int i = 0; i < payees; i++) firstPaid.put(i, -DAY * 365);
+        double t = 0;
+        while (true) {
+            t += -Math.log(1 - r.nextDouble()) / perDay * DAY;
+            if (t >= days * DAY) return out;
+            long at = (long) t;
+            int payee = r.nextDouble() < newShare ? payees++ : r.nextInt(payees);
+            long first = firstPaid.computeIfAbsent(payee, k -> at);
+            out.add(new SlowTheftWatch.Paid(at, amount(usual), at - first < SlowTheftWatch.WINDOW_S));
+        }
+    }
+
+    private static final double DAY_S = 24 * 3600;
+    private static final long DAY = 24 * 3600;
+
+    private long amount(double usual) {
+        return Math.max(100, Math.round(usual * Math.exp(0.8 * r.nextGaussian()) * 100));
+    }
+
+    /**
+     * A thief in this customer's account from fromDay on: one ordinary-looking payment to a new payee every everyDays days, for
+     * 0.7 to 1.5 times the customer's middle payment.
+     */
+    public List<SlowTheftWatch.Paid> slowTheft(List<SlowTheftWatch.Paid> customer, int fromDay, int days, double everyDays) {
+        long[] a = customer.stream().mapToLong(SlowTheftWatch.Paid::amountPoisha).sorted().toArray();
+        long middle = a.length == 0 ? 150_000 : a[a.length / 2];
+        List<SlowTheftWatch.Paid> out = new ArrayList<>();
+        for (double d = fromDay + r.nextDouble() * everyDays; d < fromDay + days; d += everyDays) {
+            out.add(new SlowTheftWatch.Paid((long) (d * DAY_S), Math.round(middle * (0.7 + 0.8 * r.nextDouble())), true));
+        }
+        return out;
+    }
+
     public List<Payment> attacks(Attack kind, int n) {
         List<Payment> out = new ArrayList<>(n);
         for (int i = 0; i < n; i++) out.add(attack(kind));

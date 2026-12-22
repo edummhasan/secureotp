@@ -43,6 +43,8 @@ public final class SotpCrypto {
     public static final int KEM_PUB_LEN = 1184, KEM_CT_LEN = 1088, DSA_PUB_LEN = 1952, DSA_SIG_LEN = 3309;
 
     public static final byte[] LBL_SIM_PSK = ascii("SOTP v4 SIM psk");
+    public static final byte[] LBL_ISSUER = ascii("SOTP v4 issuer");
+    public static final byte[] LBL_WRAP = ascii("SOTP v4 slot key wrap");
     public static final byte[] LBL_SLOT_PSK = ascii("SOTP v4 slot psk");
     public static final byte[] LBL_PLATFORM = ascii("SOTP v4 platform");
     public static final byte[] LBL_BANK = ascii("SOTP v4 bank");
@@ -50,6 +52,7 @@ public final class SotpCrypto {
     public static final byte[] LBL_SLOT_PROOF = ascii("SOTP v4 slot proof");
     public static final byte[] CTX_MAC = ascii("SOTP-MAC-4");
     public static final byte[] CTX_CATALOG = ascii("SOTP-CATALOG-4");
+    public static final byte[] CTX_ENTRY = ascii("SOTP-ENTRY-4");
     public static final byte[] CTX_ACTIVATE = ascii("SOTP-ACTIVATE-4");
     public static final byte[] CTX_SLOT_PROOF = ascii("SOTP-SLOT-4");
     public static final byte[] CTX_READY = ascii("SOTP-READY-4");
@@ -217,6 +220,42 @@ public final class SotpCrypto {
     /** The per-SIM key, computed INSIDE the HSM: HMAC-SHA-384(master, "SOTP v4 SIM psk" || sim_id)[0..32]. */
     public static byte[] simPsk(byte[] master, byte[] simId) {
         return hmac(master, 32, LBL_SIM_PSK, simId);
+    }
+
+    /**
+     * The card issuer's own key for a SIM: HMAC-SHA-384(issuer master, "SOTP v4 issuer" || sim_id)[0..32]. It guards the bank
+     * catalog of cards already in use. The issuer's master is not the platform's: the platform cannot compute it.
+     */
+    public static byte[] issuerKey(byte[] issuerMaster, byte[] simId) {
+        return hmac(issuerMaster, 32, LBL_ISSUER, simId);
+    }
+
+    /** MAC of a CATALOG_ENTRY message: HMAC-SHA-384(issuer key, "SOTP-ENTRY-4" || sim_id || message)[0..16]. */
+    public static byte[] entryMac(byte[] issuerKey, byte[] simId, byte[] message) {
+        return hmac(issuerKey, 16, CTX_ENTRY, simId, message);
+    }
+
+    /**
+     * A slot's key on its way to the bank, closed for everyone in between, the platform included: ML-KEM ciphertext ||
+     * AES-256-CCM(slot psk) under HKDF(ML-KEM secret, "SOTP v4 slot key wrap" || sim_id || sid || ver || SHA-384(ek || ct)).
+     * The ML-KEM randomness is HMAC-SHA-384(slot psk, "SOTP v4 slot key wrap" || ek)[0..32], secret and different for every
+     * slot, so every node of a cluster makes the same bytes.
+     */
+    public static byte[] wrapSlotKey(byte[] kemPub, byte[] simId, long serviceId, int keyVersion, byte[] slotPsk) {
+        byte[][] kem = encapsulate(kemPub, hmac(slotPsk, 32, LBL_WRAP, kemPub));
+        return Hex.concat(kem[1], ccmEncrypt(wrapKey(kem[0], kemPub, kem[1], simId, serviceId, keyVersion), new byte[13], slotPsk, new byte[0]));
+    }
+
+    /** The bank opens {@link #wrapSlotKey}. Null if it is not for this bank, SIM, service and key version. */
+    public static byte[] unwrapSlotKey(KemKeyPair bank, byte[] simId, long serviceId, int keyVersion, byte[] wrapped) {
+        if (wrapped == null || wrapped.length != KEM_CT_LEN + 48) return null;
+        byte[] ct = Hex.slice(wrapped, 0, KEM_CT_LEN);
+        return ccmDecrypt(wrapKey(bank.decapsulate(ct), bank.pub(), ct, simId, serviceId, keyVersion), new byte[13],
+                Hex.slice(wrapped, KEM_CT_LEN, wrapped.length), new byte[0]);
+    }
+
+    private static byte[] wrapKey(byte[] shared, byte[] kemPub, byte[] ct, byte[] simId, long serviceId, int keyVersion) {
+        return hkdf384(shared, Hex.concat(LBL_WRAP, simId, svc(serviceId, keyVersion), sha384(Hex.concat(kemPub, ct))), 32, null);
     }
 
     /** A slot's share of it, the only part a bank ever gets: HKDF(sim_psk, "SOTP v4 slot psk" || sid || ver, 32). */

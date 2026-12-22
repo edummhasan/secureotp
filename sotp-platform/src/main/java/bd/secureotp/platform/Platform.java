@@ -67,7 +67,7 @@ public final class Platform implements PlatformApi {
      * @param tag      the SIM's proof for the bank to check (slot.activated, fraud.reported)
      * @param replaces slot.activated: the SIM this account was on before, or null for a first setup
      * @param slotKey  slot.activated: the slot's share of the SIM's key. The bank needs it to derive its own key.
-     *                 Only over the bank's TLS link. Alone it opens nothing.
+     *                 Closed with the bank's ML-KEM key (SotpCrypto.wrapSlotKey): the platform cannot read it.
      */
     public record Event(String type, String msisdn, long serviceId, int keyVersion, byte[] simId,
                         byte[] kemCt, byte[] report, byte[] tag, long reference,
@@ -120,7 +120,7 @@ public final class Platform implements PlatformApi {
 
     }
 
-    private record Sender(String id, String name, byte[] keys, int nameIdx, Webhook webhook) {}
+    private record Sender(String id, String name, byte[] keys, byte[] entrySig, int nameIdx, Webhook webhook) {}
 
     private final Map<String, WordingMode> wordingModes = new ConcurrentHashMap<>();
 
@@ -163,7 +163,7 @@ public final class Platform implements PlatformApi {
     static final long REGISTRATION_TTL_S = 3600, TICKET_TTL_S = 600, MO_PART_TTL_S = 600;
     static final int MAX_PARTIALS_PER_NUMBER = 4, MAX_AUDIT = 10_000;
 
-    private final Hsm hsm;
+    private final PlatformKeys keys;
     private final SmsGateway sms;
     private final Clock clock;
     private final String shortCode;
@@ -184,8 +184,8 @@ public final class Platform implements PlatformApi {
     private byte[] catalog;
     private byte[] catalogSig;
 
-    public Platform(Hsm hsm, SmsGateway sms, Clock clock, String shortCode) {
-        this.hsm = hsm;
+    public Platform(PlatformKeys keys, SmsGateway sms, Clock clock, String shortCode) {
+        this.keys = keys;
         this.sms = sms;
         this.clock = clock;
         this.shortCode = shortCode;
@@ -195,17 +195,46 @@ public final class Platform implements PlatformApi {
     // ------------------------------------------------------------------ banks and catalog
     @Override
     public synchronized void registerSender(String senderId, String displayName, byte[] institutionPub,
-                                            List<Long> serviceIds, Webhook webhook) {
-        SotpCrypto.kemPubOf(institutionPub);                        // both keys, right sizes
+                                            byte[] entrySignature, List<Long> serviceIds, Webhook webhook) {
+        checkEntry(displayName, institutionPub, entrySignature);
         if (senders.containsKey(senderId)) throw new IllegalArgumentException("bank already registered");
         for (long s : serviceIds) if (serviceOwner.containsKey(s)) throw new IllegalArgumentException("service " + s + " belongs to another bank");
         for (Sender s : senders.values()) {
             if (smsName(s.name(), s.id()).equals(smsName(displayName, senderId))) throw new IllegalArgumentException("the name is too close to " + s.name());
         }
-        if (catalog != null) throw new IllegalStateException("catalog already issued; add banks before personalising SIMs");
-        senders.put(senderId, new Sender(senderId, displayName, institutionPub, senders.size(), webhook));
+        if (senders.size() >= MAX_BANKS) throw new IllegalStateException("the catalog is full");
+        for (long s : serviceIds) keys.bank(s, displayName, institutionPub, entrySignature);
+        senders.put(senderId, new Sender(senderId, displayName, institutionPub, entrySignature, senders.size(), webhook));
         for (long s : serviceIds) serviceOwner.put(s, senderId);
+        catalog = null;                              // SIMs in use get the new entry from the card issuer (sendCatalogEntry)
+        log("bank.added", senderId, 0);
     }
+
+    /** The bank signed its own entry: name and ML-KEM key are what the bank wants on the SIMs. */
+    private static void checkEntry(String name, byte[] institutionPub, byte[] entrySignature) {
+        if (!SotpCrypto.verify(SotpCrypto.dsaPubOf(institutionPub), Sop.entrySigningMessage(name, SotpCrypto.kemPubOf(institutionPub)), entrySignature)) {
+            throw new IllegalArgumentException("the catalog entry is not signed by the bank");
+        }
+    }
+
+    @Override
+    public synchronized void rekeySender(String senderId, byte[] institutionPub, byte[] entrySignature) {
+        Sender s = senders.get(senderId);
+        if (s == null) throw new IllegalArgumentException("unknown sender");
+        if (!Arrays.equals(SotpCrypto.dsaPubOf(s.keys()), SotpCrypto.dsaPubOf(institutionPub))) {
+            throw new IllegalArgumentException("a bank's signing key is changed by the card issuer and the operator, not here");
+        }
+        checkEntry(s.name(), institutionPub, entrySignature);
+        for (Map.Entry<Long, String> e : serviceOwner.entrySet()) {
+            if (e.getValue().equals(senderId)) keys.bank(e.getKey(), s.name(), institutionPub, entrySignature);
+        }
+        senders.replace(senderId, new Sender(s.id(), s.name(), institutionPub, entrySignature, s.nameIdx(), s.webhook()));
+        catalog = null;
+        log("bank.rekeyed", senderId, 0);
+    }
+
+    /** What a SIM has room for. */
+    private static final int MAX_BANKS = 256;
 
     /** The bank's choice of code wording (a setting in the bank's account with the platform). */
     @Override
@@ -222,7 +251,7 @@ public final class Platform implements PlatformApi {
 
     /**
      * The catalog the applet is personalised with, and the platform's ML-DSA-65 signature over it. The personalisation
-     * system checks the signature, then gives each SIM the catalog with a MAC under that SIM's own key.
+     * system (CardIssuer) checks it and every bank's own signature, then gives each SIM the catalog with a MAC under that SIM's own key.
      */
     @Override
     public synchronized byte[][] signedCatalog() {
@@ -230,14 +259,30 @@ public final class Platform implements PlatformApi {
             List<Sop.CatalogEntry> entries = new ArrayList<>();
             for (Sender s : senders.values()) entries.add(new Sop.CatalogEntry(s.name(), SotpCrypto.kemKeyHash(SotpCrypto.kemPubOf(s.keys()))));
             catalog = Sop.encodeCatalog(entries);
-            catalogSig = hsm.signWithRoot(Sop.catalogSigningMessage(catalog));
+            catalogSig = keys.signCatalog(catalog);
         }
         return new byte[][] {catalog.clone(), catalogSig.clone()};
     }
 
     @Override
     public byte[] rootPublicKey() {
-        return hsm.rootPublicKey();
+        return keys.rootPublicKey();
+    }
+
+    @Override
+    public synchronized List<byte[]> entrySignatures() {
+        List<byte[]> out = new ArrayList<>();
+        for (Sender s : senders.values()) out.add(s.entrySig().clone());
+        return out;
+    }
+
+    @Override
+    public synchronized void sendCatalogEntry(String msisdn, byte[] message) {
+        if (message.length > Sop.MAX_ENTRY_LEN || Sop.Header.decode(message).type() != Sop.CATALOG_ENTRY) {
+            throw new IllegalArgumentException("not a catalog entry");
+        }
+        send(currentSimOf(msisdn), message);                         // only the SIM can tell if the issuer wrote it
+        log("catalog.entry_sent", msisdn, 0);
     }
 
     /**
@@ -355,14 +400,13 @@ public final class Platform implements PlatformApi {
                 slot.keyHash = null;
                 slot.replaces = null;
             }
-            byte[] psk = slotPsk(slot, r.keyVersion());
             for (int part = 0; part < Sop.BANK_KEY_PARTS; part++) {
-                send(sim, Sop.withMac(psk, sim.simId(), Sop.plain(new Sop.Header(Sop.BANK_KEY, r.slot(), slot.counter, now()),
+                send(sim, keys.macToSim(sim.simId(), r.serviceId(), r.keyVersion(), Sop.plain(new Sop.Header(Sop.BANK_KEY, r.slot(), slot.counter, now()),
                         Sop.bankKeyBody(r.serviceId(), r.keyVersion(), s.nameIdx(), part, kemPub))));
             }
             slot.activateCounter = ++slot.counter;
             Sop.Header h = new Sop.Header(Sop.ACTIVATE_SLOT, r.slot(), slot.activateCounter, now(), r.serviceId(), r.keyVersion());
-            send(sim, Sop.withMac(psk, sim.simId(), Sop.plain(h, Sop.activateBody(s.nameIdx(), hint, policy))));
+            send(sim, keys.macToSim(sim.simId(), r.serviceId(), r.keyVersion(), Sop.plain(h, Sop.activateBody(s.nameIdx(), hint, policy))));
         }
         log("activate.sent", sim.msisdn(), r.serviceId());
     }
@@ -643,7 +687,7 @@ public final class Platform implements PlatformApi {
         if (slot == null) return;
         boolean proof = h.type() == Sop.SLOT_PROOF;
         int ver = proof && slot.nextVersion != 0 ? slot.nextVersion : slot.keyVersion;
-        m = Sop.checkMac(slotPsk(slot, ver), sim.simId(), m);          // only the SIM holding the key
+        m = keys.checkFromSim(sim.simId(), slot.serviceId, ver, m);          // only the SIM holding the key
         if (m == null) {
             log("mo.bad_mac", msisdn, slot.serviceId);
             return;
@@ -682,7 +726,7 @@ public final class Platform implements PlatformApi {
         // The bank opens the ciphertext, checks the setup code and decides; the SIM says "ready" only after confirmSlot.
         notify(slot.senderId, new Event("slot.activated", sim.msisdn(), slot.serviceId, slot.keyVersion, sim.simId().clone(),
                 ct, null, Hex.slice(m, 11 + SotpCrypto.KEM_CT_LEN, m.length), 0, slot.accountRef,
-                slot.replaces == null ? null : Hex.decode(slot.replaces), 0, null, slotPsk(slot, slot.keyVersion)));
+                slot.replaces == null ? null : Hex.decode(slot.replaces), 0, null, keys.wrapSlotKey(sim.simId(), slot.serviceId, slot.keyVersion)));
     }
 
     // ------------------------------------------------------------------ HANDOVER (move a bank to another SIM)
@@ -734,8 +778,7 @@ public final class Platform implements PlatformApi {
         byte[] msg;
         synchronized (slot) {
             ctr = ++slot.counter;
-            byte[] key = SotpCrypto.platformKey(hsm.simPsk(sim.simId()), slot.serviceId, slot.keyVersion);
-            msg = Sop.seal(key, new Sop.Address(sim.simId(), slot.serviceId, slot.keyVersion), new Sop.Header(type, slot.index, ctr, now()), body);
+            msg = keys.sealNotice(sim.simId(), slot.serviceId, slot.keyVersion, new Sop.Header(type, slot.index, ctr, now()), body);
         }
         send(sim, msg);
         return ctr;
@@ -749,11 +792,6 @@ public final class Platform implements PlatformApi {
         }
         byte[] cp = Ota.commandPacket(Ota.SECUREOTP_TAR, otaCounter.getAndIncrement(), sop);
         sms.sendDataDownload(shortCode, sim.msisdn(), Tpdu.commandPacketSegments(cp));
-    }
-
-    /** The slot's share of the SIM's key: HKDF-SHA-384(sim psk from the HSM, sid, ver). */
-    private byte[] slotPsk(Slot slot, int keyVersion) {
-        return SotpCrypto.slotPsk(hsm.simPsk(sims.get(slot.simId).simId()), slot.serviceId, keyVersion);
     }
 
     private boolean reachable(Sim sim) {
@@ -842,6 +880,7 @@ public final class Platform implements PlatformApi {
             str(out, sd.id());
             str(out, sd.name());
             bytes(out, sd.keys());
+            bytes(out, sd.entrySig());
             out.writeInt(sd.nameIdx());
             WordingMode w = wordingModes.get(sd.id());
             str(out, w == null ? null : w.name());
@@ -958,14 +997,19 @@ public final class Platform implements PlatformApi {
         int n = in.readInt();
         for (int i = 0; i < n; i++) {
             String id = str(in), name = str(in);
-            byte[] pub = bytes(in);
+            byte[] pub = bytes(in), entrySig = bytes(in);
             int idx = in.readInt();
             String w = str(in);
-            senders.put(id, new Sender(id, name, pub, idx, webhooks.apply(id)));
+            senders.put(id, new Sender(id, name, pub, entrySig, idx, webhooks.apply(id)));
             if (w != null) wordingModes.put(id, WordingMode.valueOf(w));
         }
         n = in.readInt();
-        for (int i = 0; i < n; i++) serviceOwner.put(in.readLong(), str(in));
+        for (int i = 0; i < n; i++) {
+            long service = in.readLong();
+            Sender owner = senders.get(str(in));
+            serviceOwner.put(service, owner.id());
+            keys.bank(service, owner.name(), owner.keys(), owner.entrySig());        // a new or wiped node learns them here
+        }
         catalog = bytes(in);
         catalogSig = bytes(in);
         n = in.readInt();
@@ -1045,7 +1089,7 @@ public final class Platform implements PlatformApi {
         }
     }
 
-    private static final int STATE_VERSION = 2;
+    private static final int STATE_VERSION = 3;
 
     private static void str(java.io.DataOutputStream out, String s) throws java.io.IOException {
         bytes(out, s == null ? null : s.getBytes(java.nio.charset.StandardCharsets.UTF_8));

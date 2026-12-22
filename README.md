@@ -8,6 +8,8 @@ One-time codes delivered to the SIM card, not the SMS inbox. Protocol 3.0, post-
   cannot read a code or make one up. No elliptic curves on the SIM.
 - **Post-quantum signatures and links.** ML-DSA-65 for banks and platform, TLS with ML-KEM between servers.
 - **A fraud guard** (machine learning, inside the bank) that can only make the bank stricter.
+- **Nobody inside the platform can pose as a bank.** Banks sign their own keys, the card issuer checks them, and the platform's own keys
+  sit in a separate key service.
 - **The PIN never leaves the SIM.**
 - **OTP only.** The bank confirms payments itself.
 - **One SecureOTP PIN** for every code from every bank.
@@ -24,8 +26,8 @@ One-time codes delivered to the SIM card, not the SMS inbox. Protocol 3.0, post-
 |---|---|
 | `sotp-protocol` | SOP messages, crypto, SMS / OTA / ENVELOPE codecs |
 | `sotp-applet` | The SIM applet (Java Card 3.0.5) and `build.xml` for CAP files |
-| `sotp-platform` | The SecureOTP platform, HSM interface, SMPP client |
-| `sotp-guard` | The fraud guard: an isolation forest and fixed rules, in plain Java ([docs/SECURITY_PQ_AI.md](docs/SECURITY_PQ_AI.md)) |
+| `sotp-platform` | The SecureOTP platform, its key service, HSM interface, SMPP client, and the card issuer's checks (`CardIssuer`) |
+| `sotp-guard` | The fraud guard: an isolation forest, fixed rules and a watch for slow theft, in plain Java ([docs/SECURITY_PQ_AI.md](docs/SECURITY_PQ_AI.md)) |
 | `sotp-mockbank` | A fictional bank, and its SecureOTP web app (`BankPortal`, `PortalServer`, route R8) |
 | `sotp-uicc-sim` | SIM Toolkit simulator: our `uicc.toolkit` API copy and a simulated UICC on jCardSim (docs/STK_SIMULATOR.md) |
 | `sotp-smpp-sim` | Lab SMSC (SMPP server) and virtual handsets |

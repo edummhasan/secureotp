@@ -25,6 +25,7 @@ import javacard.framework.AID;
  */
 public class LabCard {
     public static final String AID_HEX = "F0534F545001";
+    static final byte[] ISSUER_MASTER = new byte[48];
     public static final String SHORT_CODE = "16999";
 
     public final CardSimulator sim = new CardSimulator();
@@ -47,6 +48,7 @@ public class LabCard {
         put(1, simId);
         put(3, Tpdu.encodeAddress(SHORT_CODE));
         put(7, simPsk);
+        put(8, SotpCrypto.issuerKey(ISSUER_MASTER, simId));
         byte[] cat = Sop.encodeCatalog(catalog);
         for (int i = 0, chunk = 0; i < cat.length; i += 200, chunk++) {
             put(5, chunk, Hex.slice(cat, i, Math.min(cat.length, i + 200)));

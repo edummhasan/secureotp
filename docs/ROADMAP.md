@@ -110,17 +110,21 @@ What the Java code does today, and what is next, in order. Older entries describ
 - **Servers**: hybrid post-quantum TLS or no start, signed webhooks, log always encrypted with a key from the HSM, limits everywhere.
 - **`sotp-guard`**: fraud guard in plain Java, trained on made-up data so far.
 - The Python reference stays at 2.1 as history.
+- **Later the same day, the gaps left open**: banks sign their own entry and the card issuer checks it; banks can be added or re-keyed on
+  SIMs in use (CATALOG_ENTRY); ML-KEM on the SIM without secret-dependent steps; a separate key service; certificate roles; TLS to
+  the SMS centre; a real sign-in on the portal; a watch for slow theft. OPEN_ISSUES #29 to #37.
 
 ## Next, in order
 
 1. **Real cards** (docs/LAB_SETUP.md, tier 2a): `CardProbe`, then `CardBenchmark`, on 3 card models. This decides whether ML-KEM in the
    applet is fast and small enough (#18).
-2. **Outside review** of the applet's ML-KEM code (side channels) and of protocol 3.0.
+2. **Outside review** of the applet (power measurements on a real card) and of protocol 3.0.
 3. **Guard on real history**: a bank trains it on its own payments and lets it watch silently first.
 4. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu, the SMS keyword route, settings for alert
    style, screen time and code format, Bangla screens (#20).
 5. **Toolkit shell on a card**: build `ant cap` against the official `uicc.toolkit` exports, run tier 2b.
-6. **Personalisation** through the card issuer's secure channel, and a sealing service inside the HSM.
+6. **Personalisation** through the card issuer's secure channel (`CardIssuer` shows the checks it must make), and the key service's work inside an
+   HSM that has ML-DSA.
 7. **Tier 3** private network, after BTRC permission.
 
 ## Not settled on paper (gates)

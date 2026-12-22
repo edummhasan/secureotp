@@ -86,6 +86,39 @@ public final class PqTls {
         }
     }
 
+    /**
+     * A TLS connection to a server that must prove its host name.
+     *
+     * @param tls from {@link #context}, or any other context for a server that has no hybrid groups yet
+     */
+    public static Socket connect(SSLContext tls, String host, int port) throws IOException {
+        Socket s = tls.getSocketFactory().createSocket();
+        try {
+            if (s instanceof BCSSLSocket bc) {
+                BCSSLParameters p = bc.getParameters();
+                p.setEndpointIdentificationAlgorithm("HTTPS");
+                bc.setParameters(p);
+                bc.setHost(host);
+                s.connect(new java.net.InetSocketAddress(host, port), 5_000);
+            } else {
+                Socket tcp = new Socket();
+                tcp.connect(new java.net.InetSocketAddress(host, port), 5_000);
+                s = tls.getSocketFactory().createSocket(tcp, host, port, true);
+                SSLParameters p = ((javax.net.ssl.SSLSocket) s).getSSLParameters();
+                p.setProtocols(new String[] {"TLSv1.3", "TLSv1.2"});
+                p.setEndpointIdentificationAlgorithm("HTTPS");
+                ((javax.net.ssl.SSLSocket) s).setSSLParameters(p);
+            }
+            s.setSoTimeout(5_000);
+            ((javax.net.ssl.SSLSocket) s).startHandshake();
+            s.setSoTimeout(0);
+            return s;
+        } catch (IOException | RuntimeException e) {
+            s.close();
+            throw e;
+        }
+    }
+
     /** For the JDK's HTTPS server: keep the context's own settings. */
     static HttpsConfigurator server(SSLContext tls) {
         return new HttpsConfigurator(tls) {

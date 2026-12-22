@@ -14,6 +14,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import bd.secureotp.guard.Assessment;
 import bd.secureotp.guard.FraudGuard;
 import bd.secureotp.guard.Payment;
+import bd.secureotp.guard.SlowTheftWatch;
 import bd.secureotp.platform.Platform;
 import bd.secureotp.platform.PlatformApi;
 import bd.secureotp.protocol.Hex;
@@ -39,7 +40,8 @@ public final class DemoBank implements Platform.Webhook {
     public final String senderId;
     public final String name;
     public final long serviceId;
-    private final SotpCrypto.BankKeys key = SotpCrypto.BankKeys.generate();   // in production: the bank's HSM
+    private volatile SotpCrypto.BankKeys key = SotpCrypto.BankKeys.generate();   // in production: the bank's HSM
+    private volatile SotpCrypto.KemKeyPair oldKem;                     // for setups on their way when the key changed
     private final Clock clock;
     private final SecureRandom rng = new SecureRandom();
     private PlatformApi platform;
@@ -90,6 +92,10 @@ public final class DemoBank implements Platform.Webhook {
         final java.util.ArrayDeque<Long> codes = new java.util.ArrayDeque<>(), wrong = new java.util.ArrayDeque<>(), setups = new java.util.ArrayDeque<>();
         final Map<String, Long> payees = new java.util.HashMap<>();       // payee -> last paid
         final java.util.ArrayDeque<Long> amounts = new java.util.ArrayDeque<>();  // the latest confirmed payments
+        final Map<String, Long> firstPaid = new java.util.HashMap<>();    // payee -> first paid
+        final java.util.ArrayDeque<SlowTheftWatch.Paid> paid = new java.util.ArrayDeque<>();   // confirmed payments of 120 days
+        long paidSince = NEVER;                                             // the first confirmed payment
+        long watchFrom = NEVER;                                             // the bank last went through the payments with the customer
         long reportedAt = NEVER, changedAt = NEVER;
         long approvedReference = -1;                                        // confirmed with the customer another way
     }
@@ -119,6 +125,7 @@ public final class DemoBank implements Platform.Webhook {
     private final Map<String, CountDownLatch> confirming = new ConcurrentHashMap<>();
     private final Map<String, History> history = new ConcurrentHashMap<>();
     private final FraudGuard guard = FraudGuard.lab();
+    private final SlowTheftWatch watch = SlowTheftWatch.lab();
     private volatile String wording;                                              // null = the SIM's built-in wording
     private final List<String> log = new CopyOnWriteArrayList<>();
 
@@ -137,7 +144,33 @@ public final class DemoBank implements Platform.Webhook {
     /** Signs the bank up with the platform (adds it to the catalog). */
     public void join(PlatformApi p) {
         this.platform = p;
-        p.registerSender(senderId, name, key.pub(), List.of(serviceId), this);
+        p.registerSender(senderId, name, key.pub(), entrySignature(), List.of(serviceId), this);
+    }
+
+    /** The bank vouches for its own name and ML-KEM key in the SIMs' catalog. */
+    public byte[] entrySignature() {
+        return key.dsa().sign(Sop.entrySigningMessage(catalogEntry()));
+    }
+
+    public Sop.CatalogEntry catalogEntry() {
+        return new Sop.CatalogEntry(name, SotpCrypto.kemKeyHash(key.kem().pub()));
+    }
+
+    /** The ML-DSA-65 key the bank gives the card issuer itself, not through the platform. */
+    public byte[] signingPublicKey() {
+        return key.dsa().pub();
+    }
+
+    /**
+     * A new ML-KEM key for setups from now on (a yearly change, or the old one may have leaked). SIMs already set up keep
+     * working: their key does not depend on it any more. SIMs learn the new key from the card issuer.
+     */
+    public void changeKemKey() {
+        SotpCrypto.BankKeys old = key;
+        oldKem = old.kem();
+        key = new SotpCrypto.BankKeys(SotpCrypto.KemKeyPair.generate(), old.dsa());
+        platform.rekeySender(senderId, key.pub(), entrySignature());
+        log.add("bank.new_key");
     }
 
     /**
@@ -262,11 +295,20 @@ public final class DemoBank implements Platform.Webhook {
      * Opens the SIM's ciphertext and checks that the setup code was typed on that SIM. Returns the key the bank now
      * shares with it, or null. Nobody but the holder of the bank's ML-KEM key can compute it, and nobody without the
      * SIM's own key either.
+     *
+     * @param slotKey the SIM's share for this bank, closed with the bank's ML-KEM key (SotpCrypto.wrapSlotKey)
      */
     public byte[] openSetup(byte[] simId, int keyVersion, byte[] kemCt, byte[] tag, String code, byte[] slotKey) {
-        if (slotKey == null || slotKey.length != 32 || kemCt == null || kemCt.length != SotpCrypto.KEM_CT_LEN) return null;
-        byte[] k = SotpCrypto.bankKey(key.kem().decapsulate(kemCt), slotKey, simId, serviceId, keyVersion, key.kem().pub(), kemCt);
-        return SotpCrypto.equal(SotpCrypto.slotProof(k, code, simId, serviceId, keyVersion, kemCt), tag) ? k : null;
+        if (kemCt == null || kemCt.length != SotpCrypto.KEM_CT_LEN) return null;
+        SotpCrypto.KemKeyPair[] mine = oldKem == null ? new SotpCrypto.KemKeyPair[] {key.kem()} : new SotpCrypto.KemKeyPair[] {key.kem(), oldKem};
+        byte[] open = null;
+        for (SotpCrypto.KemKeyPair kem : mine) if (open == null) open = SotpCrypto.unwrapSlotKey(kem, simId, serviceId, keyVersion, slotKey);
+        if (open == null) return null;
+        for (SotpCrypto.KemKeyPair kem : mine) {
+            byte[] k = SotpCrypto.bankKey(kem.decapsulate(kemCt), open, simId, serviceId, keyVersion, kem.pub(), kemCt);
+            if (SotpCrypto.equal(SotpCrypto.slotProof(k, code, simId, serviceId, keyVersion, kemCt), tag)) return k;
+        }
+        return null;
     }
 
     private void onSlotActivated(Platform.Event e) {
@@ -440,6 +482,11 @@ public final class DemoBank implements Platform.Webhook {
         }
         if (h.approvedReference != reference) {
             Assessment a = guard.assess(describe(h, amountPoisha, payee, now));
+            if (a.decision() == Assessment.Decision.ALLOW && amountPoisha > 0
+                    && watch.asks(List.copyOf(h.paid), new SlowTheftWatch.Paid(now, amountPoisha, isNew(h, payee, now)), h.watchFrom)) {
+                a = new Assessment(Assessment.Decision.STEP_UP, a.score(),
+                        List.of("more payments to new payees over the last weeks than this customer usually makes: go through them together"));
+            }
             if (a.decision() != Assessment.Decision.ALLOW) {
                 log.add("guard." + a.decision().name().toLowerCase() + " " + accountNo + " ref " + reference + ": " + String.join("; ", a.reasons()));
                 if (a.decision() == Assessment.Decision.STEP_UP) throw new StepUpRequired(a);
@@ -458,6 +505,12 @@ public final class DemoBank implements Platform.Webhook {
         log.add("otp.sent " + accountNo + " ref " + reference);
     }
 
+    /** In a customer's first 30 days every payee is new, which says nothing: the watch starts after that. */
+    private static boolean isNew(History h, String payee, long now) {
+        if (h.paidSince == NEVER || now - h.paidSince < SlowTheftWatch.WINDOW_S) return false;
+        return now - h.firstPaid.getOrDefault(payee, now) < SlowTheftWatch.WINDOW_S;
+    }
+
     /** What the guard gets to see: numbers about the payment, no names. */
     private Payment describe(History h, long amountPoisha, String payee, long now) {
         long[] past = h.amounts.stream().mapToLong(Long::longValue).sorted().toArray();
@@ -471,10 +524,12 @@ public final class DemoBank implements Platform.Webhook {
 
     /**
      * The bank confirmed this one request with the customer another way (a call to a number it already had, or a
-     * branch). The guard lets it through once; the payment limit and the number of codes still apply.
+     * branch), and went through the recent payments to new payees. The guard lets it through once; the payment limit and the number of codes still apply.
      */
     public synchronized void confirmedWithCustomer(String accountNo, long reference) {
-        historyOf(accountNo).approvedReference = reference;
+        History h = historyOf(accountNo);
+        h.approvedReference = reference;
+        h.watchFrom = now();
         log.add("guard.confirmed_with_customer " + accountNo + " ref " + reference);
     }
 
@@ -492,6 +547,10 @@ public final class DemoBank implements Platform.Webhook {
         }
         i.used()[0] = true;
         if (i.amount() > 0) {
+            h.paid.addLast(new SlowTheftWatch.Paid(now, i.amount(), isNew(h, i.payee(), now)));
+            h.paid.removeIf(p -> p.at() < now - SlowTheftWatch.HISTORY_S);
+            if (h.paidSince == NEVER) h.paidSince = now;
+            h.firstPaid.putIfAbsent(i.payee(), now);
             h.payees.put(i.payee(), now);
             h.amounts.addLast(i.amount());
             if (h.amounts.size() > 50) h.amounts.removeFirst();

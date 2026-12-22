@@ -41,7 +41,7 @@ public class SecureOtpApplet extends Applet {
     // ---------------------------------------------------------------- protocol constants
     static final byte VERSION = 3;
     static final byte T_ACTIVATE = 0x01, T_SLOT_PROOF = 0x02, T_OTP = 0x03, T_FRAUD = 0x06, T_REVOKE = 0x08,
-            T_UNLOCK = 0x09, T_HANDOVER_REQ = 0x0E, T_HANDOVER_RESP = 0x0F, T_SLOT_STATUS = 0x10, T_BANK_KEY = 0x12;
+            T_UNLOCK = 0x09, T_HANDOVER_REQ = 0x0E, T_HANDOVER_RESP = 0x0F, T_SLOT_STATUS = 0x10, T_BANK_KEY = 0x12, T_CATALOG_ENTRY = 0x13;
     static final byte EP_SIM = 0x01, DECISION_APPROVE = 1, DECISION_NOT_ME = 3;
     static final byte ST_FREE = 0, ST_PENDING = 1, ST_ACTIVE = 2, ST_COOLING = 3, ST_REVOKED = 4;
     static final byte S_READY = 1, S_COOLING = 2, S_WAITING_OLD = 3, S_BLOCKED = 4, S_FAILED = 5, S_MOVED = 6;
@@ -61,6 +61,7 @@ public class SecureOtpApplet extends Applet {
     static final byte[] LBL_SLOT_PROOF = {'S', 'O', 'T', 'P', ' ', 'v', '4', ' ', 's', 'l', 'o', 't', ' ', 'p', 'r', 'o', 'o', 'f'};
     static final byte[] CTX_MAC = {'S', 'O', 'T', 'P', '-', 'M', 'A', 'C', '-', '4'};
     static final byte[] CTX_CATALOG = {'S', 'O', 'T', 'P', '-', 'C', 'A', 'T', 'A', 'L', 'O', 'G', '-', '4'};
+    static final byte[] CTX_ENTRY = {'S', 'O', 'T', 'P', '-', 'E', 'N', 'T', 'R', 'Y', '-', '4'};
     static final byte[] CTX_SLOT_PROOF = {'S', 'O', 'T', 'P', '-', 'S', 'L', 'O', 'T', '-', '4'};
     static final byte[] CTX_READY = {'S', 'O', 'T', 'P', '-', 'R', 'E', 'A', 'D', 'Y', '-', '4'};
     static final byte[] CTX_MO = {'S', 'O', 'T', 'P', '-', 'M', 'O', '-', '4'};
@@ -71,7 +72,7 @@ public class SecureOtpApplet extends Applet {
     static final byte INS_PERSONALISE = 0x20, INS_STATE = 0x30, INS_ENVELOPE = (byte) 0xC2, INS_FETCH = 0x12,
             INS_TERMINAL_RESPONSE = 0x14;
     static final short SW_PROACTIVE = (short) 0x9100;     // 91 xx: proactive command of xx bytes pending
-    static final byte P_SIM_ID = 1, P_SHORT_CODE = 3, P_CATALOG = 5, P_LOCK = 6, P_SIM_PSK = 7;
+    static final byte P_SIM_ID = 1, P_SHORT_CODE = 3, P_CATALOG = 5, P_LOCK = 6, P_SIM_PSK = 7, P_ISSUER_KEY = 8;
     static final short MAC_LEN = 16, PROOF_LEN = (short) (HEADER_LEN + MlKem.CT_LEN + 32 + MAC_LEN);
 
     // ---------------------------------------------------------------- persistent state
@@ -80,10 +81,12 @@ public class SecureOtpApplet extends Applet {
     private final byte[] policy = new byte[MAX_SLOTS];
     private final byte[] cardSecret = new byte[32];    // random, made on the card, never leaves it
     private final byte[] simPsk = new byte[32];        // per-SIM AES-256 key from the platform HSM
-    private boolean pskSet;
+    private final byte[] issuerKey = new byte[32];     // the card issuer's key for this SIM: the platform never has it
+    private final byte[] entryCounter = new byte[4];   // of the last CATALOG_ENTRY accepted
+    private boolean pskSet, issuerSet;
     private final byte[] simId = new byte[8];
     private final byte[] shortCode = new byte[12];      // encoded TP address of the SecureOTP short code
-    private final byte[] catalog = new byte[1536];
+    private final byte[] catalog = new byte[12000];       // 256 banks with names of 13 bytes on average
     private final byte[] bankKey = new byte[MlKem.EK_LEN];    // ML-KEM key of the bank being set up, from BANK_KEY
     private short bankKeyName = -1;
     private byte bankKeyParts;                          // bit per part received; ALL_PARTS once its hash is checked
@@ -202,15 +205,20 @@ public class SecureOtpApplet extends Applet {
                 Util.arrayCopy(buf, off, simPsk, (short) 0, (short) 32);
                 pskSet = true;
                 break;
+            case P_ISSUER_KEY:
+                if (len != 32) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+                Util.arrayCopy(buf, off, issuerKey, (short) 0, (short) 32);
+                issuerSet = true;
+                break;
             case P_CATALOG:
                 if (p2 == 0) catalogLen = 0;
                 if ((short) (catalogLen + len) > catalog.length) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
                 catalogLen = Util.arrayCopy(buf, off, catalog, catalogLen, len);
                 break;
             case P_LOCK: {
-                if (!pskSet) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
-                // buf: MAC of the catalog under this SIM's key. The personalisation system computes it only after it has
-                // checked the platform's ML-DSA-65 signature on the catalog, which a card this size cannot do.
+                if (!pskSet || !issuerSet) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+                // buf: MAC of the catalog under this SIM's key. The card issuer computes it only after it has checked the
+                // ML-DSA-65 signature of every bank on its own entry, which a card this size cannot do.
                 kit.hmac384Init(simPsk, (short) 0, (short) 32);
                 kit.hmac384Update(CTX_CATALOG, (short) 0, (short) CTX_CATALOG.length);
                 kit.hmac384Update(catalog, (short) 0, catalogLen);
@@ -357,6 +365,7 @@ public class SecureOtpApplet extends Applet {
         else if (type == T_UNLOCK) onUnlock(len);
         else if (type == T_HANDOVER_REQ) onHandoverRequest(len);
         else if (type == T_BANK_KEY) onBankKey(len);
+        else if (type == T_CATALOG_ENTRY) onCatalogEntry(len);
         startActivation();
         // withdrawn (04, 05, 0C, 0D, 11) and reserved: ignored
     }
@@ -470,6 +479,46 @@ public class SecureOtpApplet extends Applet {
             if (!Kit.same(w, W_TMP, catalog, hash, (short) 32)) got = 0;
         }
         bankKeyParts = got;
+    }
+
+    /**
+     * The card issuer adds a bank, or gives a bank a new ML-KEM key: header || name_idx(2) || name_len(1) || name ||
+     * SHA-384(ek)[0..32] || mac(16) under the issuer's key. The platform only carries it: whoever runs the platform cannot put
+     * a key of their own under a bank's name. A bank's name never changes, and keys already agreed stay valid.
+     */
+    private void onCatalogEntry(short len) {
+        short end = (short) (len - MAC_LEN), body = HEADER_LEN;
+        if (end < (short) (body + 36)) return;
+        short nameLen = (short) (msg[(short) (body + 2)] & 0xFF), entryLen = (short) (nameLen + 33);
+        if (nameLen == 0 || end != (short) ((short) (body + 2) + entryLen)) return;
+        kit.hmac384Init(issuerKey, (short) 0, (short) 32);
+        kit.hmac384Update(CTX_ENTRY, (short) 0, (short) CTX_ENTRY.length);
+        kit.hmac384Update(simId, (short) 0, (short) 8);
+        kit.hmac384Update(msg, (short) 0, end);
+        kit.hmac384Final(w, W_TMP);
+        boolean ok = Kit.same(w, W_TMP, msg, end, MAC_LEN);
+        Util.arrayFillNonAtomic(w, W_TMP, (short) 48, (byte) 0);
+        if (!ok || Kit.ucmp(msg, (short) 3, entryCounter, (short) 0, (short) 4) <= 0) return;      // forged or replayed
+        short idx = Util.getShort(msg, body), count = Util.getShort(catalog, (short) 0), from = (short) (body + 2);
+        if (idx < 0 || idx > count) return;                                    // an earlier entry is missing: the issuer sends again
+        short at = idx == count ? catalogLen : catalogEntry(idx);
+        if (idx == count) {
+            if (count >= MAX_SLOTS || (short) (catalogLen + entryLen) > (short) catalog.length) return;
+            Util.arrayCopyNonAtomic(msg, from, catalog, at, entryLen);         // not in use until the count says so
+        } else if (Util.arrayCompare(catalog, at, msg, from, (short) (nameLen + 1)) != 0) {
+            return;
+        }
+        JCSystem.beginTransaction();
+        Util.arrayCopy(msg, (short) 3, entryCounter, (short) 0, (short) 4);
+        if (idx == count) {
+            catalogLen = (short) (catalogLen + entryLen);
+            Util.setShort(catalog, (short) 0, (short) (count + 1));
+        } else {
+            short hash = (short) (nameLen + 1);
+            Util.arrayCopy(msg, (short) (from + hash), catalog, (short) (at + hash), (short) 32);
+            if (bankKeyName == idx) bankKeyName = -1;                          // the old key is no longer good for a setup
+        }
+        JCSystem.commitTransaction();
     }
 
     /** header(16) || name_idx(2) || hint(4) || policy(1) || mac(16). Kept until the bank's key is here. */

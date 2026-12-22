@@ -19,7 +19,7 @@ public final class Sop {
     // Message types. 04, 05, 0C, 0D, 11 withdrawn; 07, 0A reserved.
     public static final int ACTIVATE_SLOT = 0x01, SLOT_PROOF = 0x02, OTP_DELIVER = 0x03, FRAUD_REPORT = 0x06,
             REVOKE_SLOT = 0x08, UNLOCK = 0x09, REGISTER_REQUEST = 0x0B, HANDOVER_REQUEST = 0x0E,
-            HANDOVER_RESPONSE = 0x0F, SLOT_STATUS = 0x10, BANK_KEY = 0x12;
+            HANDOVER_RESPONSE = 0x0F, SLOT_STATUS = 0x10, BANK_KEY = 0x12, CATALOG_ENTRY = 0x13;
 
     // SLOT_STATUS bodies
     public static final int ST_READY = 1, ST_COOLING = 2, ST_WAITING_OLD = 3, ST_BLOCKED = 4, ST_FAILED = 5, ST_MOVED = 6;
@@ -249,17 +249,49 @@ public final class Sop {
     }
 
     // ------------------------------------------------------------------ catalog (section 3)
-    public record CatalogEntry(String name, byte[] kemKeyHash) {}
+    public record CatalogEntry(String name, byte[] kemKeyHash) {
+        /** name_len(1) || name || H(ek)[0..32], as in the catalog. */
+        public byte[] encode() {
+            byte[] n = name.getBytes(StandardCharsets.UTF_8);
+            if (n.length == 0 || n.length > MAX_NAME) throw new IllegalArgumentException("a bank's name has 1 to " + MAX_NAME + " bytes");
+            return Hex.concat(new byte[] {(byte) n.length}, n, kemKeyHash);
+        }
+    }
+
+    /** Longest bank name in bytes: a CATALOG_ENTRY then still fits one SMS. */
+    public static final int MAX_NAME = 40, MAX_ENTRY_LEN = HEADER_LEN + 2 + 1 + MAX_NAME + 32 + MAC_LEN;
+
+    /** What a bank signs with its ML-DSA-65 key to vouch for its own entry: name and ML-KEM key. */
+    public static byte[] entrySigningMessage(String name, byte[] kemPub) {
+        return entrySigningMessage(new CatalogEntry(name, SotpCrypto.kemKeyHash(kemPub)));
+    }
+
+    public static byte[] entrySigningMessage(CatalogEntry entry) {
+        return Hex.concat(SotpCrypto.CTX_ENTRY, entry.encode());
+    }
+
+    /** CATALOG_ENTRY for one SIM in use: header || name_idx(2) || entry || mac(16) under the card issuer's key for that SIM. */
+    public static byte[] catalogEntryMessage(byte[] issuerKey, byte[] simId, long counter, long time, int nameIdx, CatalogEntry entry) {
+        byte[] m = Hex.concat(new Header(CATALOG_ENTRY, 0, counter, time).encode(), Hex.u16(nameIdx), entry.encode());
+        return Hex.concat(m, SotpCrypto.entryMac(issuerKey, simId, m));
+    }
+
+    public static java.util.List<CatalogEntry> decodeCatalog(byte[] catalog) {
+        java.util.List<CatalogEntry> out = new java.util.ArrayList<>();
+        int p = 2;
+        for (int n = Hex.readU16(catalog, 0); n > 0; n--) {
+            int len = catalog[p] & 0xFF;
+            out.add(new CatalogEntry(new String(catalog, p + 1, len, StandardCharsets.UTF_8), Hex.slice(catalog, p + 1 + len, p + 33 + len)));
+            p += 33 + len;
+        }
+        if (p != catalog.length) throw new IllegalArgumentException("not a catalog");
+        return out;
+    }
 
     public static byte[] encodeCatalog(java.util.List<CatalogEntry> entries) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.writeBytes(Hex.u16(entries.size()));
-        for (CatalogEntry e : entries) {
-            byte[] n = e.name().getBytes(StandardCharsets.UTF_8);
-            out.write(n.length);
-            out.writeBytes(n);
-            out.writeBytes(e.kemKeyHash());
-        }
+        for (CatalogEntry e : entries) out.writeBytes(e.encode());
         return out.toByteArray();
     }
 

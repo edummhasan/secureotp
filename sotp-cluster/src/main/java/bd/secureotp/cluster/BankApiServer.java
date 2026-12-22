@@ -49,6 +49,7 @@ import bd.secureotp.protocol.SotpCrypto;
  * POST /v1/otp/deliver                       {ticketId, message}       (sealed by the bank; for codes and unlocks)
  * POST /v1/unlock/prepare                    {serviceId, msisdn}                     -> {ticketId, header, keyHash}
  * POST /v1/inbox                             {msisdn, text}
+ * PUT  /v1/keys                              {publicKey, entrySignature}     (a new ML-KEM key, signed by the bank)
  * GET  /v1/wording  -> {mode};  PUT /v1/wording {mode}   (BUILT_IN or BANK_WORDING)
  * </pre>
  */
@@ -257,6 +258,8 @@ public final class BankApiServer implements AutoCloseable {
                 ticket(out, platform.prepareUnlock(sender, str(in, "msisdn"), lng(in, "serviceId")));
             } else if (method.equals("POST") && path.equals("/v1/inbox")) {
                 platform.sendInboxText(sender, str(in, "msisdn"), str(in, "text"));
+            } else if (path.equals("/v1/keys") && method.equals("PUT")) {
+                platform.rekeySender(sender, bytes(in, "publicKey"), bytes(in, "entrySignature"));
             } else if (path.equals("/v1/wording") && method.equals("GET")) {
                 out.put("mode", platform.wordingMode(sender).name());
             } else if (path.equals("/v1/wording") && method.equals("PUT")) {
