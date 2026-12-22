@@ -81,7 +81,7 @@ public final class Smsc implements AutoCloseable {
         Tpdu.Submit s = Tpdu.parseSubmit(submitTpdu);
         seen.add(Hex.concat(s.udh(), s.payload()));
         if (!s.destination().equals(shortCodeOrMatch)) return;
-        Mo mo = new Mo(msisdn, s.destination(), s.udh(), s.payload(), Tpdu.DCS_8BIT);
+        Mo mo = new Mo(msisdn, s.destination(), s.udh(), s.payload(), s.dcs());
         for (MoListenerHolder l : listeners) l.listener().accept(mo);
     }
 

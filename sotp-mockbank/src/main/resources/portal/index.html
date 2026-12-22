@@ -8,11 +8,16 @@
 </head>
 <body>
 <h1>Demo Bank internet banking: SecureOTP</h1>
-<p class="muted">Lab page. In a real bank this sits behind the bank's own login and second factor.</p>
+<p class="muted">Lab page of a fictional bank.</p>
 
 <section id="signin" class="card">
-  <label for="account">Account number (lab sign-in)</label>
-  <input id="account" value="7001000045821" autocomplete="off">
+  <label for="account">Account number</label>
+  <input id="account" value="7001000045821" autocomplete="username">
+  <label for="password">Password</label>
+  <input id="password" type="password" autocomplete="current-password">
+  <label for="otp">Code from your authenticator app</label>
+  <input id="otp" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+  <p></p>
   <button id="btn-signin" class="primary">Sign in</button>
 </section>
 
@@ -37,6 +42,12 @@
     <button id="btn-lost" class="danger">My phone is lost or stolen</button>
     <button id="btn-off" class="danger">Turn off SecureOTP</button>
     <p class="muted" id="help"></p>
+  </div>
+  <div id="confirm" class="card" hidden>
+    <h2>One more check</h2>
+    <label for="otp2">New code from your authenticator app</label>
+    <input id="otp2" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+    <button id="btn-confirm" class="primary">Continue</button>
   </div>
   <button id="btn-signout">Sign out</button>
 </section>

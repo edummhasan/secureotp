@@ -31,6 +31,7 @@ public final class Handset {
     private final ApduChannel card;
     private final HandsetUser user;
     private Consumer<byte[]> network = t -> {};
+    private int refuseSms;
     private final List<String> inbox = new ArrayList<>();
     private final String smscAddress;
     private final Map<Integer, Integer> timers = new TreeMap<>();      // terminal timers: id -> seconds left
@@ -86,6 +87,16 @@ public final class Handset {
         } else {
             inbox.add(d.text());
         }
+    }
+
+    /** The network will refuse the next SMS from the SIM, this many of them. */
+    public synchronized void refuseSms(int count) {
+        refuseSms = count;
+    }
+
+    /** The person writes an ordinary SMS in the phone's Messages screen. */
+    public synchronized void sendText(String to, String text) {
+        network.accept(Tpdu.submitText7(to, text));
     }
 
     /** The person opens SecureOTP in the SIM menu. */
@@ -168,7 +179,7 @@ public final class Handset {
         byte[] details = null;
         String text = null;
         String alpha = null;
-        int min = 0, max = 0;
+        int min = 0, max = 0, seconds = 0;
         byte[] tpdu = null;
         int timerId = -1;
         byte[] timerValue = null;
@@ -184,7 +195,8 @@ public final class Handset {
             byte[] val = Hex.slice(c, v, v + l);
             switch (tag) {
                 case 0x01 -> details = val;
-                case 0x0D -> text = decodeText(val[0], Hex.slice(val, 1, val.length));
+                case 0x0D -> text = val.length == 0 ? null : decodeText(val[0], Hex.slice(val, 1, val.length));
+                case 0x04 -> seconds = val[1] & 0xFF;
                 case 0x05 -> alpha = decodeAlpha(val);
                 case 0x0F -> items.put(val[0] & 0xFF, decodeAlpha(Hex.slice(val, 1, val.length)));
                 case 0x11 -> { min = val[0] & 0xFF; max = val[1] & 0xFF; }
@@ -204,7 +216,7 @@ public final class Handset {
         tr.writeBytes(new byte[] {(byte) 0x82, 2, (byte) 0x82, (byte) 0x81});
         switch (type) {
             case 0x21 -> { // DISPLAY TEXT
-                user.display(text);
+                user.display(text, seconds);
                 tr.writeBytes(new byte[] {(byte) 0x83, 1, 0x00});
             }
             case 0x23 -> { // GET INPUT
@@ -226,7 +238,17 @@ public final class Handset {
                 }
             }
             case 0x13 -> { // SEND SHORT MESSAGE
-                network.accept(tpdu);
+                boolean refused = refuseSms > 0;
+                if (refused) refuseSms--;
+                else network.accept(tpdu);
+                tr.writeBytes(new byte[] {(byte) 0x83, 1, (byte) (refused ? 0x21 : 0x00)});   // 21: network unable to process now
+            }
+            case 0x20 -> { // PLAY TONE
+                user.tone();
+                tr.writeBytes(new byte[] {(byte) 0x83, 1, 0x00});
+            }
+            case 0x28 -> { // SET UP IDLE MODE TEXT
+                user.idleText(text);
                 tr.writeBytes(new byte[] {(byte) 0x83, 1, 0x00});
             }
             case 0x25 -> { // SET UP MENU
@@ -259,7 +281,13 @@ public final class Handset {
         return dcs == 0x08 ? new String(b, StandardCharsets.UTF_16BE) : new String(b, StandardCharsets.ISO_8859_1);
     }
 
+    /** Alpha identifier: 8-bit, UCS2 (80), or one byte for each letter of one half-page of UCS2 (81, TS 102 221 annex A). */
     private static String decodeAlpha(byte[] b) {
+        if (b.length > 2 && (b[0] & 0xFF) == 0x81) {
+            StringBuilder s = new StringBuilder();
+            for (int i = 3; i < 3 + (b[1] & 0xFF); i++) s.append((char) (b[i] >= 0 ? b[i] : ((b[2] & 0xFF) << 7) + (b[i] & 0x7F)));
+            return s.toString();
+        }
         if (b.length > 0 && (b[0] & 0xFF) == 0x80) return new String(b, 1, b.length - 1, StandardCharsets.UTF_16BE);
         return new String(b, StandardCharsets.ISO_8859_1);
     }

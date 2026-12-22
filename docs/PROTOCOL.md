@@ -1,275 +1,202 @@
-# SecureOTP-SIM protocol, version 2.0
+# SecureOTP-SIM protocol, version 3.1
 
-Status: draft 2.0, matches reference implementation 0.5.1 (`secureotp/`).
+22 December 2026. Implemented in Java (`sotp-protocol`, `sotp-applet`). **Confidential until the patent application is
+filed.** Where this text and the code disagree, `testvectors/v31.json` decides and the text is corrected. The older
+protocols are in [PROTOCOL_2.md](PROTOCOL_2.md); reasons and limits are in [SECURITY_PQ_AI.md](SECURITY_PQ_AI.md).
 
-**2.0 in one paragraph.** Every secret key of a customer is on the SIM and nowhere else (there is no
-phone app). The platform and the bank hold only public keys. SecureOTP
-delivers and shows OTPs only; payment confirmation is done by the bank in its own systems. One SecureOTP
-PIN unlocks every code from every bank. Codes arrive by SIM data download, never in the Messages inbox,
-and are wiped from the SIM 5 minutes after they arrive (the customer can choose 10).
+**In one paragraph.** This is the finalized SIM-only system (v0.5.1) with new methods. The journeys, the roles and who holds a customer's
+key are as they were: **the SIM and the bank, nobody else.** At setup the SIM makes a fresh secret and sends it to the bank under two locks at
+once, ML-KEM-768 and P-256. From then on that bank and that SIM share an AES-256 key. The platform and the card issuer have no key of any
+customer. The platform carries messages; it cannot read a code, make one up, or tell a SIM "ready", "removed" or "moved" by itself. No key
+hardware is needed: the SIM is the only secure device. SecureOTP delivers and shows codes only; the bank confirms payments itself.
 
-What changed from 1.3: the shared master, K_enc and K_proof are gone; ENROLL_INIT/RESPONSE (0C/0D) are
-withdrawn; payment approval (04, 05, 11) is withdrawn; each slot gets a receiving key (K_box) and MT
-messages are sealed to its public half; the setup code is checked by the bank, not the platform, which also
-closes the 1.x "first key learned through the platform" gap; the "no PIN for sign-in codes" setting and
-policy bit 0 are withdrawn. The header version byte is 02. Version-01 messages are ignored by a 2.0 card.
-1.x test vectors are kept unchanged in `testvectors/vectors.json`; 2.0 vectors are under `v20_sim_only`.
-Where this text and the code disagree, the test vectors decide and the text is corrected.
-
-**Confidential until the patent application is filed.**
-
-All integers are big-endian. `||` is concatenation. `H16(x)` is the first 16 bytes of SHA-256(x).
-Public keys are uncompressed P-256 points (65 bytes, `04 || X || Y`). Signatures are raw
-ECDSA-P256-SHA256 `r || s` (64 bytes).
+All integers are big-endian. `||` joins bytes. `H(x)` is SHA-384. `HMAC` is HMAC-SHA-384 and `HKDF(salt, ikm, info)` is
+HKDF-SHA-384 with 32 bytes out; no salt means 48 zero bytes. `who = sim_id(8) || sid(4) || ver(1)`: one service, on one
+SIM, in one key version.
 
 ## 1. Layers
 
-| Layer | MT (network to SIM) | MO (SIM to network) |
+| Layer | To the SIM (MT) | From the SIM (MO) |
 |---|---|---|
 | Bearer | SMS-DELIVER, PID 0x7F (USIM data download), DCS 0xF6 (8-bit, class 2) | SMS-SUBMIT from SEND SHORT MESSAGE, DCS 0x04, to the short code |
-| Card | ENVELOPE (SMS-PP DOWNLOAD), CLA 80 INS C2, tag D1, device identities 82 02 83 81 | proactive SEND SHORT MESSAGE |
-| OTA | TS 31.115 command packet, TAR `534F54` ("SOT"). Lab: SPI 00 00 | none |
-| SOP | header + sealed body (MT) or header + signed body (MO) | same |
+| Card | ENVELOPE (SMS-PP DOWNLOAD) | proactive SEND SHORT MESSAGE |
+| OTA | TS 31.115 command packet, TAR `534F54`. Lab: SPI 00 00 | none |
+| SOP | header, then a sealed body, or a body in the clear with the bank's tag | header, body, tag for the bank |
 
-PID 0x7F with class 2 makes the handset pass the message to the SIM (ENVELOPE) instead of storing it.
-**A SecureOTP message never appears in the Messages inbox.** The only inbox SMS in the design is the
-bank's optional plain receipt (section 7), which never contains a code.
-
-Long MT packets use concatenation (IEI 00, 8-bit reference); the command packet identifier
-(IEI 70, length 0) appears in the first segment only. Long MO messages use IEI 00 as well.
-A sealed OTP_DELIVER is 111 to 126 bytes of SOP, so it fits in one or two SMS.
+A SecureOTP message never appears in the Messages inbox. Long messages use SMS concatenation (IEI 00).
 
 ## 2. Keys
 
-| Key | Where | Derivation |
+| Key | Held by | How it is made |
 |---|---|---|
-| Card secret (32 B) | **SIM only** | random at install; never leaves the card |
-| Storage key (16 B) | **SIM only** | `HKDF(card_secret, "SOTP v1 storage", 16)` |
-| K_sign (P-256), per slot | **SIM only** | scalar = `HKDF(card_secret, "SIGN" ‖ sid(4) ‖ ver(1), 40) mod (n−1) + 1` |
-| K_box (P-256), per slot | **SIM only** | scalar = `HKDF(card_secret, "BOX" ‖ sid(4) ‖ ver(1), 40) mod (n−1) + 1` |
-| SecureOTP PIN | **SIM only** | chosen by the customer at the first setup; one PIN for every bank (OwnerPIN, 3 tries) |
-| Root key (P-256) | platform HSM | signs the institution catalog; public key personalised into the applet |
-| Institution key (P-256) | institution HSM | generated by the institution; H16(pub) is in the signed catalog |
+| **Bank key (32 B)**, one per setup | **that bank and that SIM, nobody else** | `HKDF(-, ML-KEM secret || ECDH secret, "SOTP v4 bank" || who || H(ek || ct))` |
+| Card secret (32 B) | SIM only | random at install; encrypts the SIM's own records |
+| SecureOTP PIN | SIM only | chosen at the first setup, 3 tries |
+| Bank setup key pair | the bank; its hash is in the catalog | `ek` = ML-KEM-768 key (1,184) || P-256 point (64) = 1,248 bytes |
+| Bank ML-DSA-65 key | the bank | signs its own catalog entry and its activations |
+| Platform's own keys | the platform, from a key file closed with a passphrase | two: an ML-DSA-65 key (catalog, webhooks) and the key that encrypts its disk. Neither touches a customer's key or a code |
+| Issuer key (32 B), **optional** | card issuer, that SIM | `HMAC(issuer master, "SOTP v4 issuer" || sim_id)[0..32]`. Only for cards whose list of banks can be extended later. It opens nothing |
 
-HKDF is RFC 5869 with SHA-256. Slot keys are recomputed from the card secret when needed, so they cost no
-storage. Only `sign_pub` and `box_pub` ever leave the card (in SLOT_PROOF). The platform HSM holds no
-customer key of any kind.
+`ct` = ML-KEM-768 ciphertext (1,088) || the SIM's one-time P-256 key (64) = 1,152 bytes. The ECDH secret is the 32-byte X coordinate. An
+attacker who recorded a setup must break ML-KEM-768 **and** P-256 to get the bank key. So this is never weaker than v0.5.1, which had P-256
+alone. After setup the SIM keeps the bank key (encrypted under its card secret) and forgets both secrets and its one-time key.
 
-## 3. Signed catalog
+A curve point that is not on P-256 is refused by the bank.
 
-`catalog = count(2) ‖ for each entry: name_len(1) ‖ name(UTF-8) ‖ H16(institution_pub)`
-signed by the root key over `"SOTP-CATALOG" ‖ catalog`. The applet verifies it at install. The
-`name_idx` of a service is its position in the catalog. A service can be activated only by a key
-whose H16 is in the catalog entry for its `name_idx`.
+## 3. Catalog
 
-## 4. Setup (no enrollment step)
+`catalog = count(2) || for each bank: name_len(1) || name(UTF-8) || H(ek)[0..32]`, signed by the platform with ML-DSA-65
+over `"SOTP-CATALOG-4" || catalog`. **Each bank signs its own entry** with its ML-DSA-65 key, over
+`"SOTP-ENTRY-4" || name_len(1) || name || H(ek)[0..32]`. The card issuer has every bank's ML-DSA-65 public key **from the bank itself**, not
+from the platform. Its personalisation system checks the platform's signature and every bank's, refuses an entry without one, then writes the
+list to the SIM and locks it. A SIM needs no signature check: ML-DSA signatures are 3,309 bytes and slow to check on a card. `name_idx` is the
+position in the catalog. The SIM has room for 12,000 bytes: 256 banks with names of 13 bytes on average.
+
+**Fixed by default, as in v0.5.1.** Without an issuer key the list cannot be changed once the card is locked, by anyone.
+
+**Optional: extending the list on a SIM already issued.** Only if the issuer loaded an issuer key. One SMS, made by the card issuer:
 
 ```
-ACTIVATE_SLOT  MT, plain   header(16) ‖ name_idx(2) ‖ institution_pub(65) ‖ institution_sig(64) ‖ hint(4) ‖ policy(1)
-               institution_sig over "SOTP-ACTIVATE-2" ‖ sim_id(8) ‖ sid(4) ‖ ver(1) ‖ name_idx(2) ‖ slot(1) ‖ hint(4) ‖ policy(1)
-SLOT_PROOF     MO, plain   header(11) ‖ sign_pub(65) ‖ box_pub(65) ‖ tag(16)            157 B, two SMS
-               Zb  = ECDH(K_box, institution_pub)
-               k   = HKDF(salt = setup_code, ikm = Zb, info = "SOTP v2 slot proof", 32)
-               tag = HMAC-SHA256(k, "SOTP-SLOT-2" ‖ sim_id ‖ sid(4) ‖ ver(1) ‖ sign_pub ‖ box_pub)[0..16]
+CATALOG_ENTRY  MT   header || name_idx(2) || name_len(1) || name (1 to 40 bytes) || H(ek)[0..32] || mac(16)
+               mac = HMAC(issuer key, "SOTP-ENTRY-4" || sim_id || everything before the mac)[0..16]
 ```
 
-1. The bank verifies the customer in its own channel, issues a setup code (6 to 8 digits) and keeps it.
-   It signs the activation and calls `institution_confirm`. The platform never sees the code.
-2. The card checks the catalog and the bank's signature, then asks for the setup code
-   ("Set up SecureOTP for Demo Bank account ending 4821...", or "Add Demo Wallet..." for a later bank).
-   On the first setup only, it asks the customer to choose the SecureOTP PIN (twice).
-3. The card stores the record as pending, derives K_sign and K_box, and sends SLOT_PROOF.
-4. The platform stores the two public keys and passes them with the tag to the bank (`slot.activated`).
-   It cannot check the tag: that needs the setup code and the bank's private key.
-5. The bank recomputes the tag with its own key and the code it issued (one try per code). Right: it
-   records the keys and calls `confirm_slot`; the card gets SLOT_STATUS ready. Wrong: `reject_slot`;
-   the card gets SLOT_STATUS 5 ("The setup code did not match").
+The issuer checks the bank's signature first. The platform only carries the message. The SIM checks the MAC, and that the
+counter in the header is higher than the last one it accepted from the issuer. `name_idx` equal to the number of entries adds
+one; a lower one replaces the hash, and only if the name is the same. Bank keys already agreed stay valid; the new hash counts from the next setup.
 
-Because the tag binds both public keys and needs the code the customer typed on the SIM, a platform that
-swaps the customer's keys at first setup is caught by the bank. Nobody reading the SMS can test code
-guesses either, since the tag key also needs ECDH with K_box or the bank's key.
+## 4. Setup
 
-## 5. SOP messages
+```
+BANK_KEY       MT, clear   4 parts, 3 SMS each: sid(4) ver(1) name_idx(2) part(1) || 312 bytes of ek      331 bytes with header
+ACTIVATE_SLOT  MT, clear   sid(4) ver(1) || name_idx(2) hint(4) policy(1)                                 1 SMS
+SLOT_PROOF     MO          ct(1152) || proof(32)                                                          9 SMS, 1,195 bytes
+SLOT_STATUS    MT, clear   status(1) || tag(16), the tag made by the bank                                 1 SMS
+```
 
-Header, 11 bytes: `ver(1)=02 ‖ type(1) ‖ slot(1) ‖ counter(4) ‖ timestamp(4)`.
-ACTIVATE_SLOT adds `sid(4) ‖ ver(1)`.
+A setup is 12 + 1 SMS to the SIM and 9 from it: **22, once per bank**, and one status after it.
 
-**Sealed MT** (all MT except ACTIVATE_SLOT):
-`header ‖ eph_pub(65) ‖ AES-128-CCM(K, nonce, body, aad = header ‖ eph_pub)`, 8-byte tag, where
-`K = HKDF(ECDH(eph, box_pub), "SOTP v2 box" ‖ eph_pub ‖ box_pub, 16)` and eph is a fresh P-256 key per
-message. Anyone with the slot's public key can seal (the platform in simple mode, or the bank end to end);
-only the card can open. Nonce (13 bytes): `dir(1)=00 ‖ slot(1) ‖ counter(4) ‖ type(1) ‖ 00×6`.
+1. The bank checks its customer, issues a setup code of 6 to 8 digits through its own channel and keeps it. It signs
+   `"SOTP-ACTIVATE-4" || who || name_idx(2) || slot(1) || hint(4) || policy(1) || H(ek)[0..32]` with ML-DSA-65. The platform
+   checks the signature. It never sees the setup code.
+2. The SIM collects the four key parts, in any order, and accepts them only if their hash is the one in its catalog. It asks
+   for the setup code and, for the first bank, a new PIN twice. A setup that arrives while the screen is busy waits.
+3. The SIM encapsulates to the ML-KEM key, makes a one-time P-256 key pair for the ECDH, derives the bank key and sends `ct` with
+   `proof = HMAC(HKDF(setup code, bank key, "SOTP v4 slot proof"), "SOTP-SLOT-4" || who || H(ct) || hint(4) || policy(1))[0..32]`.
+   `hint` and `policy` are what this SIM was told in ACTIVATE_SLOT.
+4. The platform passes `ct` and `proof` to the bank (`slot.activated`). It can check neither.
+5. The bank derives the same bank key and checks the proof with the code it issued and the account ending and policy it asked for. One try per
+   code. If someone changed the activation on its way, the proof does not fit. If it fits, the bank calls `confirmSlot` with
+   `confirm_tag = HMAC(bank key, "SOTP-READY-4" || who)[0..16]`.
+6. The SIM says "ready" only if that tag is right. A platform that skips the bank cannot produce it.
 
-MT counters are per slot and strictly increase; the card drops a counter ≤ the stored one.
+**A part that the phone could not send goes again,** up to 9 more times in one setup, since the proof is useless with one SMS missing.
 
-**MO**: plain header and body. Authenticity comes from K_sign (or, for SLOT_PROOF, from the tag). The MO
-bodies carry no code and no amount.
+**A new setup never disturbs a working one.** The new key waits in one of 4 spare records, and the old key stays in use until the bank's tag for
+the new one arrives. **Setup questions stop after 3** in a row that no bank accepted; the next one shows only when the customer opens the menu.
 
-| Type | Name | Dir | Body |
-|---|---|---|---|
-| 01 | ACTIVATE_SLOT | MT plain | section 4 |
-| 02 | SLOT_PROOF | MO | sign_pub(65) ‖ box_pub(65) ‖ tag(16) |
-| 03 | OTP_DELIVER | MT sealed | digits(1) ‖ otp BCD(4, F-padded) ‖ ttl(2) ‖ amount_poisha(4) ‖ currency(1) ‖ text ‖ ref(4) |
-| 06 | FRAUD_REPORT | MO | reason(1)=01 ‖ ref(4) ‖ sig(64) over `"SOTP-MO-2" ‖ sim_id ‖ sid(4) ‖ ver(1) ‖ header ‖ reason ‖ ref` |
-| 08 | REVOKE_SLOT | MT sealed | 01 |
-| 09 | UNLOCK | MT plain | institution_pub(65) ‖ sig(64) over `"SOTP-UNLOCK-2" ‖ sim_id(8) ‖ slot(1) ‖ counter(4)`; the card checks the key against the slot's record and asks for a new PIN twice |
-| 0B | REGISTER_REQUEST | MO plain | `01 0B ‖ name_idx(2) ‖ channel(1)` (1.3 framing, unchanged): channel 1 SIM menu, 3 SMS keyword (2, app, withdrawn) |
-| 0E | HANDOVER_REQUEST | MT sealed | new_kind(1) ‖ new_endpoint_id(8) ‖ H16(new sign_pub)(16) ‖ text |
-| 0F | HANDOVER_RESPONSE | MO | decision(1): 1 approve, 3 not me ‖ sig(64) over the handover signing input |
-| 10 | SLOT_STATUS | MT sealed | status(1): 1 ready, 2 ready with cooling-off, 3 waiting for old device, 4 blocked, 5 setup code wrong, 6 moved |
+`H(ct)[0..16]` names a slot's key without revealing it. The platform returns it with every ticket and the bank compares.
 
-`text = enc(1) ‖ len(1) ‖ bytes` with enc 00 = ASCII, 01 = UTF-16BE; at most 24 bytes. Currency 01 = BDT.
-An amount in OTP_DELIVER is information for the customer ("pay Tk 1,250.75 to ABC Store"); the bank
-confirms the payment itself when the customer types the code on the bank's own screen.
+## 5. Messages
 
-Withdrawn in 2.0: 04 APPROVAL_REQUEST, 05 APPROVAL_RESPONSE, 11 APPROVAL_RESULT, 0C ENROLL_INIT,
-0D ENROLL_RESPONSE. Reserved: 07 ROTATE_KEY, 0A STATUS. Key rotation is done as a fresh setup with the next key version (section 5b).
+Header, 11 bytes: `version(1)=03 || type(1) || slot(1) || counter(4) || time(4)`. Counters to the SIM only go up.
 
-REGISTER_REQUEST carries no account number and no secret: it only asks the institution to contact the
-verified owner of the number. The SMS keyword route sends the same request as ordinary text,
-`SECUREOTP <BANKKEYWORD>` to the short code.
+**Sealed (MT):** `header || salt(16) || AES-256-CCM(k, nonce, body, aad = header || salt) || tag(16)` with a key used once,
+`k = HKDF(salt, key, "SOTP v4 msg" || who || header)`. The nonce is `00 || slot || counter(4) || type || 00*6`. `key` is always the bank key.
 
-### Signed inputs
+**In the clear (MT):** what the SIM must be able to read before it has a key, and short notices. A notice carries the bank's tag,
+`HMAC(bank key, "SOTP-NOTICE-4" || who || status)[0..16]`; `status` is 4, 5, 6 or, for REVOKE_SLOT, 8. The bank makes the tags and the platform
+delivers them. Every setup has a new key, so an old notice cannot be used again.
 
-- Activation (institution): `"SOTP-ACTIVATE-2" ‖ sim_id(8) ‖ sid(4) ‖ ver(1) ‖ name_idx(2) ‖ slot(1) ‖ hint(4) ‖ policy(1)`
-- Setup proof (card, HMAC): section 4
-- Fraud report (card, K_sign): `"SOTP-MO-2" ‖ sim_id(8) ‖ sid(4) ‖ ver(1) ‖ header(11) ‖ body`
-- Handover (OLD endpoint, K_sign):
-  `"SOTP-HANDOVER" ‖ old_endpoint_id(8) ‖ sid(4) ‖ ver(1) ‖ counter(4) ‖ request body[0..25] ‖ decision(1)`
+| Type | Name | Way | Protected with | Body |
+|---|---|---|---|---|
+| 01 | ACTIVATE_SLOT | MT | clear; proved to the bank by SLOT_PROOF | section 4 |
+| 02 | SLOT_PROOF | MO | proof for the bank | section 4 |
+| 03 | OTP_DELIVER | MT | sealed by the bank | 45 bytes, or 45 + 162 with the bank's wording. Always these two sizes |
+| 06 | FRAUD_REPORT | MO | tag(32) for the bank | reason(1) ref(4), tag over `"SOTP-MO-4" || who || header || body` |
+| 08 | REVOKE_SLOT | MT | the bank's tag | tag(16) |
+| 09 | UNLOCK | MT | sealed by the bank | 01; the SIM then asks for a new PIN twice |
+| 0B | REGISTER_REQUEST | MO | none: it only asks the bank to contact its customer | `03 0B name_idx(2) channel(1)`, 5 bytes, no header |
+| 0E | HANDOVER_REQUEST | MT | sealed by the bank | kind(1) new_sim_id(8) new_key_name(16) text |
+| 0F | HANDOVER_RESPONSE | MO | tag(32) for the bank | decision(1): 1 approve, 3 not me; tag over `"SOTP-HANDOVER-4" || who || counter(4) || request[0..25] || decision` |
+| 10 | SLOT_STATUS | MT | the bank's tag | status(1) tag(16). With confirm_tag: 1 ready, 2 ready with limits, 3 waiting for the old SIM. With a notice tag: 4 blocked, 5 code wrong, 6 moved |
+| 12 | BANK_KEY | MT | clear; hash in the catalog | section 4 |
+| 13 | CATALOG_ENTRY | MT | issuer key, optional | section 3 |
 
-`sim_id` = first 8 bytes of SHA-256(ICCID), or SHA-256(EID ‖ ICCID) for an eSIM, in the reference;
-production uses an identifier assigned at personalisation.
+The code body is `digits(1) otp(4, BCD) ttl(2) amount_poisha(4) currency(1) text ref(4)`, filled with zeros to 45 bytes, so the
+length of an SMS says nothing about the amount or the payee. The bank's own wording is optional, up to 160 characters
+(70 in Bangla), with `{code}` exactly once; the SIM puts the catalog name in front. A code is one SMS, or two with the
+bank's wording.
 
-## 5a. Endpoints
+## 6. Moving, removing, unlocking
 
-There is one kind of endpoint: the SecureOTP applet on a SIM or eSIM profile (endpoint kind 01). Messages to it
-go by SMS-PP data download (ENVELOPE); its replies go by SEND SHORT MESSAGE. K_sign and K_box are derived from
-the card secret, and the SecureOTP PIN is the only user check.
+**Another SIM while the old one answers.** After the bank accepts the setup on the new SIM, the old SIM asks "move
+SecureOTP to a new SIM?". *Approve* needs the PIN. *I didn't request this* does not, and blocks the new SIM at once. The
+question itself is sealed by the bank (`prepareHandover`), so nobody else can show it. The old SIM's tag is made with the old bank key, so only
+the bank can check it, and the platform waits for the bank's `confirmEndpointChange` before it moves anything.
 
-Endpoint kind 02 (a phone app with keys in the phone's secure hardware) was withdrawn on 9 December 2026
-(reference code 0.5.1): it kept keys outside the SIM. The value 02 stays reserved.
+**Same number, new SIM (SIM swap).** The new SIM works in a 48-hour cooling-off that belongs to the **number**. Turning
+SecureOTP off and on, setting up again, or setting up for the first time just after a swap does not shorten it.
 
-A number has one SIM at a time, but a customer may move a bank to a SIM on another number. The platform sends each service to the newest slot that is active or
-cooling on a reachable endpoint. A SIM endpoint is unreachable once the operator provisions another SIM
-for the number.
+**Turned off online.** The bank falls back to its own weaker method, so its payments stay limited for 48 hours.
 
-**Change of endpoint.** When a service is set up on a new endpoint while the account is bound to another,
-and the bank has confirmed the setup: if the old endpoint is still reachable the new slot is
-`pending_handover` (it receives nothing, the old endpoint keeps working) and the platform sends
-HANDOVER_REQUEST to the old endpoint. Approve (with PIN, signed by the old K_sign) makes the new slot active
-and the old one moved. "I didn't request this" blocks the new slot. With no reply, the bank can re-verify
-the customer and confirm the change. An unreachable old endpoint (SIM swap) gives cooling-off: 48 h during
-which the bank is told the endpoint changed and applies its own extra checks.
+**PIN locked.** Any bank on the SIM can send UNLOCK after an in-person check. Because one PIN guards all banks, the
+platform tells the others (`sim.pin_reset`) and they limit payments for 48 hours.
 
-## 5b. Outcomes and expiry
+**A new bank key for one SIM.** A new setup with the next key version. The working key stays in use until the bank accepts the new one.
 
-Nothing is called ready before the bank says so: after SLOT_PROOF the card shows "Setup sent. Waiting for
-<bank> to confirm" and only SLOT_STATUS ready or cooling makes it say "ready". A HANDOVER approve leaves the
-old endpoint active until SLOT_STATUS moved arrives.
+## 7. Who starts a setup, and the bank API
 
-**PIN locked.** Three wrong PINs lock SecureOTP on the card for every bank. Any bank that has a service on the
-card re-verifies the customer in person (branch, or agent with NID biometric) and sends UNLOCK; the card checks that
-bank's signature against its own record and asks for a new PIN. The PIN never leaves the card.
-
-**Key rotation.** A bank rotates a customer's keys by a new setup with the next key version (new setup code, new
-proof); the old version is revoked. Recommended yearly and after any suspicion. This bounds what an extracted card
-secret could open from recorded traffic.
-
-The SIM's clock is the handset's and cannot be trusted. The bank checks an entered OTP against its own issue
-time and TTL, accepts it once, and burns it after 3 wrong attempts.
-
-**Key binding at the institution.** The bank records the endpoint id of every activation it signs and accepts
-keys only for such an endpoint and account, and only with a setup proof that checks. When the account already
-has keys on another endpoint, the new keys are held until (a) the bank verifies the old key's HANDOVER
-signature over `H16(new sign_pub)` and the new endpoint id, or (b) its staff re-verify the customer and call
-`confirm_endpoint_change`, or (c) the old SIM is unreachable, in which case the keys are used with the
-bank's own extra checks for 48 h.
-
-## 5c. Seeing codes: settings and bank policy
-
-The customer chooses, under SecureOTP > Settings (PIN required), how codes appear. Settings are 5 bytes in
-persistent memory and never leave the card.
-
-| Setting | Values | Default |
+| Route | How | Starts with |
 |---|---|---|
-| How requests appear | ask (discreet alert: Show code / Later / I didn't request this, then one PIN screen) · direct (PIN screen at once; cancel offers Later / I didn't request this) · details (alert shows bank, amount, payee) · silent (no pop-up; Pending requests only) | ask |
-| How long codes stay on screen | until closed · 30 s · 60 s (DISPLAY TEXT with duration) | until closed |
-| When codes are deleted from the SIM | 5 minutes after arrival · 10 minutes after arrival | 5 minutes |
-| Code format | grouped "482 615" · plain "482615" | grouped |
-| Language | English · Bangla | English |
+| R1 | the bank's own USSD menu | the bank (`UssdMenu.ofBank`) |
+| R2 | one shared USSD code for all banks; the bank checks its own USSD PIN | the bank (`UssdMenu.shared`) |
+| R3 | branch or call centre | the bank |
+| R5 | "Add a bank or service" in the SIM menu | REGISTER_REQUEST, channel 1 |
+| R6 | the SMS `SECUREOTP DEMOBANK` (or `REG DEMOBANK`) to the short code, Latin or Bangla SMS | the platform, channel 3 |
+| R8 | the bank's app or internet banking | [JOURNEYS_R8_PORTAL.md](JOURNEYS_R8_PORTAL.md) |
 
-**Every code needs the SecureOTP PIN**, checked inside the SIM.
-There is no "no PIN" choice in 2.0. "I didn't request this" never needs a PIN.
+R5 and R6 give the bank the event `registration.requested` (channel in `reference`) and nothing else. The bank then checks its customer and hands
+over the setup code in its own way. At most 3 requests per number per hour. A bank ignores a request for a SIM it already serves.
 
-**Codes are wiped from the card** when the keep time has passed since they arrived, whether or not they
-were shown. Until then a shown code can be shown again from Pending requests, after the PIN again, while it
-has not expired. The Pending requests list holds at most 16 items.
+Calls: `startRegistration`, `activationToSign`, `registrationSim`, `institutionConfirm`, `confirmSlot`, `rejectSlot` (with the bank's notice tags),
+`confirmEndpointChange` (with the tag for "moved"), `prepareOtp`, `prepareUnlock` and `prepareHandover` (each reserves a header and returns
+ticket, header and key name), `deliverPrepared` (the bank's sealed bytes), `rekeySender` (a new setup key with the bank's signature over its
+entry), `revoke` (with the bank's tag), `sendInboxText`, `slotState`. Every call is checked against the bank that makes it. There is no call
+through which the platform can seal anything.
 
-The bank bounds the settings per service with the policy byte in ACTIVATE_SLOT: bit 2 allows details on the
-alert. Default 04. Bit 0 (1.3 "no PIN for sign-in codes") and bit 1 (biometric on the withdrawn app) are ignored in 2.0.
+Webhooks carry `SOTP-Signature: t=<time>,v1=<ML-DSA-65>` over `"SOTP webhook v1" 00 event id 00 time 00 body`. A bank checks
+it with the platform's pinned key (`WebhookSignature`) and ignores a repeated event id.
 
-## 6. SIM storage
+## 8. On the SIM
 
-256 records × 28 bytes = 7,168 bytes:
-`sid(4) ‖ status(1) ‖ ver(1) ‖ counter(4) ‖ name_idx(2) ‖ H16(institution_pub)(16)`.
-Status 0 free, 1 pending, 2 active, 3 cooling, 4 revoked. The table is AES-CTR encrypted under the storage
-key, counter block = record index. Updates run in a Java Card transaction. Codes themselves are held only
-in transient storage and only for the keep time. Persistent key material: card secret (32 B) and PIN;
-slot keys are derived when needed.
+256 records and 4 spare ones, of 44 bytes: `sid(4) status(1) ver(1) counter(4) policy(1) name_idx(1) bank_key(32)`, encrypted with AES-256 under a key
+from the card secret, with a fresh keystream
+for every write of every record (AES of `index(2) || write count(4) || block(1) || 00*9`). Codes are held in RAM only, at most 16, and are wiped 5 minutes
+(10 by choice) after they arrive.
+An incoming message waits in permanent memory as it came, sealed; what is in it is opened in RAM only.
 
-## 7. Sender API (platform)
+**The screens are those of v0.5.1, word for word, in English and Bangla** (`sotp-applet/screens/en.txt` and `bn.txt`; `ScreenTexts` turns them into
+the applet's tables). Settings: language, how a code announces itself (ask, open directly, details at once if the
+bank's policy byte has 04 set, silent with a count on the idle screen), how long a code stays on screen (until closed, 30 or 60 seconds),
+code format (482 615 or 482615), how long codes are kept, change PIN. "Change PIN" shows once there is a PIN. A text or list too long for one screen goes on to a second.
 
-**End-to-end mode (recommended):** `prepare_otp(sender, msisdn, service)` reserves the next header and
-returns it with the slot's `box_pub`; the bank seals the OTP itself and calls `deliver_prepared(ticket,
-message)`. The platform checks the header is the reserved one and forwards the bytes. The OTP never exists
-on the platform. **Simple mode:** `send_otp(..., otp=...)` over mutual TLS; the platform seals to `box_pub`
-and forgets the OTP. Either way the platform holds nothing that can open a sealed message.
+| What a phone must support | If it does not |
+|---|---|
+| Bangla in UCS2 (coding 80, and 81 in lists) | the customer keeps English |
+| SET UP IDLE MODE TEXT | no count on the idle screen; the codes are in the menu |
+| PLAY TONE | no sound with the alert |
+| a time limit on DISPLAY TEXT | the code stays until the customer closes it |
 
-Registration calls: `start_registration`, `activation_to_sign(reg, hint, policy)`,
-`institution_confirm(sender, reg, signature, hint, policy)` (no setup code), `confirm_slot`,
-`reject_slot`, `confirm_endpoint_change`. Webhooks: `slot.activated` (with `sign_pub`, `box_pub`, `proof`),
-`registration.requested`, `account.endpoint_change_requested`, `account.handover_approved`,
-`fraud.endpoint_change_rejected`, `account.endpoint_changed`, `fraud.reported`.
+## 9. Values
 
-**Inbox receipt (optional, bank side):** after a code is accepted, the bank may send an ordinary SMS to the
-customer's inbox, such as "Demo Bank: code used for Tk 1,250.75 to ABC Store at 12:04. Not you? Call your
-bank." It never contains the code.
-
-## 8. Policy values (configurable)
-
-| Value | Reference default |
+| Value | Default |
 |---|---|
 | PIN tries | 3 |
-| OTP TTL | 180 s, enforced by the bank |
-| OTP attempts at the bank | 3, then the code is burned |
-| Codes kept on the SIM | 5 minutes after arrival (customer may choose 10); at most 16 |
-| SIM-swap cooling-off | 48 h; the bank is told and applies its own checks |
-| Max services per SIM | 256 |
-
-## Addendum (Java 0.6.x, 16 December 2026): bank's own wording in OTP_DELIVER
-
-Optional, per bank. After the OTP body (`... payee ref(4)`) the body may carry:
-
-    wording = enc(1) len(1) text          enc 00 ASCII (<= 160 bytes) | 01 UCS2 (<= 70 characters)
-                                          placeholders: 01 {code} exactly once, 02 {amount}, 03 {payee}
-                                          (UCS2: 00 01, 00 02, 00 03)
-    sig(64) = ECDSA-P256 by the bank's institution key over
-              "SOTP-WORDING" || sim_id || sid(4) || ver(1) || header(11) || OTP body || wording
-
-The SIM checks the signature with the institution key it stored from ACTIVATE_SLOT (H16 must equal the slot's
-record), and drops the whole message if it fails. The code screen is "<catalog name>: " followed by the wording
-with the placeholders filled in. The PIN screen does not change. Without wording, the built-in screen is used.
-
-## Addendum (Java, 16 December 2026): protocol 2.1, hybrid post-quantum
-
-Header version byte stays 2. Changes, details and reasons in [SECURITY_PQ_AI.md](SECURITY_PQ_AI.md):
-
-- New personalisation item: SIM PSK (32 bytes) = HMAC-SHA-384(HSM master, "SOTP v3 SIM psk" || sim_id)[0..32].
-- slot PSK = HKDF-SHA-384(SIM PSK, "SOTP v3 slot psk" || sid(4) || ver(1), 32).
-- Sealed MT: K = HKDF-SHA-384(salt = slot PSK, ikm = ECDH X, "SOTP v3 box" || eph_pub || box_pub, 32), AES-256-CCM,
-  same nonce and 8-byte tag.
-- SLOT_PROOF tag = HMAC-SHA-384(HKDF-SHA-384(salt = setup code, ikm = ECDH(K_box, bank) || slot PSK,
-  "SOTP v3 slot proof", 32), "SOTP-SLOT-2" || sim_id || sid || ver || sign_pub || box_pub)[0..16].
-- ACTIVATE_SLOT, UNLOCK and every MO end with MAC(16) = HMAC-SHA-384(slot PSK, "SOTP-MAC" || sim_id || message)[0..16].
-  Lengths: ACTIVATE 168, UNLOCK 156, SLOT_PROOF 173, FRAUD_REPORT 96, HANDOVER_RESPONSE 92.
-
+| Code valid at the bank | 180 s, once, 3 tries |
+| Codes per account | 5 in 10 minutes; none after 9 wrong entries in a day |
+| Setup codes per account | 5 a day, one try each |
+| Payment limit during a cooling-off | Tk 5,000 for 48 h |
+| Banks per SIM | 256 |
+| Setup questions in a row without a bank accepting | 3 |
+| "Add a bank" requests per number | 3 an hour |

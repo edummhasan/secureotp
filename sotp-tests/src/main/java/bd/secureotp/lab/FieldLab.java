@@ -4,11 +4,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import bd.secureotp.issuer.CardIssuer;
 import bd.secureotp.mockbank.DemoBank;
-import bd.secureotp.platform.Hsm;
 import bd.secureotp.platform.Platform;
+import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.platform.SmppGateway;
-import bd.secureotp.platform.SoftHsm;
 import bd.secureotp.protocol.Sop;
 import bd.secureotp.smppsim.Handset;
 import bd.secureotp.smppsim.HandsetUser;
@@ -28,6 +28,8 @@ public final class FieldLab implements AutoCloseable {
     public final MutableClock clock = new MutableClock();
     public final SmppGateway gateway;
     public final Platform platform;
+    /** The card vendor's system: not part of the platform, and given the banks' keys by the banks themselves. */
+    public final CardIssuer issuer;
     public final String host;
     private final List<Handset> handsets = new ArrayList<>();
     private final List<VirtualPhoneBridge> bridges = new ArrayList<>();
@@ -37,13 +39,10 @@ public final class FieldLab implements AutoCloseable {
     public final List<byte[]> moSeen = Collections.synchronizedList(new ArrayList<>());
 
     public FieldLab() throws Exception {
-        this(new SoftHsm());
-    }
-
-    public FieldLab(Hsm hsm) throws Exception {
         host = System.getProperty("sotp.vgsm.host", "127.0.0.1");
         gateway = new SmppGateway(host, Integer.getInteger("sotp.vgsm.smpp", 2775), "sotp", "sotp");
-        platform = new Platform(hsm, gateway, clock, SHORT_CODE);
+        platform = new Platform(PlatformKeys.random(), gateway, clock, SHORT_CODE);
+        issuer = new CardIssuer(platform.rootPublicKey());
     }
 
     public static String msisdn(int phone) {
@@ -52,6 +51,7 @@ public final class FieldLab implements AutoCloseable {
 
     public DemoBank addBank(String senderId, String name, long serviceId) {
         DemoBank b = new DemoBank(senderId, name, serviceId, clock);
+        issuer.trustBank(b.name, b.signingPublicKey());
         b.join(platform);
         return b;
     }
@@ -65,7 +65,7 @@ public final class FieldLab implements AutoCloseable {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
         SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : Cards.virtual(), simId,
-                platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
+                issuer.personalise(simId, cat[0], cat[1], platform.entrySignatures()), SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         VirtualPhoneBridge radio = new VirtualPhoneBridge(host, 4246 + phone, t -> {
             mtSeen.add(t);
@@ -93,7 +93,17 @@ public final class FieldLab implements AutoCloseable {
 
     /** Waits up to 60 s: a real network with paging and SDCCH setup is slower than the in-memory SMSC. */
     public static void await(String what, java.util.function.BooleanSupplier condition) {
-        long end = System.currentTimeMillis() + 60_000;
+        await(what, 60, condition);
+    }
+
+    /**
+     * How long one bank setup may take here. It is about 22 SMS, one at a time: 13 to the SIM at about 3 s each, then
+     * 9 from the SIM at about 6 s each (the network often refuses the first try), so roughly 1 minute 45 seconds.
+     */
+    public static final int SETUP_SECONDS = 240;
+
+    public static void await(String what, int seconds, java.util.function.BooleanSupplier condition) {
+        long end = System.currentTimeMillis() + seconds * 1000L;
         while (!condition.getAsBoolean()) {
             if (System.currentTimeMillis() > end) throw new AssertionError("timed out waiting for: " + what);
             try {

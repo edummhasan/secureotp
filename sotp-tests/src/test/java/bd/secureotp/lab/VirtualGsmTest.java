@@ -50,7 +50,8 @@ class VirtualGsmTest {
         u.typeWhenKnown(code::get).type(pin).type(pin);
         int before = bank.log().size();
         code.set(bank.enableSecureOtp(account));
-        await("bank decides on the setup", () -> bank.log().stream().skip(before).anyMatch(l -> l.startsWith("setup.")));
+        await("bank decides on the setup", FieldLab.SETUP_SECONDS, () -> bank.log().stream().skip(before)
+                .anyMatch(l -> l.startsWith("setup.confirmed") || l.startsWith("setup.rejected")));
     }
 
     @Test
@@ -97,8 +98,8 @@ class VirtualGsmTest {
             }
         }
         assertTrue(sawData && sawText && sawCpi);
-        // The setup proof is 2 concatenated MO SMS from the SIM, reassembled by the platform after the MSC's SMPP deliver_sm.
-        assertTrue(lab.moSeen.stream().map(Tpdu::parseSubmit).anyMatch(s -> s.concat() != null && s.concat()[1] == 2));
+        // The setup proof (with the ML-KEM ciphertext) is 9 concatenated MO SMS from the SIM, reassembled by the platform after the MSC's SMPP deliver_sm.
+        assertTrue(lab.moSeen.stream().map(Tpdu::parseSubmit).anyMatch(s -> s.concat() != null && s.concat()[1] == 9));
         assertTrue(lab.moSeen.stream().map(Tpdu::parseSubmit).allMatch(s -> FieldLab.SHORT_CODE.equals(s.destination())));
     }
 
@@ -118,7 +119,7 @@ class VirtualGsmTest {
         register(account, newUser, NEW_PIN);
         await("bank checked the old SIM's approval", () -> bank.log().contains("move.approved " + account));
         await("new SIM ready", () -> "Demo Bank is ready. Codes from Demo Bank will now come here.".equals(newUser.lastScreen()));
-        await("old SIM told", () -> oldUser.lastScreen().startsWith("Demo Bank has moved to your new SIM."));
+        await("old SIM told", () -> oldUser.lastScreen().startsWith("Demo Bank has moved to your new phone."));
 
         assertEquals(Platform.SlotState.ACTIVE, lab.platform.slotState(FieldLab.msisdn(2), SID));
         assertEquals(Platform.SlotState.MOVED, lab.platform.slotState(FieldLab.msisdn(1), SID));

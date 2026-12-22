@@ -15,7 +15,6 @@ import bd.secureotp.cluster.raft.RaftMessage;
 import bd.secureotp.cluster.raft.Transport;
 import bd.secureotp.platform.Platform;
 import bd.secureotp.platform.PlatformApi;
-import bd.secureotp.protocol.Sop;
 
 /**
  * The platform API, served by a cluster. Drop-in for {@link Platform}: a bank written against {@link PlatformApi}
@@ -149,10 +148,28 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
     // ------------------------------------------------------------------ PlatformApi
 
     @Override
-    public void registerSender(String senderId, String displayName, byte[] institutionPub, List<Long> serviceIds,
+    public void registerSender(String senderId, String displayName, byte[] institutionPub, byte[] entrySignature, List<Long> serviceIds,
                                Platform.Webhook webhook) {
         if (webhooks != null && webhook != null) webhooks.put(senderId, webhook);
-        call(Op.REGISTER_SENDER, o -> o.str(senderId).str(displayName).bytes(institutionPub).longs(serviceIds));
+        call(Op.REGISTER_SENDER, o -> o.str(senderId).str(displayName).bytes(institutionPub).bytes(entrySignature).longs(serviceIds));
+    }
+
+    @Override
+    public void rekeySender(String senderId, byte[] institutionPub, byte[] entrySignature) {
+        call(Op.REKEY_SENDER, o -> o.str(senderId).bytes(institutionPub).bytes(entrySignature));
+    }
+
+    @Override
+    public List<byte[]> entrySignatures() {
+        Codec.In in = call(Op.ENTRY_SIGNATURES, o -> {});
+        List<byte[]> all = new java.util.ArrayList<>();
+        for (int n = in.i32(); n > 0; n--) all.add(in.bytes());
+        return all;
+    }
+
+    @Override
+    public void sendCatalogEntry(String msisdn, byte[] message) {
+        call(Op.SEND_CATALOG_ENTRY, o -> o.str(msisdn).bytes(message));
     }
 
     @Override
@@ -182,11 +199,6 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
     }
 
     @Override
-    public byte[] personalisationPsk(byte[] simId) {
-        return call(Op.PERSO_PSK, o -> o.bytes(simId)).bytes();
-    }
-
-    @Override
     public byte[] currentSim(String msisdn) {
         return call(Op.CURRENT_SIM, o -> o.str(msisdn)).bytes();
     }
@@ -202,13 +214,13 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
     }
 
     @Override
-    public byte[] activationToSign(long regId, String hint, int policy) {
-        return call(Op.ACTIVATION_TO_SIGN, o -> o.i64(regId).str(hint).i32(policy)).bytes();
+    public byte[] activationToSign(String senderId, long regId, String hint, int policy) {
+        return call(Op.ACTIVATION_TO_SIGN, o -> o.str(senderId).i64(regId).str(hint).i32(policy)).bytes();
     }
 
     @Override
-    public byte[] registrationSim(long regId) {
-        return call(Op.REGISTRATION_SIM, o -> o.i64(regId)).bytes();
+    public byte[] registrationSim(String senderId, long regId) {
+        return call(Op.REGISTRATION_SIM, o -> o.str(senderId).i64(regId)).bytes();
     }
 
     @Override
@@ -217,34 +229,52 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
     }
 
     @Override
-    public Platform.SlotState confirmSlot(String senderId, String msisdn, long serviceId) {
-        return state(call(Op.CONFIRM_SLOT_MSISDN, o -> o.str(senderId).str(msisdn).i64(serviceId)).str());
+    public Platform.SlotState confirmSlot(String senderId, String msisdn, long serviceId, byte[] confirmTag) {
+        return state(call(Op.CONFIRM_SLOT_MSISDN, o -> o.str(senderId).str(msisdn).i64(serviceId).bytes(confirmTag)).str());
     }
 
     @Override
-    public Platform.SlotState confirmSlot(String senderId, byte[] simId, long serviceId) {
-        return state(call(Op.CONFIRM_SLOT_SIM, o -> o.str(senderId).bytes(simId).i64(serviceId)).str());
+    public Platform.SlotState confirmSlot(String senderId, byte[] simId, long serviceId, byte[] confirmTag) {
+        return state(call(Op.CONFIRM_SLOT_SIM, o -> o.str(senderId).bytes(simId).i64(serviceId).bytes(confirmTag)).str());
     }
 
     @Override
-    public void rejectSlot(String senderId, String msisdn, long serviceId) {
-        call(Op.REJECT_SLOT_MSISDN, o -> o.str(senderId).str(msisdn).i64(serviceId));
+    public void rejectSlot(String senderId, String msisdn, long serviceId, byte[] tags) {
+        call(Op.REJECT_SLOT_MSISDN, o -> o.str(senderId).str(msisdn).i64(serviceId).bytes(tags));
     }
 
     @Override
-    public void rejectSlot(String senderId, byte[] simId, long serviceId) {
-        call(Op.REJECT_SLOT_SIM, o -> o.str(senderId).bytes(simId).i64(serviceId));
+    public void rejectSlot(String senderId, byte[] simId, long serviceId, byte[] tags) {
+        call(Op.REJECT_SLOT_SIM, o -> o.str(senderId).bytes(simId).i64(serviceId).bytes(tags));
     }
 
     @Override
-    public void confirmEndpointChange(String senderId, byte[] simId, long serviceId) {
-        call(Op.CONFIRM_ENDPOINT_CHANGE, o -> o.str(senderId).bytes(simId).i64(serviceId));
+    public Platform.Ticket prepareHandover(String senderId, byte[] simId, long serviceId) {
+        return ticket(call(Op.PREPARE_HANDOVER, o -> o.str(senderId).bytes(simId).i64(serviceId)));
+    }
+
+    @Override
+    public void confirmEndpointChange(String senderId, byte[] simId, long serviceId, byte[] movedTag) {
+        call(Op.CONFIRM_ENDPOINT_CHANGE, o -> o.str(senderId).bytes(simId).i64(serviceId).bytes(movedTag));
     }
 
     @Override
     public Platform.Ticket prepareOtp(String senderId, String msisdn, long serviceId) {
-        Codec.In in = call(Op.PREPARE_OTP, o -> o.str(senderId).str(msisdn).i64(serviceId));
+        return ticket(call(Op.PREPARE_OTP, o -> o.str(senderId).str(msisdn).i64(serviceId)));
+    }
+
+    @Override
+    public Platform.Ticket prepareUnlock(String senderId, String msisdn, long serviceId) {
+        return ticket(call(Op.PREPARE_UNLOCK, o -> o.str(senderId).str(msisdn).i64(serviceId)));
+    }
+
+    private static Platform.Ticket ticket(Codec.In in) {
         return new Platform.Ticket(in.i64(), in.bytes(), in.bytes());
+    }
+
+    @Override
+    public boolean ownsService(String senderId, long serviceId) {
+        return call(Op.OWNS_SERVICE, o -> o.str(senderId).i64(serviceId)).bool();
     }
 
     @Override
@@ -253,36 +283,13 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
     }
 
     @Override
-    public void sealPrepared(String senderId, long ticketId, byte[] body) {
-        call(Op.SEAL_PREPARED, o -> o.str(senderId).i64(ticketId).bytes(body));
+    public void revoke(String senderId, String msisdn, long serviceId, byte[] tag) {
+        call(Op.REVOKE, o -> o.str(senderId).str(msisdn).i64(serviceId).bytes(tag));
     }
 
     @Override
-    public void sendOtp(String senderId, String msisdn, long serviceId, Sop.OtpBody otp) {
-        otp.encode();                                    // validate here, before it travels
-        call(Op.SEND_OTP, o -> o.str(senderId).str(msisdn).i64(serviceId)
-                .str(otp.otp()).i32(otp.ttlSeconds()).i64(otp.amountPoisha()).str(otp.payee()).i64(otp.reference()));
-    }
-
-    @Override
-    public void revoke(String senderId, String msisdn, long serviceId) {
-        call(Op.REVOKE, o -> o.str(senderId).str(msisdn).i64(serviceId));
-    }
-
-    @Override
-    public Object[] unlockToSign(String senderId, String msisdn, long serviceId) {
-        Codec.In in = call(Op.UNLOCK_TO_SIGN, o -> o.str(senderId).str(msisdn).i64(serviceId));
-        return new Object[] {in.i64(), in.bytes()};
-    }
-
-    @Override
-    public void sendUnlock(String senderId, String msisdn, long serviceId, long counter, byte[] signature) {
-        call(Op.SEND_UNLOCK, o -> o.str(senderId).str(msisdn).i64(serviceId).i64(counter).bytes(signature));
-    }
-
-    @Override
-    public void sendInboxText(String from, String msisdn, String text) {
-        call(Op.SEND_INBOX_TEXT, o -> o.str(from).str(msisdn).str(text));
+    public void sendInboxText(String senderId, String msisdn, String text) {
+        call(Op.SEND_INBOX_TEXT, o -> o.str(senderId).str(msisdn).str(text));
     }
 
     @Override

@@ -1,5 +1,6 @@
 package bd.secureotp.cluster;
 
+import java.net.http.HttpClient;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -29,10 +30,15 @@ public interface WebhookResolver {
         }
     }
 
-    /** Fixed URLs per bank (from the node's command line). */
-    static WebhookResolver urls(Map<String, String> urlBySender) {
+    /**
+     * Fixed URLs per bank (from the node's command line).
+     *
+     * @param signer signs each event ({@link bd.secureotp.platform.PlatformKeys#signWebhook})
+     * @param http   the client to use ({@link PqTls#httpClient})
+     */
+    static WebhookResolver urls(Map<String, String> urlBySender, java.util.function.UnaryOperator<byte[]> signer, HttpClient http) {
         Map<String, Platform.Webhook> hooks = new ConcurrentHashMap<>();
-        urlBySender.forEach((s, u) -> hooks.put(s, new HttpWebhook(u)));
+        urlBySender.forEach((s, u) -> hooks.put(s, new HttpWebhook(u, signer, http)));
         return hooks::get;
     }
 }

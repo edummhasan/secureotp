@@ -15,6 +15,8 @@ public final class ScriptedUser implements HandsetUser {
     private final Deque<Object> answers = new ArrayDeque<>();
     private final List<String> screens = Collections.synchronizedList(new ArrayList<>());
     private final boolean echo;
+    private volatile String idleText;
+    private volatile int tones, lastSeconds;
 
     public ScriptedUser(boolean echo) {
         this.echo = echo;
@@ -69,6 +71,38 @@ public final class ScriptedUser implements HandsetUser {
     private void record(String s) {
         screens.add(s);
         if (echo) System.out.println("  [SIM screen] " + s.replace("\n", " / "));
+    }
+
+    /** The line on the idle screen, or null. */
+    public String idleText() {
+        return idleText;
+    }
+
+    /** How often the phone has sounded. */
+    public int tones() {
+        return tones;
+    }
+
+    /** Seconds the last text stays on screen; 0: until it is closed. */
+    public int lastSeconds() {
+        return lastSeconds;
+    }
+
+    @Override
+    public void idleText(String text) {
+        idleText = text;
+        if (echo) System.out.println("  [idle screen] " + (text == null ? "(nothing)" : text));
+    }
+
+    @Override
+    public synchronized void tone() {
+        tones++;
+    }
+
+    @Override
+    public void display(String text, int seconds) {
+        lastSeconds = seconds;
+        display(text);
     }
 
     @Override

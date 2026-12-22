@@ -140,7 +140,7 @@ public final class Tpdu {
     }
 
     // ------------------------------------------------------------------ MO
-    public record Submit(String destination, byte[] udh, byte[] payload) {
+    public record Submit(String destination, byte[] udh, byte[] payload, int dcs) {
         /** {ref, total, seq} of an 8-bit concatenation IE, or null. */
         public int[] concat() {
             for (int i = 0; i + 1 < udh.length; i += 2 + (udh[i + 1] & 0xFF)) {
@@ -150,19 +150,29 @@ public final class Tpdu {
         }
     }
 
+    /** SMS-SUBMIT with a text the customer typed in the phone's own Messages screen (GSM 7-bit). */
+    public static byte[] submitText7(String destination, String text) {
+        byte[] septets = Gsm7.toSeptets(text);
+        if (septets.length > 160) throw new IllegalArgumentException("text exceeds 160 characters");
+        return Hex.concat(new byte[] {0x01, 0}, encodeAddress(destination), new byte[] {0, 0, (byte) septets.length}, Gsm7.pack(septets));
+    }
+
     public static Submit parseSubmit(byte[] t) {
         int first = t[0] & 0xFF;
         if ((first & 0x03) != 1) throw new IllegalArgumentException("not an SMS-SUBMIT");
         Object[] a = decodeAddress(t, 2);
         int off = (int) a[1] + 2;
-        int udl = t[off] & 0xFF;
+        int dcs = t[off - 1] & 0xFF, udl = t[off] & 0xFF;
+        if (Gsm7.isDefaultAlphabet(dcs) && (first & 0x40) == 0) {   // a text the customer typed
+            return new Submit((String) a[0], new byte[0], Gsm7.unpack(Hex.slice(t, off + 1, t.length), udl), dcs);
+        }
         byte[] ud = Hex.slice(t, off + 1, off + 1 + udl);
         byte[] udh = new byte[0];
         if ((first & 0x40) != 0) {
             udh = Hex.slice(ud, 1, 1 + (ud[0] & 0xFF));
             ud = Hex.slice(ud, 1 + (ud[0] & 0xFF), ud.length);
         }
-        return new Submit((String) a[0], udh, ud);
+        return new Submit((String) a[0], udh, ud, dcs);
     }
 
     // ------------------------------------------------------------------ ENVELOPE

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import bd.secureotp.mockbank.DemoBank;
+import bd.secureotp.mockbank.UssdMenu;
 import bd.secureotp.platform.Platform;
 import bd.secureotp.protocol.Hex;
 import bd.secureotp.protocol.Sop;
@@ -111,19 +112,21 @@ class EndToEndTest {
 
     @Test
     void bankRejectsKeysSwappedByThePlatform() {
-        // The SIM's proof binds both public keys and needs the setup code: swapped keys fail the bank's check.
-        SotpCrypto.KeyPair sign = SotpCrypto.KeyPair.generate(), box = SotpCrypto.KeyPair.generate();
-        byte[] simId = Sop.simIdFromIccid("8988011234567890123");
-        byte[] psk = SotpCrypto.slotPsk(new byte[32], 1001, 1);
-        byte[] k = SotpCrypto.slotProofKey3(SotpCrypto.ecdh(box.d(), bank.publicKey()), psk, "123456");
-        byte[] tag = SotpCrypto.proof3(k, Sop.slotProofMessage(simId, 1001, 1, sign.pub(), box.pub()));
-        assertTrue(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123456", psk));
-        byte[] attackerBox = SotpCrypto.KeyPair.generate().pub();
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), attackerBox, tag, "123456", psk));
-        assertFalse(bank.checkSetupProof(simId, 1, SotpCrypto.KeyPair.generate().pub(), box.pub(), tag, "123456", psk));
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123457", psk));
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123456", SotpCrypto.slotPsk(new byte[32], 1001, 2)),
-                "hybrid: without the slot's pre-shared key the proof does not check");
+        // The SIM's proof covers its key message and needs the setup code: anything swapped on the way fails the bank's check.
+        byte[] simId = Sop.simIdFromIccid("8988011234567890123"), bankKem = SotpCrypto.kemPubOf(bank.publicKey());
+        byte[][] kem = SotpCrypto.encapsulate(bankKem, SotpCrypto.random(32), SotpCrypto.randomScalar());
+        byte[] k = SotpCrypto.bankKey(kem[0], simId, 1001, 1, bankKem, kem[1]);
+        byte[] tag = SotpCrypto.slotProof(k, "123456", simId, 1001, 1, kem[1], "4821", Sop.DEFAULT_POLICY);
+        assertArrayEquals(k, bank.openSetup(simId, 1, kem[1], tag, "123456", "4821", Sop.DEFAULT_POLICY));
+        byte[] attackers = SotpCrypto.encapsulate(bankKem, SotpCrypto.random(32), SotpCrypto.randomScalar())[1];
+        assertNull(bank.openSetup(simId, 1, attackers, tag, "123456", "4821", Sop.DEFAULT_POLICY), "another key message");
+        byte[] mixed = Hex.concat(Hex.slice(kem[1], 0, 1088), Hex.slice(attackers, 1088, 1152));
+        assertNull(bank.openSetup(simId, 1, mixed, tag, "123456", "4821", Sop.DEFAULT_POLICY), "half of it swapped");
+        assertNull(bank.openSetup(simId, 1, new byte[kem[1].length], tag, "123456", "4821", Sop.DEFAULT_POLICY), "not a point of the curve");
+        assertNull(bank.openSetup(simId, 1, kem[1], tag, "123457", "4821", Sop.DEFAULT_POLICY), "another setup code");
+        assertNull(bank.openSetup(simId, 2, kem[1], tag, "123456", "4821", Sop.DEFAULT_POLICY), "another key version");
+        assertNull(bank.openSetup(simId, 1, kem[1], tag, "123456", "0193", Sop.DEFAULT_POLICY), "the SIM showed another account");
+        assertNull(bank.openSetup(simId, 1, kem[1], tag, "123456", "4821", 0), "the SIM was told another permission");
     }
 
     @Test
@@ -161,5 +164,72 @@ class EndToEndTest {
         assertFalse(bank.verifyEnteredOtp(9006, "000000"));
         lab.advance(120);
         assertEquals(0, sub.card().state(0)[4], "wiped 5 minutes after arrival");
+    }
+
+    // ------------------------------------------------------------------ the other ways to start (JOURNEYS.md R2, R5, R6)
+    /** The customer types the code the bank gives them in its own way. */
+    private void bankGivesTheCode() {
+        AtomicReference<String> code = new AtomicReference<>();
+        bank.serveCustomerRequests((account, c, newSim) -> {
+            assertEquals(ACCOUNT, account);
+            code.set(c);
+        });
+        user.typeWhenKnown(code::get).type(PIN).type(PIN);
+    }
+
+    @Test
+    void customerAsksFromTheSimMenu() {
+        user.choose("Add a bank").choose("Demo Bank");
+        bankGivesTheCode();
+        sub.handset().openSimMenu();
+        await("the bank is ready", () -> user.lastScreen().equals("Demo Bank is ready. Codes from Demo Bank will now come here."));
+        assertTrue(user.screens().stream().anyMatch(s -> s.startsWith("Request sent to Demo Bank.")));
+        assertEquals("482615".length(), showCode(9001, 0, "").length());
+    }
+
+    @Test
+    void customerAsksWithAnOrdinarySms() {
+        bankGivesTheCode();
+        sub.handset().sendText(LabNetwork.SHORT_CODE, "secureotp demobank");
+        await("the bank is ready", () -> "Demo Bank is ready. Codes from Demo Bank will now come here.".equals(user.lastScreen()));
+        int screens = user.screens().size();
+        sub.handset().sendText(LabNetwork.SHORT_CODE, "REG DEMOBANK");
+        await("asked again for nothing", () -> bank.log().contains("setup.request_already_on " + ACCOUNT));
+        assertEquals(screens, user.screens().size());
+    }
+
+    @Test
+    void strangersCannotUseTheRequestToPesterACustomer() {
+        AtomicReference<Integer> given = new AtomicReference<>(0);
+        bank.serveCustomerRequests((account, c, newSim) -> given.updateAndGet(n -> n + 1));
+        for (int i = 0; i < 20; i++) sub.handset().sendText(LabNetwork.SHORT_CODE, "SECUREOTP DEMOBANK");
+        for (String odd : new String[] {"SECUREOTP", "SECUREOTP NOBANK", "HELLO DEMOBANK", "SECUREOTP !!!"}) sub.handset().sendText(LabNetwork.SHORT_CODE, odd);
+        await("requests passed on", () -> given.get() == 3);
+        long asked = lab.platform.audit().stream().filter(l -> l.startsWith("registration.requested")).count();
+        assertEquals(3, asked, "three in an hour");
+        assertEquals(Platform.SlotState.WAITING_PROOF, lab.platform.slotState(MSISDN, 1001), "and nothing is set up by asking");
+    }
+
+    @Test
+    void sharedShortCodeLeadsToTheBanksOwnSignIn() {
+        UssdMenu menu = UssdMenu.shared(lab.platform, java.util.List.of(new UssdMenu.Bank(bank, (m, p) -> m.equals(MSISDN) && p.equals("9753"))));
+        UssdMenu.Session wrong = menu.dial(MSISDN, UssdMenu.Language.EN);
+        wrong.press("1");
+        assertEquals("Cancelled. Nothing was changed.", wrong.press("0000"));
+        assertTrue(wrong.ended());
+
+        UssdMenu.Session s = menu.dial(MSISDN, UssdMenu.Language.EN);
+        assertEquals("SecureOTP\nChoose your bank or wallet:\n1 Demo Bank", s.screen());
+        assertEquals("Demo Bank: enter your Demo Bank USSD PIN to continue", s.press("1"));
+        assertEquals("SecureOTP will show Demo Bank codes for account ending 4821 privately on this phone.\n1 Continue\n2 Cancel", s.press("9753"));
+        user.typeWhenKnown(() -> s.ended() ? s.screen().substring(17, 24).replace(" ", "") : null).type(PIN).type(PIN);
+        assertTrue(s.press("1").startsWith("Your setup code: "));
+        assertTrue(s.ended());
+        await("the bank is ready", () -> "Demo Bank is ready. Codes from Demo Bank will now come here.".equals(user.lastScreen()));
+
+        UssdMenu.Session own = UssdMenu.ofBank(lab.platform, bank).dial(MSISDN, UssdMenu.Language.BN);
+        assertTrue(own.screen().contains("৭ SecureOTP চালু করুন"));
+        assertTrue(own.press("7").contains("অ্যাকাউন্ট শেষ ৪৮২১"));
+        assertEquals("অ্যাকাউন্ট শেষ ৪৮২১-এর জন্য SecureOTP আগে থেকেই চালু।", own.press("1"));
     }
 }

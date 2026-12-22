@@ -6,12 +6,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
+import bd.secureotp.issuer.CardIssuer;
 import bd.secureotp.mockbank.DemoBank;
-import bd.secureotp.platform.Hsm;
 import bd.secureotp.platform.Platform;
+import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.platform.SmppGateway;
-import bd.secureotp.platform.SoftHsm;
 import bd.secureotp.protocol.Sop;
+import bd.secureotp.protocol.SotpCrypto;
 import bd.secureotp.smppsim.Handset;
 import bd.secureotp.smppsim.HandsetUser;
 import bd.secureotp.smppsim.Smsc;
@@ -21,7 +22,7 @@ import bd.secureotp.smppsim.SmppSmscServer;
  * Tier 1 lab on one machine: platform -> SMPP -> lab SMSC -> virtual handset -> applet in jCardSim, and back.
  * Every component talks the real interface it will talk in the field (SMPP 3.4, SMS-DELIVER TPDUs, ENVELOPE,
  * proactive commands), so each can be swapped for the real thing: OsmoMSC for the SMSC, a PC/SC test SIM for
- * jCardSim, SoftHSM2 (Pkcs11Hsm) for the SoftHsm.
+ * jCardSim.
  */
 public final class LabNetwork implements AutoCloseable {
     public static final String SHORT_CODE = "16999";
@@ -31,25 +32,32 @@ public final class LabNetwork implements AutoCloseable {
     public final SmppSmscServer smscServer;
     public final SmppGateway gateway;
     public final Platform platform;
+    /** The card vendor's system: not part of the platform, and given the banks' keys by the banks themselves. */
+    public final CardIssuer issuer;
+    private final List<DemoBank> banks = new ArrayList<>();                // in catalog order
     private final List<Handset> handsets = new ArrayList<>();
 
     public LabNetwork() throws Exception {
-        this(new SoftHsm());
+        this(false);
     }
 
-    public LabNetwork(Hsm hsm) throws Exception {
+    /** @param extensible SIMs whose issuer can add banks later (an option; normally the list on a SIM never changes) */
+    public LabNetwork(boolean extensible) throws Exception {
         int port;
         try (ServerSocket s = new ServerSocket(0)) {
             port = s.getLocalPort();
         }
         smscServer = new SmppSmscServer(smsc, port, "sotp", "labpass");
         gateway = new SmppGateway("127.0.0.1", port, "sotp", "labpass");
-        platform = new Platform(hsm, gateway, clock, SHORT_CODE);
+        platform = new Platform(PlatformKeys.random(), gateway, clock, SHORT_CODE);
+        issuer = extensible ? new CardIssuer(SotpCrypto.random(48), platform.rootPublicKey()) : new CardIssuer(platform.rootPublicKey());
     }
 
     public DemoBank addBank(String senderId, String name, long serviceId) {
         DemoBank b = new DemoBank(senderId, name, serviceId, clock);
+        issuer.trustBank(b.name, b.signingPublicKey());
         b.join(platform);
+        banks.add(b);
         return b;
     }
 
@@ -62,7 +70,7 @@ public final class LabNetwork implements AutoCloseable {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
         SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : Cards.virtual(), simId,
-                platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
+                issuer.personalise(simId, cat[0], cat[1], platform.entrySignatures()), SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         smsc.attach(h);
         platform.provisionSim(msisdn, simId);
@@ -76,6 +84,12 @@ public final class LabNetwork implements AutoCloseable {
      */
     public Subscriber swapSim(String msisdn, String newIccid, HandsetUser user) {
         return addSubscriber(msisdn, newIccid, user);
+    }
+
+    /** The card issuer tells a SIM in use about a bank that joined later or has a new key (extensible SIMs only); the platform only carries it. */
+    public void sendCatalogEntry(String msisdn, DemoBank b) {
+        platform.sendCatalogEntry(msisdn, issuer.entryFor(platform.currentSim(msisdn), banks.indexOf(b), b.catalogEntry(), b.entrySignature()));
+        smsc.drain();
     }
 
     public record Subscriber(String msisdn, SimCard card, Handset handset) {}

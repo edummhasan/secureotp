@@ -34,6 +34,10 @@ import org.jsmpp.session.ServerMessageReceiverListener;
 import org.jsmpp.session.Session;
 import org.jsmpp.session.SubmitMultiResult;
 import org.jsmpp.session.SubmitSmResult;
+import org.jsmpp.session.connection.Connection;
+import org.jsmpp.session.connection.ServerConnection;
+import org.jsmpp.session.connection.ServerConnectionFactory;
+import org.jsmpp.session.connection.socket.SocketConnection;
 import org.jsmpp.util.MessageId;
 
 import bd.secureotp.protocol.Hex;
@@ -54,15 +58,63 @@ public final class SmppSmscServer implements AutoCloseable {
     private volatile boolean running = true;
 
     public SmppSmscServer(Smsc smsc, int port, String systemId, String password) throws IOException {
+        this(smsc, port, systemId, password, null);
+    }
+
+    /** @param tls the server's certificate and key, or null for plain TCP */
+    public SmppSmscServer(Smsc smsc, int port, String systemId, String password, javax.net.ssl.SSLContext tls) throws IOException {
         this.smsc = smsc;
         this.systemId = systemId;
         this.password = password;
-        this.listener = new SMPPServerSessionListener(port);
+        this.listener = tls == null ? new SMPPServerSessionListener(port) : new SMPPServerSessionListener(port, new TlsPort(tls));
         this.listener.setMessageReceiverListener(new Receiver());
         smsc.onMo(this::deliverMo);
         acceptor = new Thread(this::acceptLoop, "smpp-acceptor");
         acceptor.setDaemon(true);
         acceptor.start();
+    }
+
+    private record TlsPort(javax.net.ssl.SSLContext tls) implements ServerConnectionFactory {
+        @Override
+        public ServerConnection listen(int port) throws IOException {
+            return listen(port, 0, 0);
+        }
+
+        @Override
+        public ServerConnection listen(int port, int timeout) throws IOException {
+            return listen(port, timeout, 0);
+        }
+
+        @Override
+        public ServerConnection listen(int port, int timeout, int backlog) throws IOException {
+            java.net.ServerSocket s = tls.getServerSocketFactory().createServerSocket(port, backlog);
+            s.setSoTimeout(timeout);
+            return overTls(s);
+        }
+    }
+
+    private static ServerConnection overTls(java.net.ServerSocket s) {
+        return new ServerConnection() {
+            @Override
+            public Connection accept() throws IOException {
+                return new SocketConnection(s.accept());
+            }
+
+            @Override
+            public int getSoTimeout() throws IOException {
+                return s.getSoTimeout();
+            }
+
+            @Override
+            public void setSoTimeout(int ms) throws IOException {
+                s.setSoTimeout(ms);
+            }
+
+            @Override
+            public void close() throws IOException {
+                s.close();
+            }
+        };
     }
 
     public int port() {
@@ -175,9 +227,14 @@ public final class SmppSmscServer implements AutoCloseable {
     @Override
     public void close() throws IOException {
         running = false;
+        listener.close();                                  // first, so that nobody comes back while we hang up
         for (SMPPServerSession s : sessions) {
             if (s.getSessionState() != SessionState.CLOSED) s.unbindAndClose();
         }
-        listener.close();
+        try {
+            acceptor.join(5_000);                          // the port is free only when nobody waits on it any more
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

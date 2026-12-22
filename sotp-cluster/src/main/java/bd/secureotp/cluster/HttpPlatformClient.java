@@ -16,7 +16,6 @@ import java.util.UUID;
 
 import bd.secureotp.platform.Platform;
 import bd.secureotp.platform.PlatformApi;
-import bd.secureotp.protocol.Sop;
 
 /**
  * A bank's side of the HTTPS/JSON bank API ({@link BankApiServer}), as a {@link PlatformApi}. It shows what a bank
@@ -37,10 +36,11 @@ public final class HttpPlatformClient implements PlatformApi {
      * @param operator the operator's own connection for onboarding calls, or null
      */
     public HttpPlatformClient(String baseUrl, String apiKey, PlatformApi operator) {
-        this(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build(), baseUrl, apiKey, operator);
+        this(PqTls.httpClient(null), baseUrl, apiKey, operator);
     }
 
     public HttpPlatformClient(HttpClient http, String baseUrl, String apiKey, PlatformApi operator) {
+        PlainText.requireTls(URI.create(baseUrl), "the bank API (the API key travels over it)");
         this.http = http;
         this.base = URI.create(baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl);
         this.apiKey = apiKey;
@@ -118,9 +118,19 @@ public final class HttpPlatformClient implements PlatformApi {
     // ------------------------------------------------------------------ operator calls
 
     @Override
-    public void registerSender(String senderId, String displayName, byte[] institutionPub, List<Long> serviceIds,
+    public void registerSender(String senderId, String displayName, byte[] institutionPub, byte[] entrySignature, List<Long> serviceIds,
                                Platform.Webhook webhook) {
-        operator().registerSender(senderId, displayName, institutionPub, serviceIds, webhook);
+        operator().registerSender(senderId, displayName, institutionPub, entrySignature, serviceIds, webhook);
+    }
+
+    @Override
+    public List<byte[]> entrySignatures() {
+        return operator().entrySignatures();
+    }
+
+    @Override
+    public void sendCatalogEntry(String msisdn, byte[] message) {
+        operator().sendCatalogEntry(msisdn, message);
     }
 
     @Override
@@ -139,13 +149,13 @@ public final class HttpPlatformClient implements PlatformApi {
     }
 
     @Override
-    public byte[] personalisationPsk(byte[] simId) {
-        return operator().personalisationPsk(simId);
+    public byte[] currentSim(String msisdn) {
+        return operator().currentSim(msisdn);
     }
 
     @Override
-    public byte[] currentSim(String msisdn) {
-        return operator().currentSim(msisdn);
+    public boolean ownsService(String senderId, long serviceId) {
+        return operator().ownsService(senderId, serviceId);
     }
 
     @Override
@@ -154,6 +164,11 @@ public final class HttpPlatformClient implements PlatformApi {
     }
 
     // ------------------------------------------------------------------ bank calls (senderId comes from the API key)
+
+    @Override
+    public void rekeySender(String senderId, byte[] institutionPub, byte[] entrySignature) {
+        call("PUT", "/v1/keys", body("publicKey", b64(institutionPub), "entrySignature", b64(entrySignature)));
+    }
 
     @Override
     public void setWordingMode(String senderId, Platform.WordingMode mode) {
@@ -177,13 +192,13 @@ public final class HttpPlatformClient implements PlatformApi {
     }
 
     @Override
-    public byte[] activationToSign(long regId, String hint, int policy) {
+    public byte[] activationToSign(String senderId, long regId, String hint, int policy) {
         return unb64(call("POST", "/v1/registrations/" + regId + "/activation-message", body("hint", hint, "policy", (long) policy))
                 .get("message"));
     }
 
     @Override
-    public byte[] registrationSim(long regId) {
+    public byte[] registrationSim(String senderId, long regId) {
         return unb64(call("GET", "/v1/registrations/" + regId, null).get("simId"));
     }
 
@@ -193,34 +208,49 @@ public final class HttpPlatformClient implements PlatformApi {
     }
 
     @Override
-    public Platform.SlotState confirmSlot(String senderId, String msisdn, long serviceId) {
-        return state(call("POST", "/v1/slots/confirm", body("serviceId", serviceId, "msisdn", msisdn)).get("state"));
+    public Platform.SlotState confirmSlot(String senderId, String msisdn, long serviceId, byte[] confirmTag) {
+        return state(call("POST", "/v1/slots/confirm", body("serviceId", serviceId, "msisdn", msisdn, "confirmTag", b64(confirmTag))).get("state"));
     }
 
     @Override
-    public Platform.SlotState confirmSlot(String senderId, byte[] simId, long serviceId) {
-        return state(call("POST", "/v1/slots/confirm", body("serviceId", serviceId, "simId", b64(simId))).get("state"));
+    public Platform.SlotState confirmSlot(String senderId, byte[] simId, long serviceId, byte[] confirmTag) {
+        return state(call("POST", "/v1/slots/confirm", body("serviceId", serviceId, "simId", b64(simId), "confirmTag", b64(confirmTag))).get("state"));
     }
 
     @Override
-    public void rejectSlot(String senderId, String msisdn, long serviceId) {
-        call("POST", "/v1/slots/reject", body("serviceId", serviceId, "msisdn", msisdn));
+    public void rejectSlot(String senderId, String msisdn, long serviceId, byte[] tags) {
+        call("POST", "/v1/slots/reject", body("serviceId", serviceId, "msisdn", msisdn, "tags", b64(tags)));
     }
 
     @Override
-    public void rejectSlot(String senderId, byte[] simId, long serviceId) {
-        call("POST", "/v1/slots/reject", body("serviceId", serviceId, "simId", b64(simId)));
+    public void rejectSlot(String senderId, byte[] simId, long serviceId, byte[] tags) {
+        call("POST", "/v1/slots/reject", body("serviceId", serviceId, "simId", b64(simId), "tags", b64(tags)));
     }
 
     @Override
-    public void confirmEndpointChange(String senderId, byte[] simId, long serviceId) {
-        call("POST", "/v1/slots/endpoint-change", body("serviceId", serviceId, "simId", b64(simId)));
+    public Platform.Ticket prepareHandover(String senderId, byte[] simId, long serviceId) {
+        return ticket(call("POST", "/v1/handover/prepare", body("serviceId", serviceId, "simId", b64(simId))));
+    }
+
+    @Override
+    public void confirmEndpointChange(String senderId, byte[] simId, long serviceId, byte[] movedTag) {
+        Map<String, Object> b = body("serviceId", serviceId, "simId", b64(simId));
+        if (movedTag != null) b.put("movedTag", b64(movedTag));
+        call("POST", "/v1/slots/endpoint-change", b);
     }
 
     @Override
     public Platform.Ticket prepareOtp(String senderId, String msisdn, long serviceId) {
-        Map<String, Object> r = call("POST", "/v1/otp/prepare", body("serviceId", serviceId, "msisdn", msisdn));
-        return new Platform.Ticket((Long) r.get("ticketId"), unb64(r.get("header")), unb64(r.get("boxPub")));
+        return ticket(call("POST", "/v1/otp/prepare", body("serviceId", serviceId, "msisdn", msisdn)));
+    }
+
+    @Override
+    public Platform.Ticket prepareUnlock(String senderId, String msisdn, long serviceId) {
+        return ticket(call("POST", "/v1/unlock/prepare", body("serviceId", serviceId, "msisdn", msisdn)));
+    }
+
+    private static Platform.Ticket ticket(Map<String, Object> r) {
+        return new Platform.Ticket((Long) r.get("ticketId"), unb64(r.get("header")), unb64(r.get("keyHash")));
     }
 
     @Override
@@ -229,36 +259,13 @@ public final class HttpPlatformClient implements PlatformApi {
     }
 
     @Override
-    public void sealPrepared(String senderId, long ticketId, byte[] body) {
-        call("POST", "/v1/otp/seal", body("ticketId", ticketId, "body", b64(body)));
+    public void revoke(String senderId, String msisdn, long serviceId, byte[] tag) {
+        call("POST", "/v1/slots/revoke", body("serviceId", serviceId, "msisdn", msisdn, "tag", b64(tag)));
     }
 
     @Override
-    public void sendOtp(String senderId, String msisdn, long serviceId, Sop.OtpBody otp) {
-        call("POST", "/v1/otp/send", body("serviceId", serviceId, "msisdn", msisdn, "otp", otp.otp(),
-                "ttlSeconds", (long) otp.ttlSeconds(), "amountPoisha", otp.amountPoisha(), "payee", otp.payee(),
-                "reference", otp.reference()));
-    }
-
-    @Override
-    public void revoke(String senderId, String msisdn, long serviceId) {
-        call("POST", "/v1/slots/revoke", body("serviceId", serviceId, "msisdn", msisdn));
-    }
-
-    @Override
-    public Object[] unlockToSign(String senderId, String msisdn, long serviceId) {
-        Map<String, Object> r = call("POST", "/v1/unlock/prepare", body("serviceId", serviceId, "msisdn", msisdn));
-        return new Object[] {r.get("counter"), unb64(r.get("message"))};
-    }
-
-    @Override
-    public void sendUnlock(String senderId, String msisdn, long serviceId, long counter, byte[] signature) {
-        call("POST", "/v1/unlock/send", body("serviceId", serviceId, "msisdn", msisdn, "counter", counter, "signature", b64(signature)));
-    }
-
-    @Override
-    public void sendInboxText(String from, String msisdn, String text) {
-        call("POST", "/v1/inbox", body("from", from, "msisdn", msisdn, "text", text));
+    public void sendInboxText(String senderId, String msisdn, String text) {
+        call("POST", "/v1/inbox", body("msisdn", msisdn, "text", text));
     }
 
     @Override

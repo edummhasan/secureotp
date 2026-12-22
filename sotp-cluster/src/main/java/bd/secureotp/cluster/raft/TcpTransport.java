@@ -4,6 +4,7 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -17,11 +18,17 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+
+import bd.secureotp.cluster.NodeAccess;
+import bd.secureotp.cluster.PlainText;
+import bd.secureotp.cluster.PqTls;
 
 /**
  * Request/response over TCP with plain JDK sockets.
@@ -30,10 +37,15 @@ import javax.net.ssl.SSLServerSocket;
  * many requests at once (multiplexed by correlation id), so a slow reply never blocks a heartbeat. Each connection
  * has one reader thread; writes are serialised on the connection. A broken connection fails its pending requests
  * at once and is re-opened on the next send. Optional mutual TLS: pass an SSLContext whose key manager holds the
- * node's certificate and whose trust manager holds the cluster CA.
+ * node's certificate and whose trust manager holds the cluster CA ({@link PqTls}: hybrid post-quantum key exchange). The role in
+ * the peer's certificate decides what it may send ({@link NodeAccess}); without TLS (loopback, lab) nothing is checked.
  */
 public final class TcpTransport implements Transport {
+    private static final java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(TcpTransport.class.getName());
     private static final int MAX_FRAME = 32 * 1024 * 1024;
+    /** Connections one node accepts at a time; a cluster and its clients need far fewer. */
+    private static final int MAX_INBOUND = 256;
+    private static final int HANDSHAKE_MS = 5_000;
 
     private final String self;
     private final Map<String, InetSocketAddress> addresses = new ConcurrentHashMap<>();
@@ -44,6 +56,7 @@ public final class TcpTransport implements Transport {
         t.setDaemon(true);
         return t;
     });
+    private final AtomicInteger inbound = new AtomicInteger();
     private final AtomicLong correlation = new AtomicLong();
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile ServerSocket server;
@@ -51,7 +64,7 @@ public final class TcpTransport implements Transport {
     /**
      * @param self      this node's id (its listening address is addresses.get(self)); null for a client that only sends
      * @param addresses every node's address
-     * @param tls       mutual TLS context, or null for plain TCP (lab only)
+     * @param tls       mutual TLS context, or null for plain TCP (loopback or lab only, see {@link PlainText})
      */
     public TcpTransport(String self, Map<String, InetSocketAddress> addresses, SSLContext tls) {
         this.self = self;
@@ -63,6 +76,7 @@ public final class TcpTransport implements Transport {
     public void serve(Function<RaftMessage, CompletableFuture<RaftMessage>> handler) {
         InetSocketAddress at = addresses.get(self);
         if (at == null) throw new IllegalStateException("no address for " + self);
+        if (tls == null) PlainText.require(at, "the node port (whoever reaches it can run any platform call)");
         long end = System.nanoTime() + 5_000_000_000L;
         while (true) {
             try {
@@ -132,21 +146,39 @@ public final class TcpTransport implements Transport {
                 if (!closed.get()) sleepQuietly(50);
                 continue;
             }
-            threads.execute(() -> serveConnection(s, handler));
+            if (inbound.incrementAndGet() > MAX_INBOUND) {
+                inbound.decrementAndGet();
+                closeQuietly(s);
+                continue;
+            }
+            threads.execute(() -> {
+                try {
+                    serveConnection(s, handler);
+                } finally {
+                    inbound.decrementAndGet();
+                }
+            });
         }
     }
 
     private void serveConnection(Socket s, Function<RaftMessage, CompletableFuture<RaftMessage>> handler) {
         try (s) {
             s.setTcpNoDelay(true);
+            NodeAccess peer = null;
+            if (s instanceof SSLSocket ssl) {                     // prove who you are before anything is read, and soon
+                s.setSoTimeout(HANDSHAKE_MS);
+                ssl.startHandshake();
+                s.setSoTimeout(0);
+                peer = role(ssl);
+            }
             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
             while (!closed.get()) {
                 int len = in.readInt();
                 if (len < 8 || len > MAX_FRAME) throw new IOException("bad frame length " + len);
                 long id = in.readLong();
-                byte[] body = new byte[len - 8];
-                in.readFully(body);
+                byte[] body = in.readNBytes(len - 8);          // grows as data arrives, not up front
+                if (body.length != len - 8) throw new EOFException();
                 RaftMessage request;
                 try {
                     request = Wire.decode(body);
@@ -155,6 +187,7 @@ public final class TcpTransport implements Transport {
                 }
                 CompletableFuture<RaftMessage> f;
                 try {
+                    if (peer != null) peer.check(request);
                     f = handler.apply(request);
                 } catch (RuntimeException e) {
                     f = CompletableFuture.completedFuture(RaftMessage.ClientReply.error(e));
@@ -166,7 +199,13 @@ public final class TcpTransport implements Transport {
             }
         } catch (IOException e) {
             // peer went away
+        } catch (SecurityException e) {
+            LOG.warning("refused " + s.getRemoteSocketAddress() + ": " + e.getMessage());
         }
+    }
+
+    private static NodeAccess role(SSLSocket s) throws IOException {
+        return NodeAccess.of((java.security.cert.X509Certificate) s.getSession().getPeerCertificates()[0]);
     }
 
     private static void writeFrame(DataOutputStream out, long id, byte[] body) {
@@ -220,9 +259,15 @@ public final class TcpTransport implements Transport {
             try {
                 s.connect(at, (int) Math.max(100, Math.min(timeout.toMillis(), 2000)));
                 s.setTcpNoDelay(true);
-            } catch (IOException e) {
+                if (s instanceof SSLSocket ssl) {
+                    s.setSoTimeout(HANDSHAKE_MS);
+                    ssl.startHandshake();
+                    s.setSoTimeout(0);
+                    if (!role(ssl).isNode(nodeId)) throw new IOException("the server at " + at + " is not node " + nodeId);
+                }
+            } catch (IOException | SecurityException e) {
                 s.close();
-                throw e;
+                throw e instanceof IOException io ? io : new IOException(e.getMessage(), e);
             }
             Connection fresh = new Connection(nodeId, s);
             connections.put(nodeId, fresh);
@@ -240,6 +285,13 @@ public final class TcpTransport implements Transport {
         }
         for (Connection c : connections.values()) c.fail(new SocketException("transport closed"));
         threads.shutdownNow();
+    }
+
+    private static void closeQuietly(Socket s) {
+        try {
+            s.close();
+        } catch (IOException ignored) {
+        }
     }
 
     private static void sleepQuietly(long ms) {
@@ -271,8 +323,8 @@ public final class TcpTransport implements Transport {
                     int len = in.readInt();
                     if (len < 8 || len > MAX_FRAME) throw new IOException("bad frame length " + len);
                     long id = in.readLong();
-                    byte[] body = new byte[len - 8];
-                    in.readFully(body);
+                    byte[] body = in.readNBytes(len - 8);          // grows as data arrives, not up front
+                    if (body.length != len - 8) throw new EOFException();
                     CompletableFuture<RaftMessage> f = pending.remove(id);
                     if (f != null) {
                         try {

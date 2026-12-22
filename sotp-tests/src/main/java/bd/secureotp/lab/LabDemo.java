@@ -45,7 +45,7 @@ public final class LabDemo {
             System.out.println("  [SIM] codes held: " + sub.card().state(0)[4]);
 
             System.out.println("\n== What the SMSC carried (" + lab.smsc.trafficSeen().size() + " messages) never contains the code "
-                    + otp + ", the amount text or the payee: they are sealed to the SIM's own key.");
+                    + otp + ", the amount text or the payee: they are sealed with a key only the bank and the SIM have.");
             System.out.println("== Platform audit: " + lab.platform.audit());
         }
     }

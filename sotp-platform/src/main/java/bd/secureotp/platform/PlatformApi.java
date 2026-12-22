@@ -2,8 +2,6 @@ package bd.secureotp.platform;
 
 import java.util.List;
 
-import bd.secureotp.protocol.Sop;
-
 /**
  * What banks, the operator and the lab call on the SecureOTP platform.
  *
@@ -14,8 +12,15 @@ import bd.secureotp.protocol.Sop;
  */
 public interface PlatformApi {
     // ------------------------------------------------------------------ banks and catalog
-    void registerSender(String senderId, String displayName, byte[] institutionPub, List<Long> serviceIds,
+    /** @param entrySignature the bank's ML-DSA-65 signature over its catalog entry (Sop.entrySigningMessage) */
+    void registerSender(String senderId, String displayName, byte[] institutionPub, byte[] entrySignature, List<Long> serviceIds,
                         Platform.Webhook webhook);
+
+    /**
+     * The bank has a new setup key (its ML-DSA-65 key stays). SIMs made from now on have it in their list of banks. Older ones get it
+     * only if their issuer can change that list: {@link #sendCatalogEntry}.
+     */
+    void rekeySender(String senderId, byte[] institutionPub, byte[] entrySignature);
 
     void setWordingMode(String senderId, Platform.WordingMode mode);
 
@@ -23,54 +28,56 @@ public interface PlatformApi {
 
     byte[][] signedCatalog();
 
+    /** Each bank's own signature over its entry, in catalog order, for the card issuer to check. */
+    List<byte[]> entrySignatures();
+
     byte[] rootPublicKey();
 
     // ------------------------------------------------------------------ operator
     void provisionSim(String msisdn, byte[] simId);
 
-    byte[] personalisationPsk(byte[] simId);
-
     byte[] currentSim(String msisdn);
+
+    /** Passes on the card issuer's CATALOG_ENTRY message for the SIM now serving this number. Only SIMs made for it accept one. */
+    void sendCatalogEntry(String msisdn, byte[] message);
 
     // ------------------------------------------------------------------ setup
     long startRegistration(String senderId, String msisdn, long serviceId);
 
     long startRegistration(String senderId, String msisdn, long serviceId, String accountRef);
 
-    byte[] activationToSign(long regId, String hint, int policy);
+    byte[] activationToSign(String senderId, long regId, String hint, int policy);
 
-    byte[] registrationSim(long regId);
+    byte[] registrationSim(String senderId, long regId);
 
     void institutionConfirm(String senderId, long regId, byte[] signature, String hint, int policy);
 
-    Platform.SlotState confirmSlot(String senderId, String msisdn, long serviceId);
+    Platform.SlotState confirmSlot(String senderId, String msisdn, long serviceId, byte[] confirmTag);
 
-    Platform.SlotState confirmSlot(String senderId, byte[] simId, long serviceId);
+    Platform.SlotState confirmSlot(String senderId, byte[] simId, long serviceId, byte[] confirmTag);
 
-    void rejectSlot(String senderId, String msisdn, long serviceId);
+    void rejectSlot(String senderId, String msisdn, long serviceId, byte[] tags);
 
-    void rejectSlot(String senderId, byte[] simId, long serviceId);
+    void rejectSlot(String senderId, byte[] simId, long serviceId, byte[] tags);
 
-    void confirmEndpointChange(String senderId, byte[] simId, long serviceId);
+    Platform.Ticket prepareHandover(String senderId, byte[] simId, long serviceId);
+
+    void confirmEndpointChange(String senderId, byte[] simId, long serviceId, byte[] movedTag);
 
     // ------------------------------------------------------------------ codes and slot management
     Platform.Ticket prepareOtp(String senderId, String msisdn, long serviceId);
 
     void deliverPrepared(String senderId, long ticketId, byte[] message);
 
-    void sealPrepared(String senderId, long ticketId, byte[] body);
+    void revoke(String senderId, String msisdn, long serviceId, byte[] tag);
 
-    void sendOtp(String senderId, String msisdn, long serviceId, Sop.OtpBody otp);
+    Platform.Ticket prepareUnlock(String senderId, String msisdn, long serviceId);
 
-    void revoke(String senderId, String msisdn, long serviceId);
-
-    Object[] unlockToSign(String senderId, String msisdn, long serviceId);
-
-    void sendUnlock(String senderId, String msisdn, long serviceId, long counter, byte[] signature);
-
-    void sendInboxText(String from, String msisdn, String text);
+    void sendInboxText(String senderId, String msisdn, String text);
 
     // ------------------------------------------------------------------ queries
+    boolean ownsService(String senderId, long serviceId);
+
     Platform.SlotState slotState(String msisdn, long serviceId);
 
     Platform.SlotState slotState(byte[] simId, long serviceId);
