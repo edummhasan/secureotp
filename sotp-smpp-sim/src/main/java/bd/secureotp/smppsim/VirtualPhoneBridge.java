@@ -31,6 +31,8 @@ import bd.secureotp.protocol.Hex;
  * exactly what the SIM sent.
  */
 public final class VirtualPhoneBridge implements AutoCloseable {
+    private static final int MO_TRIES = 8;
+
     private final Socket socket;
     private final OutputStream out;
     private final Thread reader;
@@ -90,23 +92,24 @@ public final class VirtualPhoneBridge implements AutoCloseable {
 
     /**
      * Queues one SMS-SUBMIT TPDU to go over the air exactly as given, and returns at once (the SIM's TERMINAL
-     * RESPONSE does not wait for the network either). Up to 3 tries if the network refuses it.
+     * RESPONSE does not wait for the network either). A real phone keeps an SMS until its radio connection is free; this one refuses it
+     * instead, so the bridge tries again, waiting longer each time.
      */
     public void sendSubmit(byte[] submitTpdu) {
         String cmd = "sms-tpdu 1 " + Hex.encode(submitTpdu);
         moWorker.submit(() -> {
-            for (int attempt = 1; attempt <= 3; attempt++) {
+            for (int attempt = 1; attempt <= MO_TRIES; attempt++) {
                 moResults.clear();
                 command(cmd);
                 Boolean ok;
                 try {
                     ok = moResults.poll(30, TimeUnit.SECONDS);
-                    Thread.sleep(1500);     // let the radio connection close before the next MO, as a phone does
+                    Thread.sleep(Math.min(1500L * attempt, 6000));     // let the radio connection close before the next MO, as a phone does
                 } catch (InterruptedException e) {
                     return;
                 }
                 if (Boolean.TRUE.equals(ok)) return;
-                System.err.println("MO SMS " + (ok == null ? "got no answer" : "failed") + ", try " + attempt + " of 3");
+                System.err.println("MO SMS " + (ok == null ? "got no answer" : "failed") + ", try " + attempt + " of " + MO_TRIES);
             }
         });
     }

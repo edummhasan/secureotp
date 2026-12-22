@@ -87,7 +87,7 @@ reassembled, about 2.8 s from the bank's request to the code on the SIM screen.
   passes class 2 / PID 7F to the SIM and shows STK screens is tier 3 (real phones, shielded box, BTRC approval).
 - The OTA layer is the lab one (SPI 00 00). An operator's OTA platform adds KIc/KID security.
 - The virtual phone cannot start an MO SMS while a connection is still open; the bridge retries after the
-  network's answer ("MO SMS failed, try 1 of 3" in the output is that, not an error). Real phones queue.
+  network's answer ("MO SMS failed, try 1 of 8" in the output is that, not an error). Real phones queue.
 - Two cells, no handover between them, no load. It is a compatibility check, not a capacity test.
 
 ## B. Card probe (before you buy cards in quantity)
