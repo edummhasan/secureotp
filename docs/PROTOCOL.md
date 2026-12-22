@@ -169,7 +169,8 @@ it with the platform's pinned key (`WebhookSignature`) and ignores a repeated ev
 ## 8. On the SIM
 
 256 records and 4 spare ones, of 44 bytes: `sid(4) status(1) ver(1) counter(4) policy(1) name_idx(1) bank_key(32)`, encrypted with AES-256 under a key
-from the card secret, with a fresh keystream for every write. Codes are held in RAM only, at most 16, and are wiped 5 minutes
+from the card secret, with a fresh keystream
+for every write of every record (AES of `index(2) || write count(4) || block(1) || 00*9`). Codes are held in RAM only, at most 16, and are wiped 5 minutes
 (10 by choice) after they arrive.
 
 **The screens are those of v0.5.1, word for word, in English and Bangla** (`sotp-applet/screens/en.txt` and `bn.txt`; `ScreenTexts` turns them into

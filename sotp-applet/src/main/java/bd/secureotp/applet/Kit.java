@@ -155,16 +155,16 @@ final class Kit {
 
     // ------------------------------------------------------------------ record table
     /**
-     * Keystream for one write of one record: AES-256(storage key, index(1) || write count(4) || block(1) || zeros).
+     * Keystream for one write of one record: AES-256(storage key, index(2) || write count(4) || block(1) || zeros).
      * The write count (at wc[wcOff]) grows with every write, so no two writes share a keystream.
      */
     void tableKeystream(short index, byte[] wc, short wcOff, byte[] out, short outOff, short blocks) {
         ecb.init(storageKey, Cipher.MODE_ENCRYPT);
         for (short b = 0; b < blocks; b++) {
             Util.arrayFillNonAtomic(t, (short) 0, (short) 16, (byte) 0);
-            t[0] = (byte) index;
-            Util.arrayCopyNonAtomic(wc, wcOff, t, (short) 1, (short) 4);
-            t[5] = (byte) b;
+            Util.setShort(t, (short) 0, index);                     // two bytes: there are more than 256 records
+            Util.arrayCopyNonAtomic(wc, wcOff, t, (short) 2, (short) 4);
+            t[6] = (byte) b;
             ecb.doFinal(t, (short) 0, (short) 16, out, (short) (outOff + (short) (b << 4)));
         }
         Util.arrayFillNonAtomic(t, (short) 0, (short) 16, (byte) 0);

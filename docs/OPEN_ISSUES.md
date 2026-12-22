@@ -54,6 +54,7 @@
 | 37 | The guard saw one payment at a time and missed slow theft | Partly closed: daily theft is noticed (87% on made-up data), weekly theft mostly not | SECURITY_PQ_AI 3; `SlowTheftWatchTest` |
 | 38 | Anyone who may send SIM-data SMS could show a false setup question, now that no platform key marks the real ones | Limited to 3 in a row; it gives no code and no key. **For the operator agreement:** accept SIM-data SMS to the applet from the platform only | SECURITY_PQ_AI 5; `InsiderTest` |
 | 39 | The Java version lacked parts of v0.5.1: Bangla, alert styles, time on screen, code format, "Add a bank" in the SIM menu, the SMS keyword, the shared USSD code | Built, with the texts of v0.5.1 word for word | PROTOCOL 7, 8; `AppletTest`, `ScreenTextsTest`, `EndToEndTest` |
+| 40 | The 4 spare records added in 3.1 shared a keystream with slots 0 to 3 when both had been written equally often, so someone who read the SIM's stored memory could combine two records. Found while building the P-384 edition | Closed: the record number is two bytes in the keystream. No key or message on the network was affected | PROTOCOL 8; `RecordKeystreamTest` |
 
 ## Cannot be settled on paper (gates with pass criteria)
 

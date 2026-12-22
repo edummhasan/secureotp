@@ -73,6 +73,9 @@ jobs:
         run: SOTP_VGSM=1 mvn -B install -Dtest=VirtualGsmTest -Dsurefire.failIfNoSpecifiedTests=false
       - name: Journeys over the network with the SIM Toolkit applet
         run: SOTP_VGSM=1 mvn -B test -pl sotp-tests -Dtest=VirtualGsmTest -Dsotp.card=uicc
+      - name: What the network said about the messages from the phones
+        if: failure()
+        run: sed 's/\x1b\[[0-9;]*m//g' /tmp/vgsm/msc.log | grep -E 'DSMPP|DMSC|CAUSE|ERROR' | tail -300
       - name: Network logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
