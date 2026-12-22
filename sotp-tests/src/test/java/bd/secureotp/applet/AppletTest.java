@@ -14,7 +14,7 @@ import bd.secureotp.protocol.SotpCrypto;
 /**
  * The real applet in jCardSim, driven through a virtual handset exactly like a phone drives a SIM (ENVELOPE, FETCH,
  * TERMINAL RESPONSE). The bank and platform side is the host code (BouncyCastle), so every check here is two
- * independent implementations of protocol 3.0 agreeing.
+ * independent implementations of protocol 3.1 agreeing.
  */
 class AppletTest {
     static final byte[] SIM_ID = Hex.decode("0102030405060708");
@@ -23,8 +23,7 @@ class AppletTest {
     static final long TS = 1796540400L;
     static final SotpCrypto.BankKeys BANK = SotpCrypto.BankKeys.generate(), WALLET = SotpCrypto.BankKeys.generate();
     static final String CODE = "48213977";
-    static final byte[] SIM_PSK = SotpCrypto.sha256("lab SIM key".getBytes());
-    static final byte[] PSK = SotpCrypto.slotPsk(SIM_PSK, SID, VER), PLATFORM_KEY = SotpCrypto.platformKey(SIM_PSK, SID, VER);
+    static final int CT_END = 11 + SotpCrypto.KEM_CT_LEN, PROOF_END = CT_END + 32;
     static final Sop.Address TO = new Sop.Address(SIM_ID, SID, VER);
 
     LabCard card;
@@ -33,7 +32,7 @@ class AppletTest {
 
     @BeforeEach
     void setUp() {
-        card = new LabCard("+8801711000001", SIM_ID, SIM_PSK, List.of(entry("Demo Bank", BANK), entry("Demo Wallet", WALLET)));
+        card = new LabCard("+8801711000001", SIM_ID, List.of(entry("Demo Bank", BANK), entry("Demo Wallet", WALLET)));
     }
 
     // ------------------------------------------------------------------ helpers
@@ -42,13 +41,11 @@ class AppletTest {
     }
 
     static byte[] activate(int nameIdx, long sid, int slot, long counter, String hint) {
-        return Sop.withMac(SotpCrypto.slotPsk(SIM_PSK, sid, VER), SIM_ID, Sop.plain(new Sop.Header(Sop.ACTIVATE_SLOT, slot, counter, TS, sid, VER),
-                Sop.activateBody(nameIdx, hint, Sop.DEFAULT_POLICY)));
+        return Sop.plain(new Sop.Header(Sop.ACTIVATE_SLOT, slot, counter, TS, sid, VER), Sop.activateBody(nameIdx, hint, Sop.DEFAULT_POLICY));
     }
 
     static byte[] keyPart(SotpCrypto.BankKeys bank, int nameIdx, long sid, int slot, int part) {
-        return Sop.withMac(SotpCrypto.slotPsk(SIM_PSK, sid, VER), SIM_ID, Sop.plain(new Sop.Header(Sop.BANK_KEY, slot, 1, TS),
-                Sop.bankKeyBody(sid, VER, nameIdx, part, bank.kem().pub())));
+        return Sop.plain(new Sop.Header(Sop.BANK_KEY, slot, 1, TS), Sop.bankKeyBody(sid, VER, nameIdx, part, bank.kem().pub()));
     }
 
     void deliverKey(SotpCrypto.BankKeys bank, int nameIdx, long sid, int slot) {
@@ -57,16 +54,18 @@ class AppletTest {
 
     /** What the bank does with a SLOT_PROOF: the key it shares with this SIM. */
     static byte[] bankKeyFrom(byte[] proof, SotpCrypto.BankKeys bank, long sid) {
-        byte[] ct = Hex.slice(proof, 11, 1099);
-        return SotpCrypto.bankKey(bank.kem().decapsulate(ct), SotpCrypto.slotPsk(SIM_PSK, sid, VER), SIM_ID, sid, VER, bank.kem().pub(), ct);
+        byte[] ct = Hex.slice(proof, 11, CT_END);
+        return SotpCrypto.bankKey(bank.kem().decapsulate(ct), SIM_ID, sid, VER, bank.kem().pub(), ct);
     }
 
-    static byte[] notice(long counter, int type, byte[] body) {
-        return Sop.seal(PLATFORM_KEY, TO, new Sop.Header(type, SLOT, counter, TS + counter), body);
+    /** The bank's word on a setup under this key: SLOT_STATUS, or REVOKE_SLOT. */
+    static byte[] notice(byte[] key, long counter, int status) {
+        byte[] tag = status <= Sop.ST_WAITING_OLD ? SotpCrypto.confirmTag(key, SIM_ID, SID, VER) : SotpCrypto.noticeTag(key, SIM_ID, SID, VER, status);
+        return Sop.plain(new Sop.Header(status == Sop.REVOKE_SLOT ? Sop.REVOKE_SLOT : Sop.SLOT_STATUS, SLOT, counter, TS + counter), Sop.statusBody(status, tag));
     }
 
     byte[] ready(long counter) {
-        return notice(counter, Sop.SLOT_STATUS, Hex.concat(new byte[] {Sop.ST_READY}, SotpCrypto.confirmTag(bankKey, SIM_ID, SID, VER)));
+        return notice(bankKey, counter, Sop.ST_READY);
     }
 
     byte[] otp(long counter, String code, long poisha, String payee) {
@@ -104,12 +103,10 @@ class AppletTest {
         assertEquals("Setup sent. Waiting for Demo Bank to confirm. You can close this screen.", s.get(3));
 
         byte[] proof = card.takeMo().get(0);
-        assertEquals(Sop.SLOT_PROOF_LEN + 16, proof.length);
+        assertEquals(Sop.SLOT_PROOF_LEN, proof.length);
         assertArrayEquals(Hex.decode("030203" + "00000028" + "6b1507f0"), Hex.slice(proof, 0, 11));
         byte[] k = bankKeyFrom(proof, BANK, SID);
-        assertArrayEquals(SotpCrypto.slotProof(k, CODE, SIM_ID, SID, VER, Hex.slice(proof, 11, 1099)), Hex.slice(proof, 1099, 1131), "setup proof");
-        assertNotNull(Sop.checkMac(PSK, SIM_ID, proof), "MO MAC under the slot's key");
-        assertNull(Sop.checkMac(SotpCrypto.slotPsk(SIM_PSK, SID, 2), SIM_ID, proof));
+        assertArrayEquals(SotpCrypto.slotProof(k, CODE, SIM_ID, SID, VER, Hex.slice(proof, 11, CT_END)), Hex.slice(proof, CT_END, PROOF_END), "setup proof");
         LabCard.State st = card.state(SLOT);
         assertEquals(1, st.status(), "pending until the bank confirms");
         assertTrue(st.pinSet());
@@ -132,8 +129,8 @@ class AppletTest {
         card.deliver(activate(0, SID, SLOT, 40, "4821"));
         byte[] proof = card.takeMo().get(0);
         byte[] k = bankKeyFrom(proof, BANK, SID);
-        assertFalse(java.util.Arrays.equals(SotpCrypto.slotProof(k, CODE, SIM_ID, SID, VER, Hex.slice(proof, 11, 1099)), Hex.slice(proof, 1099, 1131)));
-        card.deliver(notice(41, Sop.SLOT_STATUS, new byte[] {Sop.ST_FAILED}));
+        assertFalse(java.util.Arrays.equals(SotpCrypto.slotProof(k, CODE, SIM_ID, SID, VER, Hex.slice(proof, 11, CT_END)), Hex.slice(proof, CT_END, PROOF_END)));
+        card.deliver(notice(k, 41, Sop.ST_FAILED));
         assertEquals("The setup code did not match. Nothing was added. Ask Demo Bank for a new code.", card.user.lastScreen());
         assertEquals(4, card.state(SLOT).status(), "revoked");
     }
@@ -151,13 +148,35 @@ class AppletTest {
         assertEquals(1, card.takeMo().size());
     }
 
+    /** Replaces the card by one whose issuer can extend its list of banks, and returns the issuer's key for it. */
+    byte[] extensible() {
+        byte[] key = SotpCrypto.issuerKey(new byte[48], SIM_ID);
+        card = new LabCard("+8801711000001", SIM_ID, List.of(entry("Demo Bank", BANK), entry("Demo Wallet", WALLET)), key);
+        return key;
+    }
+
+    @Test
+    void theListOfBanksOnAnOrdinarySimNeverChanges() {
+        SotpCrypto.BankKeys other = SotpCrypto.BankKeys.generate();
+        for (byte[] key : new byte[][] {new byte[32], SotpCrypto.issuerKey(new byte[48], SIM_ID)}) {
+            card.deliver(entryMessage(key, 9, 0, entry("Demo Bank", other)));
+            card.deliver(entryMessage(key, 10, 2, entry("Late Bank", other)));
+        }
+        card.user.type(CODE);
+        deliverKey(other, 0, SID, SLOT);
+        card.deliver(activate(0, SID, SLOT, 40, ""));
+        deliverKey(other, 2, 3003, 5);
+        card.deliver(activate(2, 3003, 5, 1, ""));
+        assertTrue(card.user.screens().isEmpty());
+    }
+
     byte[] entryMessage(byte[] key, long counter, int idx, Sop.CatalogEntry e) {
         return Sop.catalogEntryMessage(key, SIM_ID, counter, TS, idx, e);
     }
 
     @Test
     void theIssuerAddsABankToASimInUse() {
-        byte[] issuer = SotpCrypto.issuerKey(LabCard.ISSUER_MASTER, SIM_ID);
+        byte[] issuer = extensible();
         SotpCrypto.BankKeys late = SotpCrypto.BankKeys.generate();
         setUpBank();
         byte[] add = entryMessage(issuer, 5, 2, entry("Late Bank", late));
@@ -175,7 +194,7 @@ class AppletTest {
 
     @Test
     void theIssuerGivesABankANewKey() {
-        byte[] issuer = SotpCrypto.issuerKey(LabCard.ISSUER_MASTER, SIM_ID);
+        byte[] issuer = extensible();
         SotpCrypto.BankKeys next = SotpCrypto.BankKeys.generate();
         setUpBank();
         byte[] m = entryMessage(issuer, 5, 0, entry("Demo Bank", next));
@@ -196,11 +215,11 @@ class AppletTest {
 
     @Test
     void nobodyButTheIssuerChangesTheCatalog() {
+        byte[] issuer = extensible();
         SotpCrypto.BankKeys attacker = SotpCrypto.BankKeys.generate();
-        for (byte[] key : new byte[][] {SIM_PSK, PSK, PLATFORM_KEY, new byte[32], SotpCrypto.issuerKey(LabCard.ISSUER_MASTER, new byte[8])}) {
+        for (byte[] key : new byte[][] {new byte[32], SotpCrypto.issuerKey(new byte[48], new byte[8])}) {
             card.deliver(entryMessage(key, 9, 0, entry("Demo Bank", attacker)));
         }
-        byte[] issuer = SotpCrypto.issuerKey(LabCard.ISSUER_MASTER, SIM_ID);
         card.deliver(entryMessage(issuer, 10, 0, entry("Demo Bamk", attacker)));        // a bank's name never changes
         card.deliver(entryMessage(issuer, 11, 9, entry("Far Bank", attacker)));         // no gaps
         card.user.type(CODE);
@@ -217,26 +236,12 @@ class AppletTest {
         java.util.ArrayList<Sop.CatalogEntry> all = new java.util.ArrayList<>();
         for (int i = 0; i < 255; i++) all.add(new Sop.CatalogEntry(String.format("Bank No. %03d", i), new byte[32]));
         all.add(entry("Demo Bank", BANK));
-        card = new LabCard("+8801711000005", SIM_ID, SIM_PSK, all);
+        card = new LabCard("+8801711000005", SIM_ID, all);
         card.user.type(CODE).type("1234").type("1234");
         deliverKey(BANK, 255, SID, SLOT);
         card.deliver(activate(255, SID, SLOT, 40, "4821"));
         assertEquals(1, card.takeMo().size());
         assertTrue(card.user.screens().get(0).startsWith("Set up SecureOTP for Demo Bank"));
-    }
-
-    @Test
-    void setupMessagesWithoutThePlatformMacAreIgnored() {
-        card.user.type(CODE);
-        deliverKey(BANK, 0, SID, SLOT);
-        byte[] m = activate(0, SID, SLOT, 40, "4821");
-        m[m.length - 1] ^= 1;
-        card.deliver(m);
-        assertTrue(card.user.screens().isEmpty());
-        LabCard other = new LabCard("+8801711000002", SIM_ID, SotpCrypto.sha256("other".getBytes()), List.of(entry("Demo Bank", BANK)));
-        other.deliver(activate(0, SID, SLOT, 40, "4821"));
-        for (int i = 0; i < 4; i++) other.deliver(keyPart(BANK, 0, SID, SLOT, i));
-        assertTrue(other.user.screens().isEmpty(), "messages for another SIM's key");
     }
 
     @Test
@@ -246,10 +251,85 @@ class AppletTest {
         card.deliver(activate(0, SID, SLOT, 40, "4821"));
         card.takeMo();
         int n = card.user.screens().size();
-        card.deliver(notice(41, Sop.SLOT_STATUS, new byte[] {Sop.ST_READY}));                               // platform alone
-        card.deliver(notice(42, Sop.SLOT_STATUS, Hex.concat(new byte[] {Sop.ST_READY}, new byte[16])));
+        for (int status = 0; status <= 8; status++) card.deliver(notice(new byte[32], 41 + status, status));
         assertEquals(n, card.user.screens().size());
         assertEquals(1, card.state(SLOT).status(), "still pending");
+    }
+
+    /** Whoever can send messages to the SIM, the platform included. */
+    @Test
+    void nobodyButTheBankRemovesMovesOrBlocksIt() {
+        setUpBank();
+        int n = card.user.screens().size();
+        byte[] other = SotpCrypto.random(32);
+        for (int status : new int[] {Sop.ST_BLOCKED, Sop.ST_FAILED, Sop.ST_MOVED, Sop.REVOKE_SLOT}) card.deliver(notice(other, 50, status));
+        card.deliver(Sop.plain(new Sop.Header(Sop.REVOKE_SLOT, SLOT, 51, TS), Sop.statusBody(Sop.REVOKE_SLOT, SotpCrypto.confirmTag(bankKey, SIM_ID, SID, VER))));
+        card.deliver(Sop.plain(new Sop.Header(Sop.SLOT_STATUS, SLOT, 51, TS), Sop.statusBody(Sop.REVOKE_SLOT, SotpCrypto.noticeTag(bankKey, SIM_ID, SID, VER, Sop.REVOKE_SLOT))));
+        card.deliver(ready(52));                                       // a repeat of a true one says nothing new
+        assertEquals(n, card.user.screens().size());
+        assertEquals(2, card.state(SLOT).status());
+        card.deliver(notice(bankKey, 53, Sop.ST_MOVED));
+        assertEquals(4, card.state(SLOT).status());
+    }
+
+    @Test
+    void aFalseSetupDoesNotDisturbAWorkingBank() {
+        setUpBank();
+        card.user.type(CODE);                                          // the customer is even talked into answering it
+        card.deliver(activate(0, SID, SLOT, 0xFFFFFFF0L, "4821"));
+        assertEquals(1, card.takeMo().size());
+        assertEquals(2, card.state(SLOT).status(), "the bank stays");
+        assertEquals(40, card.state(SLOT).counter(), "and so does its counter");
+        card.user.choose("Show code").type("1234");
+        card.deliver(otp(50, "482615", 0, ""));
+        assertTrue(card.user.lastScreen().startsWith("482 615"));
+        // a true setup afterwards replaces the key once the bank has accepted it
+        card.user.type(CODE);
+        card.deliver(activate(0, SID, SLOT, 60, "4821"));
+        byte[] old = bankKey, neu = bankKeyFrom(card.takeMo().get(0), BANK, SID);
+        card.user.choose("Show code").type("1234");
+        card.deliver(otp(61, "111222", 0, ""));
+        assertTrue(card.user.lastScreen().startsWith("111 222"), "the old key until then");
+        bankKey = neu;
+        card.deliver(ready(62));
+        int n = card.user.screens().size();
+        bankKey = old;
+        card.deliver(otp(63, "333444", 0, ""));
+        assertEquals(n, card.user.screens().size(), "the old key is gone");
+        bankKey = neu;
+        card.user.choose("Show code").type("1234");
+        card.deliver(otp(64, "555666", 0, ""));
+        assertTrue(card.user.lastScreen().startsWith("555 666"));
+    }
+
+    @Test
+    void aRejectedSetupLeavesTheWorkingKey() {
+        setUpBank();
+        card.user.type(CODE);
+        card.deliver(activate(0, SID, SLOT, 60, "4821"));
+        card.deliver(notice(bankKeyFrom(card.takeMo().get(0), BANK, SID), 61, Sop.ST_FAILED));
+        assertTrue(card.user.lastScreen().startsWith("The setup code did not match."));
+        assertEquals(2, card.state(SLOT).status());
+        card.user.choose("Show code").type("1234");
+        card.deliver(otp(62, "482615", 0, ""));
+        assertTrue(card.user.lastScreen().startsWith("482 615"));
+    }
+
+    @Test
+    void afterThreeUnansweredSetupQuestionsTheCustomerHasToAsk() {
+        deliverKey(BANK, 0, SID, SLOT);
+        for (int i = 0; i < 10; i++) card.deliver(activate(0, SID, SLOT, 40 + i, "4821"));         // nobody answers
+        assertEquals(3, card.user.screens().size(), card.user.screens().toString());
+        card.user.cancel().type(CODE).type("1234").type("1234");       // opens the SIM menu and leaves it: the waiting setup is shown
+        card.handset.openSimMenu();
+        byte[] proof = card.takeMo().get(0);
+        bankKey = bankKeyFrom(proof, BANK, SID);
+        card.deliver(ready(60));
+        assertEquals("Demo Bank is ready. Codes from Demo Bank will now come here.", card.user.lastScreen());
+        int n = card.user.screens().size();
+        deliverKey(WALLET, 1, 2002, 4);
+        card.deliver(activate(1, 2002, 4, 1, ""));
+        assertTrue(card.user.screens().size() > n, "a setup the bank accepted starts the count again");
     }
 
     @Test
@@ -273,7 +353,7 @@ class AppletTest {
         card.user.type(CODE);
         card.deliver(activate(0, SID, SLOT, 60, "4821"));
         byte[] second = card.takeMo().get(0);
-        assertFalse(java.util.Arrays.equals(Hex.slice(first, 11, 1099), Hex.slice(second, 11, 1099)));
+        assertFalse(java.util.Arrays.equals(Hex.slice(first, 11, CT_END), Hex.slice(second, 11, CT_END)));
         assertFalse(java.util.Arrays.equals(k1, bankKeyFrom(second, BANK, SID)));
     }
 
@@ -377,10 +457,10 @@ class AppletTest {
     }
 
     @Test
-    void unlockFromThePlatformIsRefused() {
+    void unlockFromAnyoneButTheBankIsRefused() {
         setUpBank();
         card.user.type("5678").type("5678");
-        card.deliver(notice(51, Sop.UNLOCK, new byte[] {1}));
+        card.deliver(Sop.seal(SotpCrypto.random(32), TO, new Sop.Header(Sop.UNLOCK, SLOT, 51, TS), new byte[] {1}));
         assertNotEquals("PIN changed.", card.user.lastScreen());
         assertEquals(2, card.user.pendingAnswers());
     }
@@ -438,8 +518,7 @@ class AppletTest {
         card.user.choose("I didn't request this");
         card.deliver(otp(42, "004817", 0, "ABC Store"));
         assertEquals("Reported to Demo Bank. Do not share any code.", card.user.lastScreen());
-        byte[] r = Sop.checkMac(PSK, SIM_ID, card.takeMo().get(0));
-        assertNotNull(r, "MO MAC under the slot's pre-shared key");
+        byte[] r = card.takeMo().get(0);
         assertEquals(Sop.FRAUD_REPORT_LEN, r.length);
         assertEquals(1, r[11]);
         assertEquals(7001, Hex.readU32(r, 12));
@@ -452,7 +531,7 @@ class AppletTest {
         setUpBank();
         card.user.choose("Later");
         card.deliver(otp(50, "482615", 0, ""));
-        card.deliver(notice(51, Sop.REVOKE_SLOT, new byte[] {1}));
+        card.deliver(notice(bankKey, 51, Sop.REVOKE_SLOT));
         assertEquals("Demo Bank was removed from SecureOTP.", card.user.lastScreen());
         assertEquals(4, card.state(SLOT).status());
         assertEquals(0, card.state(SLOT).codesHeld());
@@ -460,26 +539,27 @@ class AppletTest {
 
     // ------------------------------------------------------------------ who can do what
     @Test
-    void thePlatformsKeyCannotShowACode() {
+    void aForgedCodeIsNotShown() {
         setUpBank();
         int before = card.user.screens().size();
         byte[] body = Sop.otpPlaintext(new Sop.OtpBody("482615", 180, 0, "", 1), null);
-        for (byte[] k : new byte[][] {PLATFORM_KEY, PSK, SIM_PSK}) {
+        for (byte[] k : new byte[][] {new byte[32], SotpCrypto.sha256(SIM_ID), SotpCrypto.random(32)}) {
             card.deliver(Sop.seal(k, TO, new Sop.Header(Sop.OTP_DELIVER, SLOT, 50, TS), body));
         }
         assertEquals(before, card.user.screens().size(), "nothing shown");
         assertEquals(0, card.state(SLOT).codesHeld());
-        assertEquals(41, card.state(SLOT).counter(), "counter not advanced by forged messages");
+        assertEquals(40, card.state(SLOT).counter(), "counter not advanced by forged messages");
     }
 
     @Test
-    void breakingMlKemAloneOpensNothing() {
-        // An attacker who has the ML-KEM secret (a future break, or the bank's stolen key) but not this SIM's key.
-        byte[] proof = setUpBank(), ct = Hex.slice(proof, 11, 1099);
-        byte[] guess = SotpCrypto.bankKey(BANK.kem().decapsulate(ct), new byte[32], SIM_ID, SID, VER, BANK.kem().pub(), ct);
-        byte[] m = otp(50, "482615", 0, "");
-        assertNull(Sop.open(guess, TO, m));
-        assertNotNull(Sop.open(bankKey, TO, m));
+    void breakingOneOfTheTwoLocksOpensNothing() {
+        byte[] ct = Hex.slice(setUpBank(), 11, CT_END), both = BANK.kem().decapsulate(ct), m = otp(50, "482615", 0, "");
+        for (int broken = 0; broken < 2; broken++) {                   // 0: ML-KEM is broken, 1: P-256 is broken
+            byte[] known = new byte[64];
+            System.arraycopy(both, broken * 32, known, broken * 32, 32);
+            assertNull(Sop.open(SotpCrypto.bankKey(known, SIM_ID, SID, VER, BANK.kem().pub(), ct), TO, m));
+        }
+        assertNotNull(Sop.open(SotpCrypto.bankKey(both, SIM_ID, SID, VER, BANK.kem().pub(), ct), TO, m));
     }
 
     @Test
@@ -493,11 +573,11 @@ class AppletTest {
     }
 
     @Test
-    void aCatalogNotMadeForThisSimIsRefused() {
-        assertThrows(IllegalStateException.class, () -> new LabCard("+8801711000004", SIM_ID, SIM_PSK, List.of()) {
+    void aCatalogThatArrivedDamagedIsRefused() {
+        assertThrows(IllegalStateException.class, () -> new LabCard("+8801711000004", SIM_ID, List.of()) {
             @Override
-            byte[] catalogMac(byte[] psk, byte[] cat) {
-                return SotpCrypto.catalogMac(SotpCrypto.sha256(psk), cat);
+            byte[] catalogHash(byte[] cat) {
+                return new byte[32];
             }
         });
     }

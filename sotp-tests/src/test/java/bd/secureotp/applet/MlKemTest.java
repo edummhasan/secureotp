@@ -24,15 +24,16 @@ class MlKemTest {
 
     @Test
     void sameCiphertextAndSecretAsBouncyCastle() {
+        byte[] ec = SotpCrypto.randomScalar();
         for (int i = 0; i < 20; i++) {
-            SotpCrypto.KemKeyPair k = SotpCrypto.KemKeyPair.of(Hex.concat(SotpCrypto.sha384(new byte[] {(byte) i}), new byte[16]));
-            byte[] m = SotpCrypto.sha256(new byte[] {1, (byte) i});
-            byte[][] want = SotpCrypto.encapsulate(k.pub(), m);
+            SotpCrypto.KemKeyPair k = SotpCrypto.KemKeyPair.of(Hex.concat(SotpCrypto.sha384(new byte[] {(byte) i}), new byte[16], ec));
+            byte[] ec2 = SotpCrypto.randomScalar(), m = SotpCrypto.sha256(new byte[] {1, (byte) i});
+            byte[][] want = SotpCrypto.encapsulate(k.pub(), m, ec2);                   // ML-KEM first, P-256 after it
             byte[] ct = new byte[1088], ss = new byte[32];
             assertTrue(kem.encapsulate(k.pub(), (short) 0, m, (short) 0, ct, (short) 0, ss, (short) 0));
-            assertArrayEquals(want[1], ct, "ciphertext " + i);
-            assertArrayEquals(want[0], ss, "secret " + i);
-            assertArrayEquals(ss, k.decapsulate(ct));
+            assertArrayEquals(Hex.slice(want[1], 0, 1088), ct, "ciphertext " + i);
+            assertArrayEquals(Hex.slice(want[0], 0, 32), ss, "secret " + i);
+            assertArrayEquals(want[0], k.decapsulate(want[1]));
         }
     }
 

@@ -11,7 +11,7 @@ enum Op {
     REKEY_SENDER(6), ENTRY_SIGNATURES(7), PROVISION_SIM(10), CURRENT_SIM(12), OWNS_SERVICE(13), SEND_CATALOG_ENTRY(14),
     START_REGISTRATION(20), ACTIVATION_TO_SIGN(21), REGISTRATION_SIM(22), INSTITUTION_CONFIRM(23),
     CONFIRM_SLOT_MSISDN(24), CONFIRM_SLOT_SIM(25), REJECT_SLOT_MSISDN(26), REJECT_SLOT_SIM(27), CONFIRM_ENDPOINT_CHANGE(28),
-    PREPARE_OTP(30), DELIVER_PREPARED(31), REVOKE(34), SEND_INBOX_TEXT(37), PREPARE_UNLOCK(38),
+    PREPARE_OTP(30), DELIVER_PREPARED(31), REVOKE(34), SEND_INBOX_TEXT(37), PREPARE_UNLOCK(38), PREPARE_HANDOVER(39),
     SLOT_STATE_MSISDN(40), SLOT_STATE_SIM(41), AUDIT(42),
     /** An MO segment from the SMSC, received by any node. */
     MO(50),
@@ -26,7 +26,7 @@ enum Op {
 
     /** Calls that send codes or messages to a SIM, which a per-bank rate limit applies to. */
     boolean rateLimited() {
-        return this == PREPARE_OTP || this == PREPARE_UNLOCK || this == SEND_INBOX_TEXT || this == START_REGISTRATION;
+        return this == PREPARE_OTP || this == PREPARE_UNLOCK || this == PREPARE_HANDOVER || this == SEND_INBOX_TEXT || this == START_REGISTRATION;
     }
 
     /** Pure reads: answered by the leader with ReadIndex, without a log entry. */

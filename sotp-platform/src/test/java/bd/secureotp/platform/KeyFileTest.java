@@ -19,15 +19,15 @@ class KeyFileTest {
     void theSameKeysOnEveryNodeAndNoneWithoutThePassphrase(@TempDir Path dir) throws Exception {
         Path f = dir.resolve("platform.key");
         KeyFile.create(f, PASS);
-        Hsm one = KeyFile.open(f, PASS), two = KeyFile.open(Files.copy(f, dir.resolve("copy")), PASS);
+        PlatformKeys one = KeyFile.open(f, PASS), two = KeyFile.open(Files.copy(f, dir.resolve("copy")), PASS);
         assertArrayEquals(one.rootPublicKey(), two.rootPublicKey());
-        byte[] psk = one.simPsk(new byte[8]);
-        assertArrayEquals(psk, two.simPsk(new byte[8]));
-        assertFalse(Hex.encode(Files.readAllBytes(f)).contains(Hex.encode(psk)));
+        byte[] log = one.storageKey();
+        assertArrayEquals(log, two.storageKey());
+        assertFalse(Hex.encode(Files.readAllBytes(f)).contains(Hex.encode(log)));
         assertThrows(IOException.class, () -> KeyFile.open(f, "correct horse batterz".toCharArray()));
         assertThrows(IllegalArgumentException.class, () -> KeyFile.create(dir.resolve("weak"), "short".toCharArray()));
         assertThrows(IOException.class, () -> KeyFile.create(f, PASS), "never overwritten");
-        assertArrayEquals(psk, KeyFile.open(f, PASS).simPsk(new byte[8]));
+        assertArrayEquals(log, KeyFile.open(f, PASS).storageKey());
     }
 
     @Test

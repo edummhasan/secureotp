@@ -22,13 +22,9 @@ import bd.secureotp.cluster.raft.RaftConfig;
 import bd.secureotp.cluster.raft.TcpTransport;
 import bd.secureotp.issuer.CardIssuer;
 import bd.secureotp.mockbank.DemoBank;
-import bd.secureotp.platform.HsmKeys;
-import bd.secureotp.platform.KeyService;
-import bd.secureotp.platform.KeyServiceClient;
+import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.platform.SmppGateway;
-import bd.secureotp.platform.SoftHsm;
 import bd.secureotp.protocol.Sop;
-import bd.secureotp.protocol.SotpCrypto;
 import bd.secureotp.smppsim.Handset;
 import bd.secureotp.smppsim.HandsetUser;
 import bd.secureotp.smppsim.Smsc;
@@ -57,8 +53,6 @@ public final class ClusterLab implements AutoCloseable {
     private final byte[] logKey = new byte[32];
     private final Map<String, InetSocketAddress> addresses = new LinkedHashMap<>();
     private final Map<String, ClusterNode> nodes = new ConcurrentHashMap<>();
-    private final Map<String, KeyService> keyServices = new ConcurrentHashMap<>();
-    private final Map<String, KeyServiceClient> keyClients = new ConcurrentHashMap<>();
     private final Map<String, SmppGateway> gateways = new ConcurrentHashMap<>();
     private final WebhookResolver.Directory webhooks = new WebhookResolver.Directory();
     private final List<Handset> handsets = new ArrayList<>();
@@ -85,7 +79,7 @@ public final class ClusterLab implements AutoCloseable {
         for (String id : addresses.keySet()) startNode(id);
         platform = new ClusterClient(new TcpTransport(null, addresses, null), List.copyOf(addresses.keySet()), webhooks);
         awaitLeader();
-        issuer = new CardIssuer(SotpCrypto.random(48), platform.rootPublicKey());
+        issuer = new CardIssuer(platform.rootPublicKey());
     }
 
     private static int freePort() throws Exception {
@@ -96,10 +90,7 @@ public final class ClusterLab implements AutoCloseable {
 
     /** Starts (or restarts, from its log and snapshot on disk) a node. */
     public void startNode(String id) throws Exception {
-        // Same keys on every node, like one HSM cluster, each behind a key service of its own as in production.
-        keyServices.put(id, new KeyService(new HsmKeys(SoftHsm.fromLabSeed(labSeed)), dataDir.resolve(id + ".sock"), null));
-        KeyServiceClient keys = new KeyServiceClient(dataDir.resolve(id + ".sock"), java.time.Duration.ofSeconds(5), () -> {});
-        keyClients.put(id, keys);
+        PlatformKeys keys = PlatformKeys.fromLabSeed(labSeed);          // the same keys on every node, as with the key file
         SmppGateway sms = new SmppGateway("127.0.0.1", smppPort, "sotp", "labpass");
         ClusterConfig bootstrap = bootstraps.getOrDefault(id, founders);
         ClusterNode.Config cfg = ClusterNode.Config.of(id, bootstrap, SHORT_CODE).withRaft(raft);
@@ -116,14 +107,6 @@ public final class ClusterLab implements AutoCloseable {
         if (n != null) n.close();
         SmppGateway g = gateways.remove(id);
         if (g != null) g.close();
-        KeyServiceClient c = keyClients.remove(id);
-        if (c != null) c.close();
-        KeyService k = keyServices.remove(id);
-        try {
-            if (k != null) k.close();
-        } catch (java.io.IOException e) {
-            throw new java.io.UncheckedIOException(e);
-        }
     }
 
     /**
@@ -190,8 +173,7 @@ public final class ClusterLab implements AutoCloseable {
     public LabNetwork.Subscriber addSubscriber(String msisdn, String iccid, HandsetUser user) {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
-        byte[] psk = SoftHsm.fromLabSeed(labSeed).simPsk(simId);
-        SimCard card = new SimCard(simId, psk, issuer.personalise(simId, psk, cat[0], cat[1], platform.entrySignatures()), SHORT_CODE);
+        SimCard card = new SimCard(simId, issuer.personalise(simId, cat[0], cat[1], platform.entrySignatures()), SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         smsc.attach(h);
         platform.provisionSim(msisdn, simId);

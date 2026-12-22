@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.time.Clock;
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -17,13 +16,10 @@ import javax.net.ssl.SSLContext;
 import bd.secureotp.cluster.raft.ClusterConfig;
 import bd.secureotp.cluster.raft.FileStorage;
 import bd.secureotp.cluster.raft.TcpTransport;
-import bd.secureotp.platform.HsmKeys;
-import bd.secureotp.platform.KeyServiceClient;
-import bd.secureotp.platform.Pkcs11Hsm;
+import bd.secureotp.platform.KeyFile;
 import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.platform.SmppGateway;
 import bd.secureotp.platform.SmsGateway;
-import bd.secureotp.platform.SoftHsm;
 
 /**
  * Starts one platform node in its own process (one per server).
@@ -35,10 +31,11 @@ import bd.secureotp.platform.SoftHsm;
  *   --id n4 --join --listen 10.0.0.4:7101 --data /var/lib/secureotp/n4
  *   then: curl -X POST -H "Authorization: Bearer TOKEN" "http://10.0.0.1:8101/admin/add-node?id=n4&address=10.0.0.4:7101"
  *
- * Keys:      --key-service /run/secureotp/keys.sock   (production: a KeyServiceMain process with the key file; this one has no keys)
- *            --lab-seed-file FILE (lab: same file on every node) | --pkcs11 library:slot:pin:alias (an HSM, not needed, lab only: keys
- *            then pass through this process)
- *            --create-master with --pkcs11 creates the master key in the HSM, once, and stops
+ * Keys:      --key-file platform.key   (the platform's own keys, closed with a passphrase: the same file on every node. No
+ *            hardware needed. No key of a customer, a SIM or a bank is in it)
+ *            [--passphrase-file FILE]   (otherwise it asks at the keyboard. Never keep it beside backups of the key file)
+ *            --create-key-file FILE     (makes the key file, once for the whole platform, and stops)
+ *            --lab-seed-file FILE       (lab only, instead of a key file: the same file on every node)
  * Node TLS:  --node-tls node.p12:password   (mutual TLS between nodes: the PKCS#12 file holds this node's key and
  *            certificate and the cluster CA; every node must present a certificate from that CA whose role is
  *            urn:secureotp:node:ID, see NodeAccess)
@@ -68,10 +65,9 @@ public final class ClusterNodeMain {
             System.setProperty(PlainText.PROPERTY, "true");
             System.err.println("LAB MODE: links without TLS are allowed. Never use --lab with real customers.");
         }
-        if (a.containsKey("create-master")) {
-            String[] p = need(a, "pkcs11").split(":", 4);
-            Pkcs11Hsm.createMaster(p[0], Integer.parseInt(p[1]), secret(p[2]).toCharArray(), p[3]);
-            System.out.println("Created the master key '" + p[3] + "' in the HSM. Back it up now, the way the HSM's maker describes.");
+        if (a.containsKey("create-key-file")) {
+            KeyFile.create(Path.of(a.get("create-key-file")), passphrase(a, true));
+            System.out.println("Created " + a.get("create-key-file") + ". Copy it to every node, keep a backup, and keep the passphrase somewhere else.");
             return;
         }
         String id = need(a, "id");
@@ -92,21 +88,13 @@ public final class ClusterNodeMain {
         }
 
         PlatformKeys keys;
-        if (a.containsKey("key-service")) {
-            // Without its keys this node could only disagree with the others: stop, and let one of them lead.
-            keys = new KeyServiceClient(Path.of(a.get("key-service")), Duration.ofSeconds(10), () -> {
-                System.err.println("The key service is gone. Stopping this node.");
-                Runtime.getRuntime().halt(3);
-            });
-        } else if (a.containsKey("pkcs11")) {
-            String[] p = a.get("pkcs11").split(":", 4);
-            if (!PlainText.allowed()) throw new IllegalArgumentException("use --key-service: with --pkcs11 the SIM keys pass through this process (allowed with --lab)");
-            keys = new HsmKeys(new Pkcs11Hsm(p[0], Integer.parseInt(p[1]), secret(p[2]).toCharArray(), p[3]));
+        if (a.containsKey("key-file")) {
+            keys = KeyFile.open(Path.of(a.get("key-file")), passphrase(a, false));
         } else if (a.containsKey("lab-seed-file")) {
             byte[] seed = Files.readString(Path.of(a.get("lab-seed-file")), StandardCharsets.UTF_8).trim().getBytes(StandardCharsets.UTF_8);
-            keys = new HsmKeys(SoftHsm.fromLabSeed(seed));
+            keys = PlatformKeys.fromLabSeed(seed);
         } else {
-            throw new IllegalArgumentException("give --key-service, or --lab-seed-file (lab keys, same file on every node)");
+            throw new IllegalArgumentException("give --key-file, or --lab-seed-file (lab keys, same file on every node)");
         }
         // The log and snapshots on disk are always encrypted, with a key derived from the master.
         byte[] logKey = keys.storageKey();
@@ -222,12 +210,21 @@ public final class ClusterNodeMain {
         return m;
     }
 
+    private static char[] passphrase(Map<String, String> a, boolean twice) throws java.io.IOException {
+        if (a.containsKey("passphrase-file")) return Files.readString(Path.of(a.get("passphrase-file")), StandardCharsets.UTF_8).trim().toCharArray();
+        java.io.Console console = System.console();
+        if (console == null) throw new IllegalArgumentException("no keyboard here: give --passphrase-file");
+        char[] p = console.readPassword("Passphrase of the key file: ");
+        if (p == null || twice && !java.util.Arrays.equals(p, console.readPassword("Once more: "))) throw new IllegalArgumentException("the two do not match");
+        return p;
+    }
+
     private static Map<String, String> parse(String[] args) {
         Map<String, String> m = new LinkedHashMap<>();
         for (int i = 0; i < args.length; i++) {
             if (!args[i].startsWith("--")) throw new IllegalArgumentException("unexpected " + args[i]);
             String k = args[i].substring(2);
-            if (k.equals("join") || k.equals("lab") || k.equals("create-master")) {
+            if (k.equals("join") || k.equals("lab")) {
                 m.put(k, "true");
                 continue;
             }

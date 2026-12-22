@@ -2,15 +2,19 @@
  * SecureOTP SIM applet: crypto kit. Java Card 3.0.5 Classic subset only (byte and short, no int).
  *
  * Built from the card's AES-ECB and SHA-384: HMAC-SHA-384, HKDF-SHA-384 (RFC 5869), AES-256-CCM decryption (16-byte
- * tag, 13-byte nonce) and the keystream of the record table. No elliptic curves: the one public-key step, ML-KEM-768,
- * is in MlKem. Checked against BouncyCastle through AppletTest and testvectors/v30.json.
+ * tag, 13-byte nonce) and the keystream of the record table. For setups, ECDH on P-256 beside the ML-KEM-768 of MlKem.
+ * Checked against BouncyCastle through AppletTest and testvectors/v31.json.
  */
 package bd.secureotp.applet;
 
 import javacard.framework.JCSystem;
 import javacard.framework.Util;
 import javacard.security.AESKey;
+import javacard.security.ECPrivateKey;
+import javacard.security.ECPublicKey;
+import javacard.security.KeyAgreement;
 import javacard.security.KeyBuilder;
+import javacard.security.KeyPair;
 import javacard.security.MessageDigest;
 import javacardx.crypto.Cipher;
 
@@ -21,6 +25,11 @@ final class Kit {
     private final Cipher ecb;
     private final AESKey msgKey;            // one key per message, cleared after use
     final AESKey storageKey;                // record table key, derived once at LOCK
+
+    private final ECPublicKey ecPub;        // one-time P-256 key of a setup, cleared after use
+    private final ECPrivateKey ecPriv;
+    private final KeyPair ecPair;
+    private final KeyAgreement ecdh;        // X coordinate only
 
     // RAM work areas
     private final byte[] hk;                // HMAC padded key
@@ -34,6 +43,12 @@ final class Kit {
         ecb = Cipher.getInstance(Cipher.ALG_AES_BLOCK_128_ECB_NOPAD, false);
         msgKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES_TRANSIENT_RESET, KeyBuilder.LENGTH_AES_256, false);
         storageKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES, KeyBuilder.LENGTH_AES_256, false);
+        ecPub = (ECPublicKey) KeyBuilder.buildKey(KeyBuilder.TYPE_EC_FP_PUBLIC, KeyBuilder.LENGTH_EC_FP_256, false);
+        ecPriv = (ECPrivateKey) KeyBuilder.buildKey(KeyBuilder.TYPE_EC_FP_PRIVATE, KeyBuilder.LENGTH_EC_FP_256, false);
+        P256.setCurve(ecPub);
+        P256.setCurve(ecPriv);
+        ecPair = new KeyPair(ecPub, ecPriv);
+        ecdh = KeyAgreement.getInstance(KeyAgreement.ALG_EC_SVDP_DH_PLAIN, false);
         hk = JCSystem.makeTransientByteArray(BLOCK384, JCSystem.CLEAR_ON_RESET);
         t = JCSystem.makeTransientByteArray((short) 160, JCSystem.CLEAR_ON_RESET);
         mac = JCSystem.makeTransientByteArray((short) 16, JCSystem.CLEAR_ON_RESET);
@@ -46,6 +61,24 @@ final class Kit {
         md384.reset();
         md384.update(a, aOff, aLen);
         md384.doFinal(b, bOff, bLen, out, outOff);
+    }
+
+    /**
+     * ECDH on P-256 with a new one-time key: peer is X || Y, pub gets the one-time public key as X || Y (64 bytes), ss the 32-byte X
+     * coordinate of the result. Uses t[0..130].
+     */
+    void ecdhOneTime(byte[] peer, short peerOff, byte[] pub, short pubOff, byte[] ss, short ssOff) {
+        P256.setCurve(ecPub);
+        P256.setCurve(ecPriv);
+        ecPair.genKeyPair();
+        ecPub.getW(t, (short) 65);                                   // 04 || X || Y
+        Util.arrayCopyNonAtomic(t, (short) 66, pub, pubOff, (short) 64);
+        t[0] = 0x04;
+        Util.arrayCopyNonAtomic(peer, peerOff, t, (short) 1, (short) 64);
+        ecdh.init(ecPriv);
+        ecdh.generateSecret(t, (short) 0, (short) 65, ss, ssOff);
+        ecPriv.clearKey();
+        Util.arrayFillNonAtomic(t, (short) 0, (short) 130, (byte) 0);
     }
 
     // ------------------------------------------------------------------ HMAC-SHA-384 (keys up to 128 bytes)

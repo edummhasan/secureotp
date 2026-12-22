@@ -41,15 +41,16 @@ import bd.secureotp.protocol.SotpCrypto;
  * POST /v1/registrations/{id}/activation-message {hint, policy}                     -> {message}
  * POST /v1/registrations/{id}/confirm        {signature, hint, policy}
  * POST /v1/slots/confirm                     {serviceId, simId | msisdn, confirmTag} -> {state}
- * POST /v1/slots/reject                      {serviceId, simId | msisdn}
- * POST /v1/slots/endpoint-change             {serviceId, simId}
- * POST /v1/slots/revoke                      {serviceId, msisdn}
+ * POST /v1/slots/reject                      {serviceId, simId | msisdn, tags}
+ * POST /v1/handover/prepare                  {serviceId, simId}                      -> {ticketId, header, keyHash}
+ * POST /v1/slots/endpoint-change             {serviceId, simId, movedTag?}
+ * POST /v1/slots/revoke                      {serviceId, msisdn, tag}
  * GET  /v1/slots/state?serviceId=..&msisdn=.. (or &simId=..)                          -> {state}
  * POST /v1/otp/prepare                       {serviceId, msisdn}                     -> {ticketId, header, keyHash}
- * POST /v1/otp/deliver                       {ticketId, message}       (sealed by the bank; for codes and unlocks)
+ * POST /v1/otp/deliver                       {ticketId, message}       (sealed by the bank; for codes, unlocks and moves)
  * POST /v1/unlock/prepare                    {serviceId, msisdn}                     -> {ticketId, header, keyHash}
  * POST /v1/inbox                             {msisdn, text}
- * PUT  /v1/keys                              {publicKey, entrySignature}     (a new ML-KEM key, signed by the bank)
+ * PUT  /v1/keys                              {publicKey, entrySignature}     (a new setup key, signed by the bank)
  * GET  /v1/wording  -> {mode};  PUT /v1/wording {mode}   (BUILT_IN or BANK_WORDING)
  * </pre>
  */
@@ -237,12 +238,14 @@ public final class BankApiServer implements AutoCloseable {
                 out.put("state", s.name());
             } else if (method.equals("POST") && path.equals("/v1/slots/reject")) {
                 long sid = lng(in, "serviceId");
-                if (in.containsKey("simId")) platform.rejectSlot(sender, bytes(in, "simId"), sid);
-                else platform.rejectSlot(sender, str(in, "msisdn"), sid);
+                if (in.containsKey("simId")) platform.rejectSlot(sender, bytes(in, "simId"), sid, bytes(in, "tags"));
+                else platform.rejectSlot(sender, str(in, "msisdn"), sid, bytes(in, "tags"));
             } else if (method.equals("POST") && path.equals("/v1/slots/endpoint-change")) {
-                platform.confirmEndpointChange(sender, bytes(in, "simId"), lng(in, "serviceId"));
+                platform.confirmEndpointChange(sender, bytes(in, "simId"), lng(in, "serviceId"), in.containsKey("movedTag") ? bytes(in, "movedTag") : null);
+            } else if (method.equals("POST") && path.equals("/v1/handover/prepare")) {
+                ticket(out, platform.prepareHandover(sender, bytes(in, "simId"), lng(in, "serviceId")));
             } else if (method.equals("POST") && path.equals("/v1/slots/revoke")) {
-                platform.revoke(sender, str(in, "msisdn"), lng(in, "serviceId"));
+                platform.revoke(sender, str(in, "msisdn"), lng(in, "serviceId"), bytes(in, "tag"));
             } else if (method.equals("GET") && path.equals("/v1/slots/state")) {
                 Map<String, String> q = query(ex.getRequestURI().getRawQuery());
                 long sid = Long.parseLong(need(q, "serviceId"));

@@ -29,8 +29,9 @@ import bd.secureotp.protocol.SotpCrypto;
  * The platform's master key in a file, closed with a passphrase: no hardware needed. Made once and copied to every node.
  *
  * <p>File: magic(8) || salt(16) || nonce(12) || AES-256-GCM(master, 48 bytes) under Argon2id(passphrase, salt), with magic and
- * salt authenticated. A stolen file or backup is of no use without the passphrase. Someone who controls the running key
- * service can take the master from its memory; with it they can disturb setups and send false notices, but open no code.
+ * salt authenticated. A stolen file or backup is of no use without the passphrase. Someone who controls a running node can
+ * take the keys from its memory; with them they can sign as the platform and read its log, but open no code and write no message
+ * of a bank.
  */
 public final class KeyFile {
     private static final byte[] MAGIC = SotpCrypto.ascii("SOTPKEY1");
@@ -39,7 +40,7 @@ public final class KeyFile {
 
     private KeyFile() {}
 
-    /** Makes a new random master. Never overwrites a file: every SIM depends on the key in it. */
+    /** Makes a new random master. Never overwrites a file: banks and the card issuer have pinned the key in it. */
     public static void create(Path file, char[] passphrase) throws IOException {
         if (passphrase.length < MIN_PASSPHRASE) throw new IllegalArgumentException("the passphrase needs at least " + MIN_PASSPHRASE + " characters");
         byte[] salt = SotpCrypto.random(SALT), nonce = SotpCrypto.random(NONCE), master = SotpCrypto.random(48);
@@ -60,7 +61,7 @@ public final class KeyFile {
     }
 
     /** @throws IOException if the passphrase is wrong or the file was changed */
-    public static Hsm open(Path file, char[] passphrase) throws IOException {
+    public static PlatformKeys open(Path file, char[] passphrase) throws IOException {
         byte[] f = Files.readAllBytes(file);
         if (f.length != LENGTH || !Arrays.equals(Hex.slice(f, 0, MAGIC.length), MAGIC)) throw new IOException(file + " is not a SecureOTP key file");
         int nonceAt = MAGIC.length + SALT;
@@ -68,7 +69,7 @@ public final class KeyFile {
         try {
             master = gcm(Cipher.DECRYPT_MODE, passphrase, Hex.slice(f, MAGIC.length, nonceAt), Hex.slice(f, nonceAt, nonceAt + NONCE),
                     Hex.slice(f, 0, nonceAt), Hex.slice(f, nonceAt + NONCE, f.length));
-            return new SoftHsm(master);
+            return new PlatformKeys(master);
         } catch (AEADBadTagException e) {
             throw new IOException("wrong passphrase, or " + file + " was changed");
         } catch (GeneralSecurityException e) {

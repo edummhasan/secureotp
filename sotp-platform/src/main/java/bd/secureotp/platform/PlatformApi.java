@@ -16,7 +16,10 @@ public interface PlatformApi {
     void registerSender(String senderId, String displayName, byte[] institutionPub, byte[] entrySignature, List<Long> serviceIds,
                         Platform.Webhook webhook);
 
-    /** The bank has a new ML-KEM key (its ML-DSA-65 key stays). SIMs learn it from the card issuer: {@link #sendCatalogEntry}. */
+    /**
+     * The bank has a new setup key (its ML-DSA-65 key stays). SIMs made from now on have it in their list of banks. Older ones get it
+     * only if their issuer can change that list: {@link #sendCatalogEntry}.
+     */
     void rekeySender(String senderId, byte[] institutionPub, byte[] entrySignature);
 
     void setWordingMode(String senderId, Platform.WordingMode mode);
@@ -35,7 +38,7 @@ public interface PlatformApi {
 
     byte[] currentSim(String msisdn);
 
-    /** Passes on the card issuer's CATALOG_ENTRY message for the SIM now serving this number. */
+    /** Passes on the card issuer's CATALOG_ENTRY message for the SIM now serving this number. Only SIMs made for it accept one. */
     void sendCatalogEntry(String msisdn, byte[] message);
 
     // ------------------------------------------------------------------ setup
@@ -53,18 +56,20 @@ public interface PlatformApi {
 
     Platform.SlotState confirmSlot(String senderId, byte[] simId, long serviceId, byte[] confirmTag);
 
-    void rejectSlot(String senderId, String msisdn, long serviceId);
+    void rejectSlot(String senderId, String msisdn, long serviceId, byte[] tags);
 
-    void rejectSlot(String senderId, byte[] simId, long serviceId);
+    void rejectSlot(String senderId, byte[] simId, long serviceId, byte[] tags);
 
-    void confirmEndpointChange(String senderId, byte[] simId, long serviceId);
+    Platform.Ticket prepareHandover(String senderId, byte[] simId, long serviceId);
+
+    void confirmEndpointChange(String senderId, byte[] simId, long serviceId, byte[] movedTag);
 
     // ------------------------------------------------------------------ codes and slot management
     Platform.Ticket prepareOtp(String senderId, String msisdn, long serviceId);
 
     void deliverPrepared(String senderId, long ticketId, byte[] message);
 
-    void revoke(String senderId, String msisdn, long serviceId);
+    void revoke(String senderId, String msisdn, long serviceId, byte[] tag);
 
     Platform.Ticket prepareUnlock(String senderId, String msisdn, long serviceId);
 

@@ -8,7 +8,11 @@ import javacard.framework.JCSystem;
 import javacard.framework.Util;
 import javacard.security.AESKey;
 import javacard.security.CryptoException;
+import javacard.security.ECPrivateKey;
+import javacard.security.ECPublicKey;
+import javacard.security.KeyAgreement;
 import javacard.security.KeyBuilder;
+import javacard.security.KeyPair;
 import javacard.security.MessageDigest;
 import javacard.security.RandomData;
 import javacardx.crypto.Cipher;
@@ -16,8 +20,7 @@ import javacardx.crypto.Cipher;
 /**
  * Card compatibility probe (lab only, own CAP: ant probe-cap). Tells, before the SecureOTP applet is loaded,
  * whether a card can run it: which algorithms exist, whether SHA-384 and AES-256 give the right answers (checked by the
- * host), how much memory is free, and timing loops. Protocol 3.0 needs no elliptic curves; its one public-key step,
- * ML-KEM-768, runs as ordinary applet code, so the card's plain 16-bit speed matters most. The host side is
+ * host), how much memory is free, and timing loops. A setup needs ECDH on P-256, done by the card's chip, and ML-KEM-768, which runs as ordinary applet code, so the card's plain 16-bit speed matters most. The host side is
  * bd.secureotp.lab.CardProbe.
  *
  * INS 01 INFO    -> JC version(2) persistent free(4) transient-reset free(4) transient-deselect free(4)
@@ -25,11 +28,11 @@ import javacardx.crypto.Cipher;
  * INS 03 SHA384  data -> digest (48)
  * INS 04 AES256  data = key (32) || block (16) -> encrypted block (16)
  * INS 05 LOOP    P1 = operation (0 SHA-384 of 128 bytes, 1 AES-256 ECB 128 bytes, 2 a thousand 16-bit steps in RAM, the
- *                work ML-KEM is made of, 3 nothing), P2 = repetitions; the host times the APDU
+ *                work ML-KEM is made of, 3 nothing, 4 a P-256 key pair and one ECDH), P2 = repetitions; the host times the APDU
  */
 public final class SotpProbeApplet extends Applet {
     static final byte INS_INFO = 0x01, INS_ALGS = 0x02, INS_SHA384 = 0x03, INS_AES256 = 0x04, INS_LOOP = 0x05;
-    static final byte ALGS = 6;
+    static final byte ALGS = 8;
 
     private final short[] mem;
     private final byte[] tmp;
@@ -37,6 +40,8 @@ public final class SotpProbeApplet extends Applet {
     private MessageDigest sha;
     private Cipher aes;
     private AESKey aesKey;
+    private KeyPair pair;
+    private KeyAgreement agree;
 
     private SotpProbeApplet() {
         mem = JCSystem.makeTransientShortArray((short) 2, JCSystem.CLEAR_ON_RESET);
@@ -119,7 +124,9 @@ public final class SotpProbeApplet extends Applet {
                     case 2: KeyBuilder.buildKey(KeyBuilder.TYPE_AES, KeyBuilder.LENGTH_AES_256, false); break;
                     case 3: KeyBuilder.buildKey(KeyBuilder.TYPE_AES_TRANSIENT_RESET, KeyBuilder.LENGTH_AES_256, false); break;
                     case 4: RandomData.getInstance(RandomData.ALG_SECURE_RANDOM); break;
-                    default: MessageDigest.getInstance(MessageDigest.ALG_SHA3_256, false); break;
+                    case 5: MessageDigest.getInstance(MessageDigest.ALG_SHA3_256, false); break;
+                    case 6: KeyAgreement.getInstance(KeyAgreement.ALG_EC_SVDP_DH_PLAIN, false); break;
+                    default: ecdh(); break;
                 }
             } catch (CryptoException e) {
                 r = e.getReason() == CryptoException.NO_SUCH_ALGORITHM ? (byte) 1 : (byte) 2;
@@ -131,6 +138,22 @@ public final class SotpProbeApplet extends Applet {
         return ALGS;
     }
 
+    /** What a setup does on P-256: a new key pair, then ECDH (here with its own public key). */
+    private void ecdh() {
+        if (pair == null) {
+            ECPublicKey pub = (ECPublicKey) KeyBuilder.buildKey(KeyBuilder.TYPE_EC_FP_PUBLIC, KeyBuilder.LENGTH_EC_FP_256, false);
+            ECPrivateKey priv = (ECPrivateKey) KeyBuilder.buildKey(KeyBuilder.TYPE_EC_FP_PRIVATE, KeyBuilder.LENGTH_EC_FP_256, false);
+            P256.setCurve(pub);
+            P256.setCurve(priv);
+            pair = new KeyPair(pub, priv);
+            agree = KeyAgreement.getInstance(KeyAgreement.ALG_EC_SVDP_DH_PLAIN, false);
+        }
+        pair.genKeyPair();
+        short n = ((ECPublicKey) pair.getPublic()).getW(tmp, (short) 0);
+        agree.init(pair.getPrivate());
+        agree.generateSecret(tmp, (short) 0, n, tmp, (short) 80);
+    }
+
     private void loop(byte op, short reps) {
         if (op == 0) {
             for (short i = 0; i < reps; i++) sha().doFinal(tmp, (short) 0, (short) 128, tmp, (short) 0);
@@ -139,6 +162,8 @@ public final class SotpProbeApplet extends Applet {
             for (short i = 0; i < reps; i++) aes.doFinal(tmp, (short) 0, (short) 128, tmp, (short) 0);
         } else if (op == 2) {
             for (short i = 0; i < reps; i++) steps();
+        } else if (op == 4) {
+            for (short i = 0; i < reps; i++) ecdh();
         } else if (op != 3) {
             ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
         }

@@ -33,7 +33,7 @@ public record NodeAccess(Kind kind, String id) {
     /** The first argument of each of these is the bank. */
     private static final Set<Op> BANK = EnumSet.of(Op.REKEY_SENDER, Op.SET_WORDING, Op.WORDING_MODE, Op.OWNS_SERVICE, Op.START_REGISTRATION, Op.ACTIVATION_TO_SIGN,
             Op.REGISTRATION_SIM, Op.INSTITUTION_CONFIRM, Op.CONFIRM_SLOT_MSISDN, Op.CONFIRM_SLOT_SIM, Op.REJECT_SLOT_MSISDN, Op.REJECT_SLOT_SIM,
-            Op.CONFIRM_ENDPOINT_CHANGE, Op.PREPARE_OTP, Op.PREPARE_UNLOCK, Op.DELIVER_PREPARED, Op.REVOKE, Op.SEND_INBOX_TEXT);
+            Op.CONFIRM_ENDPOINT_CHANGE, Op.PREPARE_OTP, Op.PREPARE_UNLOCK, Op.PREPARE_HANDOVER, Op.DELIVER_PREPARED, Op.REVOKE, Op.SEND_INBOX_TEXT);
 
     /** @throws SecurityException if the certificate has no role, or more than one */
     public static NodeAccess of(X509Certificate certificate) {

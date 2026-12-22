@@ -141,7 +141,7 @@ final class PlatformStateMachine implements StateMachine {
     public byte[] snapshot() {
         Codec.Out out = new Codec.Out();
         try {
-            out.i32(2).i64(clock.replicatedMillis());
+            out.i32(3).i64(clock.replicatedMillis());
             platform.writeState(out.stream());
             out.i32(seen.size());
             for (Map.Entry<String, Map<Long, Object>> c : seen.entrySet()) {
@@ -166,7 +166,7 @@ final class PlatformStateMachine implements StateMachine {
     @Override
     public void restore(long index, byte[] data) {
         Codec.In in = new Codec.In(data);
-        if (in.i32() != 2) throw new IllegalArgumentException("unsupported snapshot version");
+        if (in.i32() != 3) throw new IllegalArgumentException("unsupported snapshot version");
         clock.set(in.i64());
         try {
             platform.readState(in.stream(), this::captureFor);
@@ -275,13 +275,14 @@ final class PlatformStateMachine implements StateMachine {
             case INSTITUTION_CONFIRM -> platform.institutionConfirm(in.str(), in.i64(), in.bytes(), in.str(), in.i32());
             case CONFIRM_SLOT_MSISDN -> out.str(platform.confirmSlot(in.str(), in.str(), in.i64(), in.bytes()).name());
             case CONFIRM_SLOT_SIM -> out.str(platform.confirmSlot(in.str(), in.bytes(), in.i64(), in.bytes()).name());
-            case REJECT_SLOT_MSISDN -> platform.rejectSlot(in.str(), in.str(), in.i64());
-            case REJECT_SLOT_SIM -> platform.rejectSlot(in.str(), in.bytes(), in.i64());
-            case CONFIRM_ENDPOINT_CHANGE -> platform.confirmEndpointChange(in.str(), in.bytes(), in.i64());
+            case REJECT_SLOT_MSISDN -> platform.rejectSlot(in.str(), in.str(), in.i64(), in.bytes());
+            case REJECT_SLOT_SIM -> platform.rejectSlot(in.str(), in.bytes(), in.i64(), in.bytes());
+            case CONFIRM_ENDPOINT_CHANGE -> platform.confirmEndpointChange(in.str(), in.bytes(), in.i64(), in.bytes());
             case PREPARE_OTP -> ticket(out, platform.prepareOtp(in.str(), in.str(), in.i64()));
             case PREPARE_UNLOCK -> ticket(out, platform.prepareUnlock(in.str(), in.str(), in.i64()));
+            case PREPARE_HANDOVER -> ticket(out, platform.prepareHandover(in.str(), in.bytes(), in.i64()));
             case DELIVER_PREPARED -> platform.deliverPrepared(in.str(), in.i64(), in.bytes());
-            case REVOKE -> platform.revoke(in.str(), in.str(), in.i64());
+            case REVOKE -> platform.revoke(in.str(), in.str(), in.i64(), in.bytes());
             case SEND_INBOX_TEXT -> platform.sendInboxText(in.str(), in.str(), in.str());
             case SLOT_STATE_MSISDN -> {
                 Platform.SlotState s = platform.slotState(in.str(), in.i64());

@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import bd.secureotp.platform.Platform;
-import bd.secureotp.platform.SoftHsm;
+import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.protocol.SotpCrypto;
 
 /** The links between servers: post-quantum TLS or nothing, and signed events. */
@@ -135,20 +135,20 @@ class LinkSecurityTest {
 
     @Test
     void webhooksAreSigned() throws Exception {
-        SotpCrypto.DsaKeyPair key = SoftHsm.fromLabSeed("webhook test seed, 32 bytes or more".getBytes()).signingKey();
+        PlatformKeys key = PlatformKeys.random();
         AtomicReference<String[]> got = new AtomicReference<>();
         HttpsServer s = server(got);
         try {
             Platform.Webhook hook = WebhookResolver.urls(Map.of("bank", "https://localhost:" + s.getAddress().getPort() + "/events"),
-                    key::sign, PqTls.httpClient(cas)).resolve("bank");
-            Platform.Event e = new Platform.Event("slot.revoked", "8801700000001", 7, 1, new byte[16], null, null, null, 0, "acct", null, 0, null, null);
+                    key::signWebhook, PqTls.httpClient(cas)).resolve("bank");
+            Platform.Event e = new Platform.Event("slot.revoked", "8801700000001", 7, 1, new byte[16], null, null, null, 0, "acct", null, 0, null);
             ((HttpWebhook) hook).send("12.0", e);
         } finally {
             s.stop(0);
         }
         String id = got.get()[0], sig = got.get()[1], body = got.get()[2];
         long now = System.currentTimeMillis() / 1000;
-        WebhookSignature check = new WebhookSignature(key.pub());
+        WebhookSignature check = new WebhookSignature(key.rootPublicKey());
         assertTrue(check.valid(id, sig, body, now));
         assertFalse(check.valid(id, sig, body.replace("acct", "acc2"), now), "changed event");
         assertFalse(check.valid("12.1", sig, body, now), "event id swapped");

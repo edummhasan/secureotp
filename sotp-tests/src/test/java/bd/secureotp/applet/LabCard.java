@@ -25,7 +25,6 @@ import javacard.framework.AID;
  */
 public class LabCard {
     public static final String AID_HEX = "F0534F545001";
-    static final byte[] ISSUER_MASTER = new byte[48];
     public static final String SHORT_CODE = "16999";
 
     public final CardSimulator sim = new CardSimulator();
@@ -36,8 +35,13 @@ public class LabCard {
     private final Map<Integer, byte[][]> parts = new HashMap<>();
     private long otaCounter = 1;
 
-    /** Installs and personalises a card. */
-    public LabCard(String msisdn, byte[] simId, byte[] simPsk, List<Sop.CatalogEntry> catalog) {
+    /** Installs and personalises a card, with nothing secret on it but what it makes itself. */
+    public LabCard(String msisdn, byte[] simId, List<Sop.CatalogEntry> catalog) {
+        this(msisdn, simId, catalog, null);
+    }
+
+    /** @param issuerKey for a card whose list of banks the issuer can extend, or null */
+    public LabCard(String msisdn, byte[] simId, List<Sop.CatalogEntry> catalog, byte[] issuerKey) {
         this.simId = simId;
         AID aid = AIDUtil.create(AID_HEX);
         // GlobalPlatform-style install parameters: AID length || AID || control info (none) || applet data (none)
@@ -47,20 +51,18 @@ public class LabCard {
         sim.selectApplet(aid);
         put(1, simId);
         put(3, Tpdu.encodeAddress(SHORT_CODE));
-        put(7, simPsk);
-        put(8, SotpCrypto.issuerKey(ISSUER_MASTER, simId));
+        if (issuerKey != null) put(8, issuerKey);
         byte[] cat = Sop.encodeCatalog(catalog);
         for (int i = 0, chunk = 0; i < cat.length; i += 200, chunk++) {
             put(5, chunk, Hex.slice(cat, i, Math.min(cat.length, i + 200)));
         }
-        put(6, catalogMac(simPsk, cat));
+        put(6, catalogHash(cat));
         handset = new Handset(msisdn, this::transmit, user);
         handset.connect(this::onMo);
     }
 
-    /** What the personalisation system computes after checking the platform's signature on the catalog. */
-    byte[] catalogMac(byte[] psk, byte[] cat) {
-        return SotpCrypto.catalogMac(psk, cat);
+    byte[] catalogHash(byte[] cat) {
+        return Hex.slice(SotpCrypto.sha384(cat), 0, 32);
     }
 
     public byte[] transmit(byte[] apdu) {

@@ -4,7 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * SecureOTP Protocol (SOP) 3.0 message formats (docs/PROTOCOL.md sections 4 and 5).
+ * SecureOTP Protocol (SOP) 3.1 message formats (docs/PROTOCOL.md sections 4 and 5).
  * The version byte is 03: SIMs drop every 1.x and 2.x message.
  */
 public final class Sop {
@@ -14,14 +14,14 @@ public final class Sop {
     public static final int DIR_MT = 0x00;
     public static final int HEADER_LEN = 11;
     public static final int ACTIVATE_EXT_LEN = 5;
-    public static final int SALT_LEN = 16, TAG_LEN = 16, MAC_LEN = 16;
+    public static final int SALT_LEN = 16, TAG_LEN = 16;
 
     // Message types. 04, 05, 0C, 0D, 11 withdrawn; 07, 0A reserved.
     public static final int ACTIVATE_SLOT = 0x01, SLOT_PROOF = 0x02, OTP_DELIVER = 0x03, FRAUD_REPORT = 0x06,
             REVOKE_SLOT = 0x08, UNLOCK = 0x09, REGISTER_REQUEST = 0x0B, HANDOVER_REQUEST = 0x0E,
             HANDOVER_RESPONSE = 0x0F, SLOT_STATUS = 0x10, BANK_KEY = 0x12, CATALOG_ENTRY = 0x13;
 
-    // SLOT_STATUS bodies
+    // SLOT_STATUS: status(1) || tag(16) of the bank. 1 to 3 with its confirmation, 4 to 6 with a notice tag
     public static final int ST_READY = 1, ST_COOLING = 2, ST_WAITING_OLD = 3, ST_BLOCKED = 4, ST_FAILED = 5, ST_MOVED = 6;
 
     /** Bank display policy byte. Bit 1 (biometric) is reserved since the app was dropped (v0.5.1). */
@@ -119,7 +119,7 @@ public final class Sop {
 
     /**
      * header(11) || salt(16) || AES-256-CCM(body) || tag(16), under a key used for this one message.
-     * key: the slot's bank key (codes, PIN unlock) or its platform key (status, remove, move).
+     * key: the slot's bank key. Only the bank seals: codes, PIN unlocks and questions about a move.
      */
     public static byte[] seal(byte[] key, Address to, Header header, byte[] body) {
         return seal(key, to, header, body, SotpCrypto.random(SALT_LEN));
@@ -157,19 +157,6 @@ public final class Sop {
         return out;
     }
 
-    /** A plain or MO message with its 16-byte MAC under the slot's pre-shared key appended. */
-    public static byte[] withMac(byte[] slotPsk, byte[] simId, byte[] message) {
-        return Hex.concat(message, SotpCrypto.mac(slotPsk, simId, message));
-    }
-
-    /** Strips and checks the MAC; null if it does not verify. */
-    public static byte[] checkMac(byte[] slotPsk, byte[] simId, byte[] messageWithMac) {
-        if (messageWithMac.length < MAC_LEN) return null;
-        byte[] m = Hex.slice(messageWithMac, 0, messageWithMac.length - MAC_LEN);
-        byte[] tag = Hex.slice(messageWithMac, messageWithMac.length - MAC_LEN, messageWithMac.length);
-        return SotpCrypto.equal(tag, SotpCrypto.mac(slotPsk, simId, m)) ? m : null;
-    }
-
     public static byte[] plain(Header header, byte[] body) {
         return Hex.concat(header.encode(), body);
     }
@@ -179,7 +166,7 @@ public final class Sop {
     }
 
     // ------------------------------------------------------------------ setup (section 4)
-    /** What the bank signs (ML-DSA-65) for the platform. The bank's own ML-KEM key is part of it. */
+    /** What the bank signs (ML-DSA-65) for the platform. The bank's own setup key is part of it. */
     public static byte[] activationSigningMessage(byte[] simId, long sid, int ver, int nameIdx, int slot, String hint, int policy, byte[] kemPub) {
         return Hex.concat(SotpCrypto.CTX_ACTIVATE, simId, Hex.u32(sid), new byte[] {(byte) ver}, Hex.u16(nameIdx),
                 new byte[] {(byte) slot}, encodeHint(hint), new byte[] {(byte) policy}, SotpCrypto.kemKeyHash(kemPub));
@@ -190,18 +177,23 @@ public final class Sop {
         return Hex.concat(Hex.u16(nameIdx), encodeHint(hint), new byte[] {(byte) policy});
     }
 
-    /** The bank's ML-KEM key goes to the SIM in 4 parts of 296 bytes, each 3 SMS long. */
+    /** The bank's setup key goes to the SIM in 4 parts of 312 bytes, each 3 SMS long. */
     public static final int BANK_KEY_PARTS = 4, BANK_KEY_PART_LEN = SotpCrypto.KEM_PUB_LEN / BANK_KEY_PARTS;
 
-    /** BANK_KEY part body: sid(4) || ver(1) || name_idx(2) || part(1) || 296 bytes. Sent with the slot MAC. */
+    /** BANK_KEY part body: sid(4) || ver(1) || name_idx(2) || part(1) || 312 bytes. The SIM checks the whole against its catalog. */
     public static byte[] bankKeyBody(long sid, int ver, int nameIdx, int part, byte[] kemPub) {
         return Hex.concat(Hex.u32(sid), new byte[] {(byte) ver}, Hex.u16(nameIdx), new byte[] {(byte) part},
                 Hex.slice(kemPub, part * BANK_KEY_PART_LEN, (part + 1) * BANK_KEY_PART_LEN));
     }
 
-    /** Lengths of MO messages without the slot MAC. */
+    /** Lengths of MO messages. */
     public static final int SLOT_PROOF_LEN = HEADER_LEN + SotpCrypto.KEM_CT_LEN + 32, FRAUD_REPORT_LEN = HEADER_LEN + 5 + 32,
             HANDOVER_RESPONSE_LEN = HEADER_LEN + 1 + 32;
+
+    /** SLOT_STATUS body, and the REVOKE_SLOT body with status REVOKE_SLOT: the status and the bank's tag for it. */
+    public static byte[] statusBody(int status, byte[] tag) {
+        return Hex.concat(new byte[] {(byte) status}, tag);
+    }
 
     // ------------------------------------------------------------------ bank's own wording (chosen per bank)
     /** Placeholders in a bank's wording; the SIM fills them in. Written {code}, {amount}, {payee} by the bank. */
@@ -238,7 +230,10 @@ public final class Sop {
     public static final int EP_SIM = 0x01;
     public static final int DECISION_APPROVE = 1, DECISION_NOT_ME = 3;
 
-    /** HANDOVER_REQUEST body: new_kind(1) || new_endpoint_id(8) || slot key hash of the new SIM(16) || text. */
+    /** Sealed HANDOVER_REQUEST: with a label of 0 to 24 bytes. */
+    public static final int HANDOVER_REQUEST_MIN = HEADER_LEN + SALT_LEN + 27 + TAG_LEN, HANDOVER_REQUEST_MAX = HANDOVER_REQUEST_MIN + 24;
+
+    /** HANDOVER_REQUEST body, sealed by the bank for the old SIM: new_kind(1) || new_endpoint_id(8) || slot key hash of the new SIM(16) || text. */
     public static byte[] handoverRequestBody(byte[] newEndpointId, byte[] newKeyHash, String label) {
         return Hex.concat(new byte[] {EP_SIM}, newEndpointId, newKeyHash, encodeText(label));
     }
@@ -259,9 +254,9 @@ public final class Sop {
     }
 
     /** Longest bank name in bytes: a CATALOG_ENTRY then still fits one SMS. */
-    public static final int MAX_NAME = 40, MAX_ENTRY_LEN = HEADER_LEN + 2 + 1 + MAX_NAME + 32 + MAC_LEN;
+    public static final int MAX_NAME = 40, MAX_ENTRY_LEN = HEADER_LEN + 2 + 1 + MAX_NAME + 32 + TAG_LEN;
 
-    /** What a bank signs with its ML-DSA-65 key to vouch for its own entry: name and ML-KEM key. */
+    /** What a bank signs with its ML-DSA-65 key to vouch for its own entry: name and setup key. */
     public static byte[] entrySigningMessage(String name, byte[] kemPub) {
         return entrySigningMessage(new CatalogEntry(name, SotpCrypto.kemKeyHash(kemPub)));
     }
@@ -270,7 +265,7 @@ public final class Sop {
         return Hex.concat(SotpCrypto.CTX_ENTRY, entry.encode());
     }
 
-    /** CATALOG_ENTRY for one SIM in use: header || name_idx(2) || entry || mac(16) under the card issuer's key for that SIM. */
+    /** CATALOG_ENTRY for one SIM in use (only if the card issuer loaded a key for this at personalisation): header || name_idx(2) || entry || mac(16) under the card issuer's key for that SIM. */
     public static byte[] catalogEntryMessage(byte[] issuerKey, byte[] simId, long counter, long time, int nameIdx, CatalogEntry entry) {
         byte[] m = Hex.concat(new Header(CATALOG_ENTRY, 0, counter, time).encode(), Hex.u16(nameIdx), entry.encode());
         return Hex.concat(m, SotpCrypto.entryMac(issuerKey, simId, m));

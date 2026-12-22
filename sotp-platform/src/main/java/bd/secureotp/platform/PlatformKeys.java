@@ -1,43 +1,66 @@
 package bd.secureotp.platform;
 
+import java.util.Arrays;
+
+import bd.secureotp.protocol.Hex;
 import bd.secureotp.protocol.Sop;
+import bd.secureotp.protocol.SotpCrypto;
 
 /**
- * Everything the platform does with keys, as requests: it asks for a seal, a MAC or a signature and never sees the key.
+ * The platform's own keys, made from one 48-byte master in a {@link KeyFile}: the ML-DSA-65 key that signs the bank catalog and
+ * the webhooks, and the key that encrypts the cluster's log. In software; no key hardware is needed.
  *
- * <p>{@link HsmKeys} answers in the same process (lab, tests). In production a {@link KeyService} answers from a small process
- * of its own beside each node ({@link KeyServiceClient}), so breaking into the large, network-facing platform program gives
- * nobody a SIM's key or the signing key. An intruder there can still ask for things while inside, but only for the kinds of
- * message listed here, never for a code.
+ * <p>None of them is a customer's key. The platform has no key, and no part of a key, of any SIM or any bank, so taking everything
+ * here gives nobody a code and no way to write to a SIM as its bank.
  */
-public interface PlatformKeys {
-    /** The platform's ML-DSA-65 public key. */
-    byte[] rootPublicKey();
+public final class PlatformKeys {
+    private static final byte[] WEBHOOK = SotpCrypto.ascii("SOTP webhook v1\0");
+
+    private final SotpCrypto.DsaKeyPair signing;
+    private final byte[] storage;
+
+    /** Every node of one platform has the same master. */
+    public PlatformKeys(byte[] master) {
+        if (master.length != 48) throw new IllegalArgumentException("master key must be 48 bytes");
+        this.signing = SotpCrypto.DsaKeyPair.of(derive(master, "ML-DSA-65 root"));
+        this.storage = derive(master, "raft log");
+    }
+
+    /** New random keys. */
+    public static PlatformKeys random() {
+        return new PlatformKeys(SotpCrypto.random(48));
+    }
+
+    /** LAB ONLY: keys from one shared secret, so the nodes of a lab cluster agree without a key file. */
+    public static PlatformKeys fromLabSeed(byte[] seed) {
+        if (seed.length < 32) throw new IllegalArgumentException("lab seed must be at least 32 bytes");
+        return new PlatformKeys(SotpCrypto.hmacSha384(seed, SotpCrypto.ascii("SOTP lab master")));
+    }
+
+    private static byte[] derive(byte[] master, String purpose) {
+        return Hex.slice(SotpCrypto.hmacSha384(master, SotpCrypto.ascii("SOTP v4 derive " + purpose)), 0, 32);
+    }
+
+    /** The platform's ML-DSA-65 public key: banks and the card issuer pin it. */
+    public byte[] rootPublicKey() {
+        return signing.pub().clone();
+    }
 
     /** Signs the bank catalog. */
-    byte[] signCatalog(byte[] catalog);
+    public byte[] signCatalog(byte[] catalog) {
+        return signing.sign(Sop.catalogSigningMessage(catalog));
+    }
 
     /** Signs a webhook: message is "SOTP webhook v1" || 00 || the rest (WebhookSignature builds it). Anything else is refused. */
-    byte[] signWebhook(byte[] message);
+    public byte[] signWebhook(byte[] message) {
+        if (message.length < WEBHOOK.length || !Arrays.equals(message, 0, WEBHOOK.length, WEBHOOK, 0, WEBHOOK.length)) {
+            throw new IllegalArgumentException("not a webhook");
+        }
+        return signing.sign(message);
+    }
 
-    /** Appends the slot MAC to a plain message to the SIM. ACTIVATE_SLOT and BANK_KEY only. */
-    byte[] macToSim(byte[] simId, long serviceId, int keyVersion, byte[] message);
-
-    /** Strips and checks the slot MAC of a message from the SIM; null if it does not verify. */
-    byte[] checkFromSim(byte[] simId, long serviceId, int keyVersion, byte[] messageWithMac);
-
-    /** Seals a notice of the platform. SLOT_STATUS, REVOKE_SLOT and HANDOVER_REQUEST only. */
-    byte[] sealNotice(byte[] simId, long serviceId, int keyVersion, Sop.Header header, byte[] body);
-
-    /**
-     * Tells the key holder which bank a service belongs to. The first keys given stay: other ones are accepted only with the
-     * bank's own signature over its new entry (Sop.entrySigningMessage), made with the ML-DSA-65 key already on file.
-     */
-    void bank(long serviceId, String name, byte[] bankPub, byte[] signature);
-
-    /** The slot's key, closed with the ML-KEM key of the bank the service belongs to (SotpCrypto.wrapSlotKey). */
-    byte[] wrapSlotKey(byte[] simId, long serviceId, int keyVersion);
-
-    /** The key for the node's own log and snapshots. It opens no message of a SIM or a bank. */
-    byte[] storageKey();
+    /** The key for the node's own log and snapshots. */
+    public byte[] storageKey() {
+        return storage.clone();
+    }
 }

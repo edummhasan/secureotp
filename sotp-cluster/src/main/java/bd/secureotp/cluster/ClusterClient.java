@@ -239,18 +239,23 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
     }
 
     @Override
-    public void rejectSlot(String senderId, String msisdn, long serviceId) {
-        call(Op.REJECT_SLOT_MSISDN, o -> o.str(senderId).str(msisdn).i64(serviceId));
+    public void rejectSlot(String senderId, String msisdn, long serviceId, byte[] tags) {
+        call(Op.REJECT_SLOT_MSISDN, o -> o.str(senderId).str(msisdn).i64(serviceId).bytes(tags));
     }
 
     @Override
-    public void rejectSlot(String senderId, byte[] simId, long serviceId) {
-        call(Op.REJECT_SLOT_SIM, o -> o.str(senderId).bytes(simId).i64(serviceId));
+    public void rejectSlot(String senderId, byte[] simId, long serviceId, byte[] tags) {
+        call(Op.REJECT_SLOT_SIM, o -> o.str(senderId).bytes(simId).i64(serviceId).bytes(tags));
     }
 
     @Override
-    public void confirmEndpointChange(String senderId, byte[] simId, long serviceId) {
-        call(Op.CONFIRM_ENDPOINT_CHANGE, o -> o.str(senderId).bytes(simId).i64(serviceId));
+    public Platform.Ticket prepareHandover(String senderId, byte[] simId, long serviceId) {
+        return ticket(call(Op.PREPARE_HANDOVER, o -> o.str(senderId).bytes(simId).i64(serviceId)));
+    }
+
+    @Override
+    public void confirmEndpointChange(String senderId, byte[] simId, long serviceId, byte[] movedTag) {
+        call(Op.CONFIRM_ENDPOINT_CHANGE, o -> o.str(senderId).bytes(simId).i64(serviceId).bytes(movedTag));
     }
 
     @Override
@@ -278,8 +283,8 @@ public final class ClusterClient implements PlatformApi, AutoCloseable {
     }
 
     @Override
-    public void revoke(String senderId, String msisdn, long serviceId) {
-        call(Op.REVOKE, o -> o.str(senderId).str(msisdn).i64(serviceId));
+    public void revoke(String senderId, String msisdn, long serviceId, byte[] tag) {
+        call(Op.REVOKE, o -> o.str(senderId).str(msisdn).i64(serviceId).bytes(tag));
     }
 
     @Override

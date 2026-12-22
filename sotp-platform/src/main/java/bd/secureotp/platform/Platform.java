@@ -18,16 +18,16 @@ import bd.secureotp.protocol.SotpCrypto;
 import bd.secureotp.protocol.Tpdu;
 
 /**
- * The SecureOTP platform (KGES in the design documents), protocol 3.0, SIM only.
+ * The SecureOTP platform (KGES in the design documents), protocol 3.1, SIM only.
  *
- * What it does: keeps the signed catalog of banks and a directory of SIMs and their slots, sends a bank's ML-KEM key and
+ * What it does: keeps the signed catalog of banks and a directory of SIMs and their slots, sends a bank's setup key and
  * ACTIVATE_SLOT to a SIM, relays the SIM's SLOT_PROOF to the bank (it cannot check it: that needs the bank's private
- * key and the setup code), forwards codes the bank sealed, and relays the SIM's reports.
+ * key and the setup code), forwards what the bank sealed or confirmed, and relays the SIM's reports.
  *
  * Moving a bank to another SIM (PROTOCOL section 6):
  *   The bank registers the same account on the new SIM. Once the bank accepts the new SIM's setup proof:
- *   - the old SIM still answers (a second SIM, a new number): the old SIM is asked to approve (HANDOVER_REQUEST). The
- *     bank checks the answer and confirms the move (confirmEndpointChange). "Not me" blocks the new SIM at once;
+ *   - the old SIM still answers (a second SIM, a new number): the old SIM is asked to approve (HANDOVER_REQUEST,
+ *     sealed by the bank). The bank checks the answer and confirms the move (confirmEndpointChange) or stops it (rejectSlot);
  *   - the old SIM is gone (SIM swap on the same number): the new SIM works, but in cooling-off for 48 hours and the
  *     bank is told (account.endpoint_changed) so it can limit payments;
  *   - the bank can always confirm a move itself after its own in-person check (confirmEndpointChange).
@@ -35,7 +35,9 @@ import bd.secureotp.protocol.Tpdu;
  * Any setup within 48 hours of a SIM swap is in cooling-off, whatever happened on the account in between (turned off and
  * on, set up twice, never set up before). Only the bank's own confirmation ends it early.
  *
- * What it never has: a setup code, a PIN, an OTP, or a key that opens or makes a code message.
+ * What it never has: a setup code, a PIN, an OTP, or any key of a SIM or a bank. It cannot read a code, and it cannot tell a SIM
+ * that a bank is ready, removed or moved: the SIM wants to see the bank's own tag for that. A reply from a phone number is
+ * therefore not proof of anything here either; the bank checks each one.
  */
 public final class Platform implements PlatformApi {
     /** SIM-swap cooling-off. */
@@ -55,25 +57,23 @@ public final class Platform implements PlatformApi {
     }
 
     /** Everything a bank needs to check the OLD SIM's answer to a move with the key it shares with that SIM. */
-    public record HandoverProof(byte[] oldSimId, int keyVersion, long counter, byte[] requestBody, int decision,
+    public record HandoverProof(byte[] oldSimId, int keyVersion, long counter, int decision,
                                 byte[] bankTag, byte[] newSimId, byte[] newKeyHash) {}
 
     /**
      * @param type     slot.activated | fraud.reported | account.endpoint_change_requested | account.endpoint_changed |
      *                 account.handover_approved | fraud.endpoint_change_rejected | sim.pin_reset
      * @param simId    the SIM the event is about (the new SIM for a move)
-     * @param kemCt    slot.activated: the SIM's ML-KEM-768 ciphertext, for the bank to open
+     * @param kemCt    slot.activated: the SIM's half of the key agreement (ML-KEM-768 and P-256), for the bank to open
      * @param report   fraud.reported: header and body of the report as the SIM sent it
      * @param tag      the SIM's proof for the bank to check (slot.activated, fraud.reported)
      * @param replaces slot.activated: the SIM this account was on before, or null for a first setup
-     * @param slotKey  slot.activated: the slot's share of the SIM's key. The bank needs it to derive its own key.
-     *                 Closed with the bank's ML-KEM key (SotpCrypto.wrapSlotKey): the platform cannot read it.
      */
     public record Event(String type, String msisdn, long serviceId, int keyVersion, byte[] simId,
                         byte[] kemCt, byte[] report, byte[] tag, long reference,
-                        String accountRef, byte[] replaces, long coolingUntil, HandoverProof handover, byte[] slotKey) {
+                        String accountRef, byte[] replaces, long coolingUntil, HandoverProof handover) {
         Event(String type, String msisdn, long serviceId, int keyVersion, byte[] simId, String accountRef) {
-            this(type, msisdn, serviceId, keyVersion, simId, null, null, null, 0, accountRef, null, 0, null, null);
+            this(type, msisdn, serviceId, keyVersion, simId, null, null, null, 0, accountRef, null, 0, null);
         }
     }
 
@@ -99,7 +99,10 @@ public final class Platform implements PlatformApi {
         long activateCounter;           // SLOT_PROOF must answer exactly this ACTIVATE_SLOT
         int nextVersion;                // a new setup on a slot in use, until its SLOT_PROOF arrives (0 = none)
         String nextAccountRef;
-        final List<Long> reported = new ArrayList<>();   // counters of the latest fraud reports, to drop replays
+        Previous previous;              // the key in use until the bank accepts the new one; null if there was none
+        final List<Long> reported = new ArrayList<>();   // the latest fraud reports passed on (start of their tag), to drop repeats
+        long reportsSince;              // reports passed on in this period: a phone can send any number of false ones
+        int reports;
         SlotState state = SlotState.WAITING_PROOF;
         String replaces;                // hex sim id of the SIM this account was on before
         long coolingUntil;
@@ -119,6 +122,9 @@ public final class Platform implements PlatformApi {
         }
 
     }
+
+    /** What a slot in use goes back to if the bank does not accept a new setup on it. The SIM does the same. */
+    private record Previous(int keyVersion, String accountRef, byte[] keyHash, byte[] confirmTag, SlotState state, String replaces, long coolingUntil) {}
 
     private record Sender(String id, String name, byte[] keys, byte[] entrySig, int nameIdx, Webhook webhook) {}
 
@@ -142,26 +148,25 @@ public final class Platform implements PlatformApi {
     private static final class Handover {
         final Slot old, neu;
         final long counter;
-        final byte[] body;
-        String result = "pending";
+        final List<Long> answers = new ArrayList<>();    // passed on to the bank (start of their tag)
 
-        Handover(Slot old, Slot neu, long counter, byte[] body) {
+        Handover(Slot old, Slot neu, long counter) {
             this.old = old;
             this.neu = neu;
             this.counter = counter;
-            this.body = body;
         }
     }
 
     /**
-     * A reserved header (OTP_DELIVER or UNLOCK): the bank seals its message under its own key with exactly this header.
+     * A reserved header (OTP_DELIVER, UNLOCK or HANDOVER_REQUEST): the bank seals its message under its own key with exactly this header.
      * keyHash names the key the SIM holds, so the bank notices if the platform is out of step.
      */
     public record Ticket(long id, byte[] header, byte[] keyHash) {}
 
     /** Limits on what strangers and banks can make the platform keep. */
     static final long REGISTRATION_TTL_S = 3600, TICKET_TTL_S = 600, MO_PART_TTL_S = 600;
-    static final int MAX_PARTIALS_PER_NUMBER = 4, MAX_AUDIT = 10_000;
+    static final int MAX_PARTIALS_PER_NUMBER = 4, MAX_AUDIT = 10_000, MAX_REPORTS = 30, MAX_ANSWERS = 8;
+    static final long REPORT_PERIOD_S = 600;
 
     private final PlatformKeys keys;
     private final SmsGateway sms;
@@ -203,14 +208,13 @@ public final class Platform implements PlatformApi {
             if (smsName(s.name(), s.id()).equals(smsName(displayName, senderId))) throw new IllegalArgumentException("the name is too close to " + s.name());
         }
         if (senders.size() >= MAX_BANKS) throw new IllegalStateException("the catalog is full");
-        for (long s : serviceIds) keys.bank(s, displayName, institutionPub, entrySignature);
         senders.put(senderId, new Sender(senderId, displayName, institutionPub, entrySignature, senders.size(), webhook));
         for (long s : serviceIds) serviceOwner.put(s, senderId);
-        catalog = null;                              // SIMs in use get the new entry from the card issuer (sendCatalogEntry)
+        catalog = null;                              // SIMs in use keep their list, unless their issuer can add to it (sendCatalogEntry)
         log("bank.added", senderId, 0);
     }
 
-    /** The bank signed its own entry: name and ML-KEM key are what the bank wants on the SIMs. */
+    /** The bank signed its own entry: name and setup key are what the bank wants on the SIMs. */
     private static void checkEntry(String name, byte[] institutionPub, byte[] entrySignature) {
         if (!SotpCrypto.verify(SotpCrypto.dsaPubOf(institutionPub), Sop.entrySigningMessage(name, SotpCrypto.kemPubOf(institutionPub)), entrySignature)) {
             throw new IllegalArgumentException("the catalog entry is not signed by the bank");
@@ -225,9 +229,6 @@ public final class Platform implements PlatformApi {
             throw new IllegalArgumentException("a bank's signing key is changed by the card issuer and the operator, not here");
         }
         checkEntry(s.name(), institutionPub, entrySignature);
-        for (Map.Entry<Long, String> e : serviceOwner.entrySet()) {
-            if (e.getValue().equals(senderId)) keys.bank(e.getKey(), s.name(), institutionPub, entrySignature);
-        }
         senders.replace(senderId, new Sender(s.id(), s.name(), institutionPub, entrySignature, s.nameIdx(), s.webhook()));
         catalog = null;
         log("bank.rekeyed", senderId, 0);
@@ -251,7 +252,7 @@ public final class Platform implements PlatformApi {
 
     /**
      * The catalog the applet is personalised with, and the platform's ML-DSA-65 signature over it. The personalisation
-     * system (CardIssuer) checks it and every bank's own signature, then gives each SIM the catalog with a MAC under that SIM's own key.
+     * system (CardIssuer) checks it and every bank's own signature before it writes the catalog into a SIM.
      */
     @Override
     public synchronized byte[][] signedCatalog() {
@@ -371,8 +372,9 @@ public final class Platform implements PlatformApi {
     }
 
     /**
-     * The bank sends its signature. The platform never sees the setup code. Sends the bank's ML-KEM key and
-     * ACTIVATE_SLOT. A slot in use keeps working until the person has answered on the SIM.
+     * The bank sends its signature. The platform never sees the setup code. Sends the bank's setup key and
+     * ACTIVATE_SLOT, both in the clear: the SIM believes the key only if it is the one in its own list, so a false message can at most
+     * show a question. A slot in use keeps its key until the bank has accepted the new one.
      */
     @Override
     public synchronized void institutionConfirm(String senderId, long regId, byte[] signature, String hint, int policy) {
@@ -388,6 +390,7 @@ public final class Platform implements PlatformApi {
         if (slot.serviceId != r.serviceId()) throw new IllegalStateException("slot taken by another bank");
         byte[] kemPub = SotpCrypto.kemPubOf(s.keys());
         synchronized (slot) {
+            if (slot.previous != null) goBack(slot);
             if (slot.state == SlotState.ACTIVE || slot.state == SlotState.COOLING) {
                 slot.nextVersion = r.keyVersion();
                 slot.nextAccountRef = r.accountRef();
@@ -401,12 +404,12 @@ public final class Platform implements PlatformApi {
                 slot.replaces = null;
             }
             for (int part = 0; part < Sop.BANK_KEY_PARTS; part++) {
-                send(sim, keys.macToSim(sim.simId(), r.serviceId(), r.keyVersion(), Sop.plain(new Sop.Header(Sop.BANK_KEY, r.slot(), slot.counter, now()),
-                        Sop.bankKeyBody(r.serviceId(), r.keyVersion(), s.nameIdx(), part, kemPub))));
+                send(sim, Sop.plain(new Sop.Header(Sop.BANK_KEY, r.slot(), slot.counter, now()),
+                        Sop.bankKeyBody(r.serviceId(), r.keyVersion(), s.nameIdx(), part, kemPub)));
             }
             slot.activateCounter = ++slot.counter;
             Sop.Header h = new Sop.Header(Sop.ACTIVATE_SLOT, r.slot(), slot.activateCounter, now(), r.serviceId(), r.keyVersion());
-            send(sim, keys.macToSim(sim.simId(), r.serviceId(), r.keyVersion(), Sop.plain(h, Sop.activateBody(s.nameIdx(), hint, policy))));
+            send(sim, Sop.plain(h, Sop.activateBody(s.nameIdx(), hint, policy)));
         }
         log("activate.sent", sim.msisdn(), r.serviceId());
     }
@@ -424,13 +427,13 @@ public final class Platform implements PlatformApi {
 
     /**
      * The bank checked the setup proof and accepts the SIM. First setup: ready. Same account on another SIM: the
-     * old SIM approves the move if it still answers (PENDING_HANDOVER), otherwise cooling-off (COOLING), as for every
+     * old SIM approves the move if it still answers (PENDING_HANDOVER; the bank asks it: prepareHandover), otherwise cooling-off (COOLING), as for every
      * setup within 48 hours of a SIM swap. confirmTag (SotpCrypto.confirmTag) lets the SIM see that the bank agreed.
      */
     @Override
     public synchronized SlotState confirmSlot(String senderId, byte[] simId, long serviceId, byte[] confirmTag) {
         authorise(senderId, serviceId);
-        if (confirmTag == null || confirmTag.length != Sop.MAC_LEN) throw new IllegalArgumentException("confirmation tag missing");
+        if (confirmTag == null || confirmTag.length != Sop.TAG_LEN) throw new IllegalArgumentException("confirmation tag missing");
         Sim sim = simById(simId);
         Slot slot = findSlot(sim, serviceId);
         if (slot == null || slot.state != SlotState.AWAITING_BANK) throw new IllegalStateException("no setup waiting for the bank on this SIM");
@@ -441,10 +444,9 @@ public final class Platform implements PlatformApi {
         long swapEnds = verified.contains(verifiedKey(slot)) ? 0 : swappedAt.getOrDefault(sim.msisdn(), -COOLING_OFF_S) + COOLING_OFF_S;
         if (usable && reachable(sims.get(old.simId))) {
             slot.state = SlotState.PENDING_HANDOVER;          // not used for delivery until the move is approved
-            sendStatus(slot, Sop.ST_WAITING_OLD);
+            sendStatus(slot, Sop.ST_WAITING_OLD, slot.confirmTag);
             notify(senderId, new Event("account.endpoint_change_requested", sim.msisdn(), serviceId, slot.keyVersion,
                     sim.simId().clone(), slot.accountRef));
-            sendHandoverRequest(old, slot);
         } else {
             long until = Math.max(slot.coolingUntil, Math.max(swapEnds, usable ? now() + COOLING_OFF_S : 0));
             accountBindings.put(binding(slot), sim.key());
@@ -452,14 +454,16 @@ public final class Platform implements PlatformApi {
             if (until > now()) {
                 slot.state = SlotState.COOLING;
                 slot.coolingUntil = until;
-                sendStatus(slot, Sop.ST_COOLING);
+                slot.previous = null;
+                sendStatus(slot, Sop.ST_COOLING, slot.confirmTag);
                 notify(senderId, new Event("account.endpoint_changed", sim.msisdn(), serviceId, slot.keyVersion,
                         sim.simId().clone(), null, null, null, 0, slot.accountRef, old == null ? null : Hex.decode(old.simId),
-                        slot.coolingUntil, null, null));
+                        slot.coolingUntil, null));
             } else {
                 slot.state = SlotState.ACTIVE;
                 slot.coolingUntil = 0;
-                sendStatus(slot, Sop.ST_READY);
+                slot.previous = null;
+                sendStatus(slot, Sop.ST_READY, slot.confirmTag);
             }
         }
         log("slot." + slot.state.name().toLowerCase(), sim.msisdn(), serviceId);
@@ -468,29 +472,58 @@ public final class Platform implements PlatformApi {
 
     /** rejectSlot for the setup waiting on the number's current SIM. */
     @Override
-    public void rejectSlot(String senderId, String msisdn, long serviceId) {
-        rejectSlot(senderId, currentSimOf(msisdn).simId(), serviceId);
+    public void rejectSlot(String senderId, String msisdn, long serviceId, byte[] tags) {
+        rejectSlot(senderId, currentSimOf(msisdn).simId(), serviceId, tags);
     }
 
-    /** The bank's check failed (wrong setup code, or keys that are not the SIM's). */
+    /**
+     * The bank does not accept the SIM: its check failed (wrong setup code, or keys that are not the SIM's), or the customer said "not
+     * me" on the old SIM. A slot that was in use before goes back to the key it had.
+     *
+     * @param tags the bank's word for the SIM, 16 bytes: SotpCrypto.noticeTag for ST_FAILED (or ST_BLOCKED while a move is waiting).
+     *             Two of them if the bank has just changed its setup key and cannot tell which one the SIM used, none if it
+     *             could not read the SIM's message
+     */
     @Override
-    public synchronized void rejectSlot(String senderId, byte[] simId, long serviceId) {
+    public synchronized void rejectSlot(String senderId, byte[] simId, long serviceId, byte[] tags) {
         authorise(senderId, serviceId);
+        if (tags == null || tags.length % Sop.TAG_LEN != 0 || tags.length > 2 * Sop.TAG_LEN) throw new IllegalArgumentException("notice tag expected");
         Sim sim = simById(simId);
         Slot slot = findSlot(sim, serviceId);
-        if (slot == null || slot.state != SlotState.AWAITING_BANK) throw new IllegalStateException("no setup waiting for the bank on this SIM");
-        sendStatus(slot, Sop.ST_FAILED);
-        slot.state = SlotState.FAILED;
-        log("slot.rejected", sim.msisdn(), serviceId);
+        boolean move = slot != null && slot.state == SlotState.PENDING_HANDOVER;
+        if (slot == null || (slot.state != SlotState.AWAITING_BANK && !move)) throw new IllegalStateException("no setup waiting for the bank on this SIM");
+        for (int at = 0; at < tags.length; at += Sop.TAG_LEN) {
+            sendStatus(slot, move ? Sop.ST_BLOCKED : Sop.ST_FAILED, Hex.slice(tags, at, at + Sop.TAG_LEN));
+        }
+        handovers.removeIf(h -> h.neu == slot);
+        slot.state = move ? SlotState.BLOCKED : SlotState.FAILED;
+        if (slot.previous != null) goBack(slot);
+        log(move ? "slot.blocked" : "slot.rejected", sim.msisdn(), serviceId);
+    }
+
+    private static void goBack(Slot slot) {
+        Previous p = slot.previous;
+        slot.previous = null;
+        slot.keyVersion = p.keyVersion();
+        slot.accountRef = p.accountRef();
+        slot.keyHash = p.keyHash();
+        slot.confirmTag = p.confirmTag();
+        slot.state = p.state();
+        slot.replaces = p.replaces();
+        slot.coolingUntil = p.coolingUntil();
     }
 
     /**
      * The bank confirms a change of SIM: it checked the old SIM's approval itself, or the old SIM is lost or never answered, and the bank re-verified the customer itself
      * (branch, agent with NID biometric, call-back). The new SIM becomes active; the old one stops getting codes.
+     *
+     * @param movedTag for the old SIM: SotpCrypto.noticeTag for ST_MOVED under the key the bank shares with it, or null if the bank
+     *                 has none (nothing is sent to the old SIM then)
      */
     @Override
-    public synchronized void confirmEndpointChange(String senderId, byte[] simId, long serviceId) {
+    public synchronized void confirmEndpointChange(String senderId, byte[] simId, long serviceId, byte[] movedTag) {
         authorise(senderId, serviceId);
+        if (movedTag != null && movedTag.length != Sop.TAG_LEN) throw new IllegalArgumentException("notice tag expected");
         Sim sim = simById(simId);
         Slot neu = findSlot(sim, serviceId);
         if (neu == null || (neu.state != SlotState.PENDING_HANDOVER && neu.state != SlotState.COOLING)) {
@@ -502,13 +535,14 @@ public final class Platform implements PlatformApi {
             Slot old = findSlot(sims.get(neu.replaces), serviceId);
             if (old != null && (old.state == SlotState.ACTIVE || old.state == SlotState.COOLING)) {
                 old.state = SlotState.MOVED;
-                if (reachable(sims.get(old.simId))) sendStatus(old, Sop.ST_MOVED);
+                if (movedTag != null && reachable(sims.get(old.simId))) sendStatus(old, Sop.ST_MOVED, movedTag);
             }
         }
         neu.state = SlotState.ACTIVE;
         neu.coolingUntil = 0;
+        neu.previous = null;
         accountBindings.put(binding(neu), sim.key());
-        sendStatus(neu, Sop.ST_READY);
+        sendStatus(neu, Sop.ST_READY, neu.confirmTag);
         log("move.bank_confirmed", sim.msisdn(), serviceId);
     }
 
@@ -525,10 +559,35 @@ public final class Platform implements PlatformApi {
         return reserve(senderId, msisdn, serviceId, Sop.UNLOCK);
     }
 
+    /**
+     * The new SIM's setup waits for the old SIM (confirmSlot returned PENDING_HANDOVER): the header for the bank's question to the old
+     * SIM, HANDOVER_REQUEST with Sop.handoverRequestBody, sealed with the key the bank shares with the old SIM.
+     *
+     * @param simId the new SIM
+     */
+    @Override
+    public synchronized Ticket prepareHandover(String senderId, byte[] simId, long serviceId) {
+        authorise(senderId, serviceId);
+        expire();
+        Slot neu = findSlot(simById(simId), serviceId);
+        if (neu == null || neu.state != SlotState.PENDING_HANDOVER) throw new IllegalStateException("no change of SIM waiting for this SIM");
+        Slot old = findSlot(sims.get(neu.replaces), serviceId);
+        if (old == null || !reachable(sims.get(old.simId)) || (old.state != SlotState.ACTIVE && old.state != SlotState.COOLING)) {
+            throw new IllegalStateException("the old SIM cannot be asked");
+        }
+        Ticket t = reserve(old, Sop.HANDOVER_REQUEST);
+        handovers.removeIf(h -> h.old == old || h.neu == neu);
+        handovers.add(new Handover(old, neu, Sop.Header.decode(t.header()).counter()));
+        return t;
+    }
+
     private synchronized Ticket reserve(String senderId, String msisdn, long serviceId, int type) {
         authorise(senderId, serviceId);
         expire();
-        Slot slot = activeSlot(msisdn, serviceId);
+        return reserve(activeSlot(msisdn, serviceId), type);
+    }
+
+    private Ticket reserve(Slot slot, int type) {
         byte[] header;
         synchronized (slot) {
             header = new Sop.Header(type, slot.index, ++slot.counter, now()).encode();
@@ -547,22 +606,25 @@ public final class Platform implements PlatformApi {
         if (message.length < header.length || !Arrays.equals(header, Hex.slice(message, 0, header.length))) {
             throw new IllegalArgumentException("message does not carry the reserved header");
         }
-        boolean unlock = header[1] == Sop.UNLOCK;
+        boolean unlock = header[1] == Sop.UNLOCK, move = header[1] == Sop.HANDOVER_REQUEST;
         if (unlock && message.length != Sop.HEADER_LEN + Sop.SALT_LEN + 1 + Sop.TAG_LEN) {
             throw new IllegalArgumentException("not a PIN unlock message");
         }
-        if (!unlock) checkSize(senderId, message.length);
+        if (move && (message.length < Sop.HANDOVER_REQUEST_MIN || message.length > Sop.HANDOVER_REQUEST_MAX)) {
+            throw new IllegalArgumentException("not a question about a move");
+        }
+        if (!unlock && !move) checkSize(senderId, message.length);
         tickets.remove(ticketId);
         Slot slot = t.slot();
         Sim sim = sims.get(slot.simId);
         send(sim, message);
-        log(unlock ? "unlock.sent" : "otp.forwarded", sim.msisdn(), slot.serviceId);
+        log(unlock ? "unlock.sent" : move ? "handover.requested" : "otp.forwarded", sim.msisdn(), slot.serviceId);
         if (unlock) {
             // One PIN guards every bank on the SIM: the others hear that it was reset and can limit payments for a while.
             for (Slot other : sim.slots().values()) {
                 if (other.senderId.equals(senderId) || (other.state != SlotState.ACTIVE && other.state != SlotState.COOLING)) continue;
                 notify(other.senderId, new Event("sim.pin_reset", sim.msisdn(), other.serviceId, other.keyVersion, sim.simId().clone(),
-                        null, null, null, 0, other.accountRef, null, now() + COOLING_OFF_S, null, null));
+                        null, null, null, 0, other.accountRef, null, now() + COOLING_OFF_S, null));
             }
         }
     }
@@ -574,12 +636,13 @@ public final class Platform implements PlatformApi {
         throw new IllegalArgumentException("code message has the wrong length for this bank's wording setting (" + length + " bytes)");
     }
 
-    /** Remove a bank from the SIM. */
+    /** Remove a bank from the SIM. tag: the bank's own word for it, SotpCrypto.noticeTag for REVOKE_SLOT. */
     @Override
-    public synchronized void revoke(String senderId, String msisdn, long serviceId) {
+    public synchronized void revoke(String senderId, String msisdn, long serviceId, byte[] tag) {
         authorise(senderId, serviceId);
+        if (tag == null || tag.length != Sop.TAG_LEN) throw new IllegalArgumentException("notice tag expected");
         Slot slot = activeSlot(msisdn, serviceId);
-        sendSealed(slot, Sop.REVOKE_SLOT, new byte[] {1});
+        sendNotice(slot, Sop.REVOKE_SLOT, Sop.REVOKE_SLOT, tag);
         slot.state = SlotState.REVOKED;
         accountBindings.remove(binding(slot));
         log("slot.revoked", msisdn, serviceId);
@@ -672,7 +735,10 @@ public final class Platform implements PlatformApi {
         return null;
     }
 
-    /** An MO from a number comes from the SIM the operator serves it with now. */
+    /**
+     * An MO from a number comes from the phone the operator serves it with now: from its SIM, or from any program on that phone. Only
+     * the bank can tell which (its tag), so nothing here is decided on the word of an MO, and repeats are told apart by the tag.
+     */
     private synchronized void onMo(String msisdn, byte[] m) {
         String k = current.get(msisdn);
         if (k == null || m.length < Sop.HEADER_LEN) return;
@@ -685,23 +751,22 @@ public final class Platform implements PlatformApi {
         }
         Slot slot = sim.slots().get(h.slot());
         if (slot == null) return;
-        boolean proof = h.type() == Sop.SLOT_PROOF;
-        int ver = proof && slot.nextVersion != 0 ? slot.nextVersion : slot.keyVersion;
-        m = keys.checkFromSim(sim.simId(), slot.serviceId, ver, m);          // only the SIM holding the key
-        if (m == null) {
-            log("mo.bad_mac", msisdn, slot.serviceId);
-            return;
-        }
-        if (proof) {
+        if (h.type() == Sop.SLOT_PROOF) {
             if (m.length == Sop.SLOT_PROOF_LEN && h.counter() == slot.activateCounter
                     && (slot.state == SlotState.WAITING_PROOF || slot.nextVersion != 0)) onSlotProof(sim, slot, m);
         } else if (h.type() == Sop.FRAUD_REPORT && m.length == Sop.FRAUD_REPORT_LEN && slot.keyHash != null) {
-            if (slot.reported.contains(h.counter())) return;           // the same report again
-            slot.reported.add(h.counter());
+            long tag = java.nio.ByteBuffer.wrap(m, 16, 8).getLong();
+            if (h.counter() > slot.counter || slot.reported.contains(tag)) return;           // of no code, or the same report again
+            if (now() - slot.reportsSince >= REPORT_PERIOD_S) {
+                slot.reportsSince = now();
+                slot.reports = 0;
+            }
+            if (++slot.reports > MAX_REPORTS) return;
+            slot.reported.add(tag);
             if (slot.reported.size() > 16) slot.reported.remove(0);
             log("fraud.reported", msisdn, slot.serviceId);
             notify(slot.senderId, new Event("fraud.reported", msisdn, slot.serviceId, slot.keyVersion, sim.simId().clone(),
-                    null, Hex.slice(m, 0, 16), Hex.slice(m, 16, 48), Hex.readU32(m, 12), slot.accountRef, null, 0, null, null));
+                    null, Hex.slice(m, 0, 16), Hex.slice(m, 16, 48), Hex.readU32(m, 12), slot.accountRef, null, 0, null));
         } else if (h.type() == Sop.HANDOVER_RESPONSE && m.length == Sop.HANDOVER_RESPONSE_LEN && slot.keyHash != null) {
             onHandoverResponse(slot, h.counter(), m[11] & 0xFF, Hex.slice(m, 12, 44));
         }
@@ -709,7 +774,9 @@ public final class Platform implements PlatformApi {
 
     private void onSlotProof(Sim sim, Slot slot, byte[] m) {
         handovers.removeIf(h -> h.old == slot || h.neu == slot);
-        if (slot.nextVersion != 0) {                                    // the SIM has replaced its old key by now
+        slot.previous = null;
+        if (slot.nextVersion != 0) {                                    // both sides keep the old key until the bank has decided
+            slot.previous = new Previous(slot.keyVersion, slot.accountRef, slot.keyHash, slot.confirmTag, slot.state, slot.replaces, slot.coolingUntil);
             slot.keyVersion = slot.nextVersion;
             slot.accountRef = slot.nextAccountRef;
             slot.nextVersion = 0;
@@ -726,62 +793,43 @@ public final class Platform implements PlatformApi {
         // The bank opens the ciphertext, checks the setup code and decides; the SIM says "ready" only after confirmSlot.
         notify(slot.senderId, new Event("slot.activated", sim.msisdn(), slot.serviceId, slot.keyVersion, sim.simId().clone(),
                 ct, null, Hex.slice(m, 11 + SotpCrypto.KEM_CT_LEN, m.length), 0, slot.accountRef,
-                slot.replaces == null ? null : Hex.decode(slot.replaces), 0, null, keys.wrapSlotKey(sim.simId(), slot.serviceId, slot.keyVersion)));
+                slot.replaces == null ? null : Hex.decode(slot.replaces), 0, null));
     }
 
     // ------------------------------------------------------------------ HANDOVER (move a bank to another SIM)
-    private void sendHandoverRequest(Slot old, Slot neu) {
-        byte[] body = Sop.handoverRequestBody(sims.get(neu.simId).simId(), neu.keyHash, "a new SIM");
-        long ctr = sendSealed(old, Sop.HANDOVER_REQUEST, body);
-        handovers.removeIf(h -> h.old == old || h.neu == neu);
-        handovers.add(new Handover(old, neu, ctr, body));
-        log("handover.requested", sims.get(old.simId).msisdn(), old.serviceId);
-    }
-
     /**
      * The old SIM answered. Only the bank can check the answer (it carries a tag under the key the bank shares with
-     * that SIM), so an approval changes nothing here until the bank confirms. "Not me" blocks the new SIM at once:
-     * the safe side needs no second opinion.
+     * that SIM), so nothing changes here until the bank confirms the move or stops it. The new SIM gets no code before that.
      */
     private void onHandoverResponse(Slot old, long counter, int decision, byte[] bankTag) {
         Handover h = null;
-        for (Handover x : handovers) if (x.old == old && x.counter == counter && x.result.equals("pending")) h = x;
-        if (h == null || (decision != Sop.DECISION_APPROVE && decision != Sop.DECISION_NOT_ME)) return;
+        for (Handover x : handovers) if (x.old == old && x.counter == counter) h = x;
+        if (h == null || h.neu.state != SlotState.PENDING_HANDOVER || (decision != Sop.DECISION_APPROVE && decision != Sop.DECISION_NOT_ME)) return;
+        long tag = java.nio.ByteBuffer.wrap(bankTag).getLong();
+        if (h.answers.contains(tag) || h.answers.size() >= MAX_ANSWERS) return;
+        h.answers.add(tag);
         Sim oldSim = sims.get(old.simId), newSim = sims.get(h.neu.simId);
         Slot neu = h.neu;
-        HandoverProof proof = new HandoverProof(oldSim.simId().clone(), old.keyVersion, counter, h.body.clone(), decision,
+        HandoverProof proof = new HandoverProof(oldSim.simId().clone(), old.keyVersion, counter, decision,
                 bankTag, newSim.simId().clone(), neu.keyHash.clone());
         boolean approved = decision == Sop.DECISION_APPROVE;
-        if (approved) {
-            h.result = "approved";
-        } else {
-            handovers.remove(h);
-            neu.state = SlotState.BLOCKED;
-            sendStatus(neu, Sop.ST_BLOCKED);
-        }
         log(approved ? "handover.approved" : "handover.not_me", newSim.msisdn(), old.serviceId);
         notify(neu.senderId, new Event(approved ? "account.handover_approved" : "fraud.endpoint_change_rejected", newSim.msisdn(),
-                neu.serviceId, neu.keyVersion, newSim.simId().clone(), null, null, null, 0, neu.accountRef, oldSim.simId().clone(), 0, proof, null));
+                neu.serviceId, neu.keyVersion, newSim.simId().clone(), null, null, null, 0, neu.accountRef, oldSim.simId().clone(), 0, proof));
     }
 
     // ------------------------------------------------------------------ internals
-    private void sendStatus(Slot slot, int status) {
-        byte[] body = {(byte) status};
-        if (status == Sop.ST_READY || status == Sop.ST_COOLING) body = Hex.concat(body, slot.confirmTag);
-        sendSealed(slot, Sop.SLOT_STATUS, body);
+    private void sendStatus(Slot slot, int status, byte[] tag) {
+        sendNotice(slot, Sop.SLOT_STATUS, status, tag);
     }
 
-    /** A notice of the platform (status, remove, move), sealed with its own key for the slot. Returns its counter. */
-    private long sendSealed(Slot slot, int type, byte[] body) {
-        Sim sim = sims.get(slot.simId);
-        long ctr;
-        byte[] msg;
+    /** Passes on the bank's word about a setup. The SIM checks the bank's tag; without it the message does nothing. */
+    private void sendNotice(Slot slot, int type, int status, byte[] tag) {
+        Sop.Header h;
         synchronized (slot) {
-            ctr = ++slot.counter;
-            msg = keys.sealNotice(sim.simId(), slot.serviceId, slot.keyVersion, new Sop.Header(type, slot.index, ctr, now()), body);
+            h = new Sop.Header(type, slot.index, ++slot.counter, now());
         }
-        send(sim, msg);
-        return ctr;
+        send(sims.get(slot.simId), Sop.plain(h, Sop.statusBody(status, tag)));
     }
 
     /** Sends to a SIM only while the operator still serves its number with it: never to the SIM that replaced it. */
@@ -911,6 +959,19 @@ public final class Platform implements PlatformApi {
                 str(out, sl.nextAccountRef);
                 out.writeInt(sl.reported.size());
                 for (long c : sl.reported) out.writeLong(c);
+                out.writeLong(sl.reportsSince);
+                out.writeInt(sl.reports);
+                Previous pr = sl.previous;
+                out.writeBoolean(pr != null);
+                if (pr != null) {
+                    out.writeInt(pr.keyVersion());
+                    str(out, pr.accountRef());
+                    bytes(out, pr.keyHash());
+                    bytes(out, pr.confirmTag());
+                    out.writeByte(pr.state().ordinal());
+                    str(out, pr.replaces());
+                    out.writeLong(pr.coolingUntil());
+                }
                 out.writeByte(sl.state.ordinal());
                 str(out, sl.replaces);
                 out.writeLong(sl.coolingUntil);
@@ -933,8 +994,8 @@ public final class Platform implements PlatformApi {
             str(out, h.neu.simId);
             out.writeInt(h.neu.index);
             out.writeLong(h.counter);
-            bytes(out, h.body);
-            str(out, h.result);
+            out.writeInt(h.answers.size());
+            for (long t : h.answers) out.writeLong(t);
         }
         out.writeInt(registrations.size());
         for (Registration r : registrations.values()) {
@@ -1008,7 +1069,6 @@ public final class Platform implements PlatformApi {
             long service = in.readLong();
             Sender owner = senders.get(str(in));
             serviceOwner.put(service, owner.id());
-            keys.bank(service, owner.name(), owner.keys(), owner.entrySig());        // a new or wiped node learns them here
         }
         catalog = bytes(in);
         catalogSig = bytes(in);
@@ -1031,6 +1091,11 @@ public final class Platform implements PlatformApi {
                 sl.nextVersion = in.readInt();
                 sl.nextAccountRef = str(in);
                 for (int c = in.readInt(); c > 0; c--) sl.reported.add(in.readLong());
+                sl.reportsSince = in.readLong();
+                sl.reports = in.readInt();
+                if (in.readBoolean()) {
+                    sl.previous = new Previous(in.readInt(), str(in), bytes(in), bytes(in), SlotState.values()[in.readUnsignedByte()], str(in), in.readLong());
+                }
                 sl.state = SlotState.values()[in.readUnsignedByte()];
                 sl.replaces = str(in);
                 sl.coolingUntil = in.readLong();
@@ -1049,8 +1114,8 @@ public final class Platform implements PlatformApi {
         for (int i = 0; i < n; i++) {
             Slot old = sims.get(str(in)).slots().get(in.readInt());
             Slot neu = sims.get(str(in)).slots().get(in.readInt());
-            Handover h = new Handover(old, neu, in.readLong(), bytes(in));
-            h.result = str(in);
+            Handover h = new Handover(old, neu, in.readLong());
+            for (int c = in.readInt(); c > 0; c--) h.answers.add(in.readLong());
             handovers.add(h);
         }
         n = in.readInt();
@@ -1089,7 +1154,7 @@ public final class Platform implements PlatformApi {
         }
     }
 
-    private static final int STATE_VERSION = 3;
+    private static final int STATE_VERSION = 4;
 
     private static void str(java.io.DataOutputStream out, String s) throws java.io.IOException {
         bytes(out, s == null ? null : s.getBytes(java.nio.charset.StandardCharsets.UTF_8));

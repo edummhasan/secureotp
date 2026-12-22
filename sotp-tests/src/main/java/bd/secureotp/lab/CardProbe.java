@@ -36,7 +36,8 @@ public final class CardProbe {
     /** Must match SotpProbeApplet.algs() order. Needed = the SecureOTP applet cannot run without it. */
     static final String[][] ALGS = {
             {"SHA-384", "needed"}, {"AES-128 block cipher, ECB (also used with a 256-bit key)", "needed"}, {"AES-256 key", "needed"},
-            {"AES-256 key in RAM", "needed"}, {"Secure random", "needed"}, {"SHA3-256 (native)", "optional (the applet brings its own Keccak)"}};
+            {"AES-256 key in RAM", "needed"}, {"Secure random", "needed"}, {"SHA3-256 (native)", "optional (the applet brings its own Keccak)"},
+            {"ECDH, plain X coordinate", "needed"}, {"P-256 key pair made on the card, and ECDH with it", "needed"}};
 
     /** Thousand-step loops in one ML-KEM-768 encapsulation: 20.4 million bytecodes against 37,000 for the probe's loop, both counted. */
     private static final double ML_KEM_THOUSAND_STEPS = 550;
@@ -100,21 +101,21 @@ public final class CardProbe {
         r.append("\n## Timing (issue #18)\n\nEach operation repeated on the card in one APDU; the APDU round trip is subtracted.\n\n");
         r.append("| Operation | ms per operation |\n|---|---|\n");
         double base = time(() -> card.transmit(apdu(0x05, 3, 0, null)), 5);
-        String[] ops = {"SHA-384, 128 bytes", "AES-256, 128 bytes", "1,000 16-bit steps in RAM"};
-        int[] reps = {20, 20, 2}, need = {0, 3, 4};
+        String[] ops = {"SHA-384, 128 bytes", "AES-256, 128 bytes", "1,000 16-bit steps in RAM", "P-256 key pair and ECDH"};
+        int[] reps = {20, 20, 2, 2}, need = {0, 3, 4, 7}, code = {0, 1, 2, 4};
         double[] ms = new double[ops.length];
         for (int op = 0; op < ops.length; op++) {
             if (algs[need[op]] != 0) {
                 r.append("| ").append(ops[op]).append(" | not supported |\n");
                 continue;
             }
-            final int o = op, n = reps[op];
+            final int o = code[op], n = reps[op];
             ms[op] = Math.max((time(() -> card.transmit(apdu(0x05, o, n, null)), 3) - base) / n, 0);
             r.append(String.format("| %s | %.1f |%n", ops[op], ms[op]));
         }
         // Rough: a code costs 2 HMACs (about 8 SHA-384 blocks) and about 12 AES blocks; a setup is dominated by ML-KEM.
-        double open = 8 * ms[0] + 2 * ms[1], setup = ML_KEM_THOUSAND_STEPS * ms[2] / 1000;
-        r.append(String.format("%nRough estimates: opening a sealed code %.0f ms of card time (target under 1,000 ms); the ML-KEM step when a bank is "
+        double open = 8 * ms[0] + 2 * ms[1], setup = (ML_KEM_THOUSAND_STEPS * ms[2] + ms[3]) / 1000;
+        r.append(String.format("%nRough estimates: opening a sealed code %.0f ms of card time (target under 1,000 ms); the key agreement when a bank is "
                 + "set up, once per bank, %.0f s (target under 30 s). CardBenchmark measures both on the real applet.%n", open, setup));
         if (open > 1000 || setup > 30) problems++;
 

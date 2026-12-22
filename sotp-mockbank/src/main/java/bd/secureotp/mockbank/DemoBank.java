@@ -162,7 +162,7 @@ public final class DemoBank implements Platform.Webhook {
     }
 
     /**
-     * A new ML-KEM key for setups from now on (a yearly change, or the old one may have leaked). SIMs already set up keep
+     * A new setup key for setups from now on (a yearly change, or the old one may have leaked). SIMs already set up keep
      * working: their key does not depend on it any more. SIMs learn the new key from the card issuer.
      */
     public void changeKemKey() {
@@ -292,32 +292,46 @@ public final class DemoBank implements Platform.Webhook {
     }
 
     /**
-     * Opens the SIM's ciphertext and checks that the setup code was typed on that SIM. Returns the key the bank now
-     * shares with it, or null. Nobody but the holder of the bank's ML-KEM key can compute it, and nobody without the
-     * SIM's own key either.
-     *
-     * @param slotKey the SIM's share for this bank, closed with the bank's ML-KEM key (SotpCrypto.wrapSlotKey)
+     * Opens the SIM's key message and checks that the setup code was typed on that SIM. Returns the key the bank now
+     * shares with it, or null. Nobody but the holder of the bank's setup key can compute it.
      */
-    public byte[] openSetup(byte[] simId, int keyVersion, byte[] kemCt, byte[] tag, String code, byte[] slotKey) {
-        if (kemCt == null || kemCt.length != SotpCrypto.KEM_CT_LEN) return null;
-        SotpCrypto.KemKeyPair[] mine = oldKem == null ? new SotpCrypto.KemKeyPair[] {key.kem()} : new SotpCrypto.KemKeyPair[] {key.kem(), oldKem};
-        byte[] open = null;
-        for (SotpCrypto.KemKeyPair kem : mine) if (open == null) open = SotpCrypto.unwrapSlotKey(kem, simId, serviceId, keyVersion, slotKey);
-        if (open == null) return null;
-        for (SotpCrypto.KemKeyPair kem : mine) {
-            byte[] k = SotpCrypto.bankKey(kem.decapsulate(kemCt), open, simId, serviceId, keyVersion, kem.pub(), kemCt);
+    public byte[] openSetup(byte[] simId, int keyVersion, byte[] kemCt, byte[] tag, String code) {
+        for (byte[] k : possibleKeys(simId, keyVersion, kemCt)) {
             if (SotpCrypto.equal(SotpCrypto.slotProof(k, code, simId, serviceId, keyVersion, kemCt), tag)) return k;
         }
         return null;
     }
 
+    /** The key a SIM made with this message: one, or two while SIMs may still use the bank's previous setup key. */
+    private List<byte[]> possibleKeys(byte[] simId, int keyVersion, byte[] kemCt) {
+        List<byte[]> out = new ArrayList<>();
+        if (kemCt == null || kemCt.length != SotpCrypto.KEM_CT_LEN) return out;
+        for (SotpCrypto.KemKeyPair kem : oldKem == null ? List.of(key.kem()) : List.of(key.kem(), oldKem)) {
+            try {
+                out.add(SotpCrypto.bankKey(kem.decapsulate(kemCt), simId, serviceId, keyVersion, kem.pub(), kemCt));
+            } catch (IllegalArgumentException notFromASim) {
+                return List.of();
+            }
+        }
+        return out;
+    }
+
+    /** The bank's word that a setup has ended (Sop.ST_BLOCKED, ST_FAILED, ST_MOVED or REVOKE_SLOT). The SIM believes no one else. */
+    private byte[] notice(Keys k, int status) {
+        return SotpCrypto.noticeTag(k.bankKey(), k.simId(), serviceId, k.keyVersion(), status);
+    }
+
     private void onSlotActivated(Platform.Event e) {
         PendingSetup s = setups.remove(Hex.encode(e.simId()));      // one try per code, only for a SIM we signed for
         byte[] bankKey = s == null || !s.accountNo().equals(e.accountRef()) || now() > s.expiresAt() ? null
-                : openSetup(e.simId(), e.keyVersion(), e.kemCt(), e.tag(), s.code(), e.slotKey());
+                : openSetup(e.simId(), e.keyVersion(), e.kemCt(), e.tag(), s.code());
         if (bankKey == null) {
             log.add("setup.rejected " + (s == null ? e.msisdn() : s.accountNo()));
-            platform.rejectSlot(senderId, e.simId(), serviceId);
+            byte[] tags = {};
+            for (byte[] k : possibleKeys(e.simId(), e.keyVersion(), e.kemCt())) {
+                tags = Hex.concat(tags, SotpCrypto.noticeTag(k, e.simId(), serviceId, e.keyVersion(), Sop.ST_FAILED));
+            }
+            platform.rejectSlot(senderId, e.simId(), serviceId, tags);
             return;
         }
         String acct = s.accountNo();
@@ -344,7 +358,25 @@ public final class DemoBank implements Platform.Webhook {
             pending.remove(acct);
             current.put(acct, k);
             if (st == Platform.SlotState.COOLING) limitUntil(acct, now() + Platform.COOLING_OFF_S);
+        } else if (st == Platform.SlotState.PENDING_HANDOVER) {
+            askOldSim(acct, k);
         }
+    }
+
+    /** "Move to a new SIM?" on the old SIM, sealed with the key only that SIM and the bank have. */
+    private void askOldSim(String acct, Keys neu) {
+        Keys old = current.get(acct);
+        if (old == null) return;                                    // nobody to ask: the customer comes to the bank
+        try {
+            Platform.Ticket t = platform.prepareHandover(senderId, neu.simId(), serviceId);
+            platform.deliverPrepared(senderId, t.id(), Sop.seal(old.bankKey(), old.address(serviceId), Sop.Header.decode(t.header()), question(neu)));
+        } catch (IllegalStateException unreachable) {
+            log.add("move.old_sim_unreachable " + acct);
+        }
+    }
+
+    private static byte[] question(Keys neu) {
+        return Sop.handoverRequestBody(neu.simId(), neu.keyHash(), "a new SIM");
     }
 
     /** The SIM behind the number changed. The new SIM works, with a payment limit until cooling-off ends. */
@@ -389,8 +421,8 @@ public final class DemoBank implements Platform.Webhook {
     }
 
     /**
-     * The old SIM answered the move. The bank does not take the platform's word: it checks the old SIM's tag itself, and
-     * that the request the customer approved names exactly the new SIM and its new key. Only then it confirms the move.
+     * The old SIM answered the move. The bank does not take the platform's word: it checks the old SIM's tag itself, over
+     * the question the bank asked, which names the new SIM and its new key. Only then it confirms the move, or stops it.
      */
     private void onHandoverAnswer(Platform.Event e) {
         String acct = e.accountRef();
@@ -399,20 +431,19 @@ public final class DemoBank implements Platform.Webhook {
         boolean valid = old != null && neu != null && p != null
                 && Arrays.equals(p.oldSimId(), old.simId()) && p.keyVersion() == old.keyVersion()
                 && Arrays.equals(p.newSimId(), neu.simId())
-                && Arrays.equals(Hex.slice(p.requestBody(), 1, 9), neu.simId())
-                && Arrays.equals(Hex.slice(p.requestBody(), 9, 25), neu.keyHash())
                 && SotpCrypto.equal(p.bankTag(), SotpCrypto.handoverTag(old.bankKey(), old.simId(), serviceId, old.keyVersion(),
-                        p.counter(), p.requestBody(), p.decision()));
+                        p.counter(), question(neu), p.decision()));
         if (!valid) {
             log.add("move.proof_invalid " + acct);
             return;
         }
         pending.remove(acct);
         if (p.decision() == Sop.DECISION_APPROVE) {
-            platform.confirmEndpointChange(senderId, neu.simId(), serviceId);
+            platform.confirmEndpointChange(senderId, neu.simId(), serviceId, notice(old, Sop.ST_MOVED));
             current.put(acct, neu);
             log.add("move.approved " + acct);
         } else {
+            platform.rejectSlot(senderId, neu.simId(), serviceId, notice(neu, Sop.ST_BLOCKED));
             log.add("fraud.endpoint_change_rejected " + acct);
         }
     }
@@ -429,7 +460,7 @@ public final class DemoBank implements Platform.Webhook {
         Keys cur = current.get(accountNo);
         Keys target = neu != null ? neu : cur;
         if (target == null) throw new IllegalStateException("no change of SIM for this account");
-        platform.confirmEndpointChange(senderId, target.simId(), serviceId);
+        platform.confirmEndpointChange(senderId, target.simId(), serviceId, neu == null || cur == null ? null : notice(cur, Sop.ST_MOVED));
         pending.remove(accountNo);
         current.put(accountNo, target);
         limitedUntil.remove(accountNo);                       // the customer stood in front of us
@@ -622,7 +653,7 @@ public final class DemoBank implements Platform.Webhook {
         }
         limitUntil(accountNo, now() + Platform.COOLING_OFF_S);
         try {
-            platform.revoke(senderId, k.msisdn(), serviceId);
+            platform.revoke(senderId, k.msisdn(), serviceId, notice(k, Sop.REVOKE_SLOT));
         } catch (IllegalArgumentException | IllegalStateException unreachable) {
             log.add("revoke.sim_unreachable " + accountNo);   // e.g. the number now has another SIM
         }

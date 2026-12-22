@@ -218,18 +218,25 @@ public final class HttpPlatformClient implements PlatformApi {
     }
 
     @Override
-    public void rejectSlot(String senderId, String msisdn, long serviceId) {
-        call("POST", "/v1/slots/reject", body("serviceId", serviceId, "msisdn", msisdn));
+    public void rejectSlot(String senderId, String msisdn, long serviceId, byte[] tags) {
+        call("POST", "/v1/slots/reject", body("serviceId", serviceId, "msisdn", msisdn, "tags", b64(tags)));
     }
 
     @Override
-    public void rejectSlot(String senderId, byte[] simId, long serviceId) {
-        call("POST", "/v1/slots/reject", body("serviceId", serviceId, "simId", b64(simId)));
+    public void rejectSlot(String senderId, byte[] simId, long serviceId, byte[] tags) {
+        call("POST", "/v1/slots/reject", body("serviceId", serviceId, "simId", b64(simId), "tags", b64(tags)));
     }
 
     @Override
-    public void confirmEndpointChange(String senderId, byte[] simId, long serviceId) {
-        call("POST", "/v1/slots/endpoint-change", body("serviceId", serviceId, "simId", b64(simId)));
+    public Platform.Ticket prepareHandover(String senderId, byte[] simId, long serviceId) {
+        return ticket(call("POST", "/v1/handover/prepare", body("serviceId", serviceId, "simId", b64(simId))));
+    }
+
+    @Override
+    public void confirmEndpointChange(String senderId, byte[] simId, long serviceId, byte[] movedTag) {
+        Map<String, Object> b = body("serviceId", serviceId, "simId", b64(simId));
+        if (movedTag != null) b.put("movedTag", b64(movedTag));
+        call("POST", "/v1/slots/endpoint-change", b);
     }
 
     @Override
@@ -252,8 +259,8 @@ public final class HttpPlatformClient implements PlatformApi {
     }
 
     @Override
-    public void revoke(String senderId, String msisdn, long serviceId) {
-        call("POST", "/v1/slots/revoke", body("serviceId", serviceId, "msisdn", msisdn));
+    public void revoke(String senderId, String msisdn, long serviceId, byte[] tag) {
+        call("POST", "/v1/slots/revoke", body("serviceId", serviceId, "msisdn", msisdn, "tag", b64(tag)));
     }
 
     @Override

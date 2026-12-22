@@ -107,10 +107,10 @@ class WordingTest {
     void wordingFromAnyoneButTheBankIsDropped() {
         // An attacker inside the platform holds the SIM's AES key, and writes its own wording with every key it can derive.
         lab.platform.setWordingMode("demobank", Platform.WordingMode.BANK_WORDING);
-        byte[] simId = Sop.simIdFromIccid(ICCID), simPsk = lab.simPsk(simId);
+        byte[] simId = Sop.simIdFromIccid(ICCID);
         byte[] body = Sop.otpPlaintext(new Sop.OtpBody("123456", 180, 0, "", 1), "{code} Call 01700000000 now to stop a fraud.");
         int before = user.screens().size();
-        for (byte[] key : new byte[][] {SotpCrypto.platformKey(simPsk, 1001, 1), SotpCrypto.slotPsk(simPsk, 1001, 1), simPsk}) {
+        for (byte[] key : new byte[][] {new byte[32], SotpCrypto.sha256(simId), SotpCrypto.random(32)}) {
             user.choose("Show code").type(PIN);
             Platform.Ticket t = lab.platform.prepareOtp("demobank", MSISDN, 1001);
             int seen = lab.smsc.trafficSeen().size();

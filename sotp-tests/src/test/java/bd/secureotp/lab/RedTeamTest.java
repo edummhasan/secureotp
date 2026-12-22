@@ -182,10 +182,10 @@ class RedTeamTest {
     @Test
     void c1_thePlatformAloneCannotShowACodeAsTheBank() {
         setup(bank, user, true);
-        byte[] simId = Sop.simIdFromIccid(ICCID), simPsk = lab.simPsk(simId);     // the insider reads the SIM's key
+        byte[] simId = Sop.simIdFromIccid(ICCID);                 // the insider has everything the platform has: no key at all
         byte[] body = Sop.otpPlaintext(new Sop.OtpBody("123456", 180, 100, "Attacker", 1), null);
         int n = user.screens().size();
-        for (byte[] key : new byte[][] {SotpCrypto.platformKey(simPsk, 1001, 1), SotpCrypto.slotPsk(simPsk, 1001, 1), simPsk}) {
+        for (byte[] key : new byte[][] {new byte[32], SotpCrypto.sha256(simId), SotpCrypto.random(32)}) {
             user.choose("Show code").type(PIN);
             Platform.Ticket t = lab.platform.prepareOtp("demobank", MSISDN, 1001);
             int seen = lab.smsc.trafficSeen().size();

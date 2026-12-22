@@ -64,7 +64,6 @@ final class HttpWebhook implements Platform.Webhook {
         field(b, "accountRef", e.accountRef());
         field(b, "replaces", b64(e.replaces()));
         b.append("\"coolingUntil\":").append(e.coolingUntil()).append(',');
-        field(b, "slotKey", b64(e.slotKey()));
         Platform.HandoverProof h = e.handover();
         if (h == null) {
             b.append("\"handover\":null");
@@ -73,7 +72,6 @@ final class HttpWebhook implements Platform.Webhook {
             field(b, "oldSimId", b64(h.oldSimId()));
             b.append("\"keyVersion\":").append(h.keyVersion()).append(',');
             b.append("\"counter\":").append(h.counter()).append(',');
-            field(b, "requestBody", b64(h.requestBody()));
             b.append("\"decision\":").append(h.decision()).append(',');
             field(b, "bankTag", b64(h.bankTag()));
             field(b, "newSimId", b64(h.newSimId()));
