@@ -14,7 +14,7 @@ on the SIM.
 | Platform signs catalog and events | P-256 ECDSA; events unsigned | **ML-DSA-65**; every event signed | FIPS 204 |
 | SIM proves something to the bank | P-256 ECDSA | HMAC-SHA-384 with the key only the two share | FIPS 198 |
 | Links between servers | TLS, or none | **TLS 1.3 with X25519 + ML-KEM-768 or nothing** | SP 800-227 |
-| Keys derived in the HSM | HMAC-SHA-384 | the same, now for every key the platform has | |
+| Platform keys derived from one master | HMAC-SHA-384 | the same, now for every key the platform has | |
 
 | Attacker | 2.1 | 3.0 |
 |---|---|---|
@@ -45,7 +45,7 @@ gives the same bytes as BouncyCastle in `MlKemTest`, and it converts to a CAP fi
   is the other way: Java Card 3.2 adds the API as a preview.
 - **SMS.** A setup takes about 22 SMS (13 to the SIM, 9 back) plus the status. On the virtual GSM network a setup takes about 1 minute 45 seconds, because phones send and receive SMS one at a time. A code stays at one.
 
-If real cards turn out too slow, the fall-back is AES-only setup keys from the HSM. That is also quantum-safe, but the
+If real cards turn out too slow, the fall-back is AES-only setup keys from the platform. That is also quantum-safe, but the
 platform could then read codes. It is not built.
 
 ## 3. AI-driven protection: the guard
@@ -86,7 +86,7 @@ ordinary-looking payment of a thief cannot be told from a real one; the watch li
 | Item | Why | Next step |
 |---|---|---|
 | Speed and memory on real SIMs | only a real card tells | gate #18 with `CardProbe` and `CardBenchmark` |
-| Keys are used in the key service's memory, not inside the HSM's hardware | no HSM or JDK here signs with ML-DSA over PKCS#11 | an HSM with PKCS#11 v3.2 and a Java driver for it; only `PlatformKeys` changes |
+| The platform's keys are in software | the owner's decision: no key hardware | accepted, see the table below |
 | The key service believes the first keys it is given for a bank | someone inside the platform on the day a bank joins could give their own. SIMs refuse that bank's setups then, since the card issuer checks the bank's own signature | compare the key's fingerprint with the bank when it joins |
 | An SMS centre without ML-KEM | `--smpp-tls classical` protects against today's attackers only | contents are sealed anyway; ask the operator for TLS 1.3 with X25519MLKEM768 |
 | A SIM's report proves nothing to a court | HMAC: the bank could have made it too | accept, or add hash-based signatures later |
@@ -96,8 +96,25 @@ ordinary-looking payment of a thief cannot be told from a real one; the watch li
 | Personalisation in the lab is in the clear | lab only | the card issuer's secure channel; `ant cap` switches lab commands off |
 | Outside review | we checked our own work | an independent laboratory before any pilot |
 
+### Keys outside the SIM, all in software, and what a thief could do
+
+| Key | For | With it alone a thief could | Read a code? |
+|---|---|---|---|
+| Platform master (makes every SIM's key and the platform's signing key) | protects setup messages and notices; second lock on the bank key; signs events to banks | send false setup prompts and "removed" notices, and false events to banks | no |
+| Card issuer's master | adds banks, or new bank keys, on SIMs in use | with a way to send SIM messages: spoil a bank's entry, so that new setups fail | no |
+| **Both masters, and control of the SMS path** | | stand between SIM and bank at a **new** setup: the short setup code can then be guessed from the proof | **yes, for customers set up from then on.** Not for those already set up |
+| Bank's ML-KEM private key | the bank's end of a setup | nothing without the slot keys | with the platform master and recorded setup SMS: yes |
+| Bank's list of customer keys | sealing codes | read and forge that bank's codes | **yes**. The bank makes the codes, so it must protect this list like the codes themselves |
+
+The keys of a SIM itself, its card secret and the PIN are nowhere else.
+
+**Against the first SIM-only design (2.0, reference 0.5.1).** There, each SIM made key pairs from its card secret and only public halves left it:
+the platform had no customer key and the bank kept no secret per customer. 2.1 added a key per SIM on the platform. 3.0 replaced the key pairs, since
+P-256 falls to a quantum computer and a post-quantum key pair per message needs 8 more SMS per code. So the SIM now makes the secret and sends it once to
+the bank, which must keep it.
+
 ## 6. Patent
 
 Claims in Addendum B cite the ECDH and pre-shared-key design. The patent agent should see 3.0 before filing: a key agreed by an
-**ML-KEM encapsulation made on the SIM and combined with a per-SIM key from the HSM**; a SIM that shows "ready" **only with
+**ML-KEM encapsulation made on the SIM and combined with a per-SIM key**; a SIM that shows "ready" **only with
 a tag the bank makes with that key**; and a platform that **cannot seal a code**.

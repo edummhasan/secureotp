@@ -30,7 +30,7 @@ public final class CardIssuer {
     private long lastCounter;
 
     /**
-     * @param master      48 random bytes, in the issuer's own HSM in production; never shared with the platform
+     * @param master      48 random bytes, kept off line by the issuer; never shared with the platform
      * @param platformKey the platform's pinned ML-DSA-65 key
      */
     public CardIssuer(byte[] master, byte[] platformKey) {

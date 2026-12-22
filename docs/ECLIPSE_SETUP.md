@@ -46,7 +46,7 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 |---|---|
 | `sotp-protocol` | Message formats, crypto, SMS/OTA/ENVELOPE codecs (Java 17) |
 | `sotp-applet` | The SIM applet. Java Card code only (Java 8 level, no `int`/`String`/`long`) |
-| `sotp-platform` | The SecureOTP platform: registration, sealing, SMPP client, HSM interface |
+| `sotp-platform` | The SecureOTP platform: registration, sealing, SMPP client, key service |
 | `sotp-guard` | The fraud guard (machine learning in plain Java) |
 | `sotp-mockbank` | A fictional bank: setup code, signs activations, checks the proof, sends OTPs |
 | `sotp-smpp-sim` | Lab SMSC (real SMPP 3.4 server) and virtual handsets |

@@ -38,7 +38,7 @@ import javax.crypto.spec.SecretKeySpec;
  * <p>Encryption at rest (recommended, required in production): with a 32-byte key, every log record and the
  * snapshot are AES-256-GCM encrypted (random 96-bit nonce, authenticated with the record's term and type).
  * Simple-mode codes pass through the log, and snapshots hold bank events, so a stolen disk must reveal nothing.
- * The key should come from the HSM (unwrapped at start) and never be written to disk.
+ * The key comes from the key service at start and never be written to disk.
  */
 public final class FileStorage implements RaftStorage {
     private static final byte[] MAGIC = "SOTPLOG2".getBytes(StandardCharsets.US_ASCII);

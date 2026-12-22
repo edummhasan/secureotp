@@ -39,10 +39,13 @@ one menu entry, minimum security level 00 on lab cards only). Use pySim or a scr
 
 A cable proves the applet; it does not prove that a phone hands SMS-PP to the SIM. That is tier 3.
 
-## Platform HSM: SoftHSM2
+## Optional: an HSM for the platform's master key
+
+**Not needed.** The platform's master key lives in a file closed with a passphrase ([CLUSTER.md](CLUSTER.md)). This section is only for an operator
+that has an HSM and wants to use it.
 
 The platform has one master key. Everything else is derived from it: the SIM keys, the ML-DSA-65 signing key and the key of the
-cluster's log. In production only the key service talks to the HSM ([CLUSTER.md](CLUSTER.md)). `Pkcs11Hsm` uses the JDK's SunPKCS11 provider, so the lab can use SoftHSM2 and production a network HSM with no
+cluster's log. Only the key service uses it. `Pkcs11Hsm` uses the JDK's SunPKCS11 provider, so the lab can use SoftHSM2 and production a network HSM with no
 code change.
 
 On Ubuntu/WSL:

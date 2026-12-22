@@ -40,7 +40,7 @@ public final class DemoBank implements Platform.Webhook {
     public final String senderId;
     public final String name;
     public final long serviceId;
-    private volatile SotpCrypto.BankKeys key = SotpCrypto.BankKeys.generate();   // in production: the bank's HSM
+    private volatile SotpCrypto.BankKeys key = SotpCrypto.BankKeys.generate();   // in production: kept by the bank
     private volatile SotpCrypto.KemKeyPair oldKem;                     // for setups on their way when the key changed
     private final Clock clock;
     private final SecureRandom rng = new SecureRandom();

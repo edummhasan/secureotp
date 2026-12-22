@@ -29,18 +29,18 @@ A SecureOTP message never appears in the Messages inbox. Long messages use SMS c
 
 | Key | Held by | How it is made |
 |---|---|---|
-| Master (48 B) | platform HSM | random, used only through HMAC |
+| Master (48 B) | the platform's key service, from a key file closed with a passphrase. No hardware | random, used only through HMAC |
 | Issuer master (48 B) | the card issuer's personalisation system. The platform never has it | random |
 | **Issuer key (32 B)** | card issuer, that SIM | `HMAC(issuer master, "SOTP v4 issuer" || sim_id)[0..32]`, loaded at personalisation |
-| SIM key (32 B) | HSM (derives it), that SIM | `HMAC(master, "SOTP v4 SIM psk" || sim_id)[0..32]`, loaded at personalisation |
+| SIM key (32 B) | key service (derives it), that SIM | `HMAC(master, "SOTP v4 SIM psk" || sim_id)[0..32]`, loaded at personalisation |
 | Slot key (32 B) | derived by the platform's key service and the SIM; given to that bank only, closed with its ML-KEM key (section 4) | `HKDF(-, SIM key, "SOTP v4 slot psk" || sid || ver)` |
 | Platform key (32 B) | platform, SIM | `HKDF(-, SIM key, "SOTP v4 platform" || sid || ver)` |
 | **Bank key (32 B)** | **that bank and that SIM, nobody else** | `HKDF(slot key, ML-KEM secret, "SOTP v4 bank" || who || H(ek || ct))` |
 | Card secret (32 B) | SIM only | random at install; encrypts the SIM's own records |
 | SecureOTP PIN | SIM only | chosen at the first setup, 3 tries |
-| Bank ML-KEM-768 key | bank HSM; its hash is in the catalog | `ek` is 1,184 bytes |
-| Bank ML-DSA-65 key | bank HSM | signs its own catalog entry and its activations |
-| Platform ML-DSA-65 key | derived from the HSM's master, used in the key service | signs the catalog and every webhook |
+| Bank ML-KEM-768 key | the bank; its hash is in the catalog | `ek` is 1,184 bytes |
+| Bank ML-DSA-65 key | the bank | signs its own catalog entry and its activations |
+| Platform ML-DSA-65 key | derived from the master, used in the key service | signs the catalog and every webhook |
 
 To open or forge a code an attacker needs the ML-KEM secret **and** the slot key. Breaking ML-KEM alone, or sitting inside
 the platform alone, is not enough. After setup the SIM keeps the bank key (encrypted under its card secret) and forgets

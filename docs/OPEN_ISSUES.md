@@ -47,7 +47,7 @@
 | 30 | The guard knows only made-up data | Open: train and watch silently at a bank first | SECURITY_PQ_AI 3 |
 | 31 | The platform alone vouched for the banks' keys, so an insider could have put a false key on new SIMs | Closed: each bank signs its entry, the card issuer checks it with a key it got from the bank | PROTOCOL 3; `InsiderTest` |
 | 32 | SIMs in use could not get a new bank or a bank's new key; about 34 banks fitted | Closed: CATALOG_ENTRY, one SMS, made by the card issuer; room for 256 banks | PROTOCOL 3; `InsiderTest`, `AppletTest` |
-| 33 | SIM keys and the signing key were in the memory of the network-facing platform | Closed: a separate key service per node. The keys are still used in that service's memory, not inside the HSM's hardware: **needs an HSM with ML-DSA (PKCS#11 v3.2)** | CLUSTER; `InsiderTest` |
+| 33 | SIM keys and the signing key were in the memory of the network-facing platform | Closed: a separate key service per node, in software. The owner decided on 22 December: no key hardware. The risk that stays is in SECURITY_PQ_AI 5 | CLUSTER; `InsiderTest`, `KeyFileTest` |
 | 34 | Any certificate of the cluster could do everything | Closed: one role per certificate (node, operator, bank) | `NodeAccess`, `NodeAccessTest` |
 | 35 | The SMS centre link had no protection | Closed: TLS, post-quantum or classical; no start without it beyond the same machine | `SmsLinkTest` |
 | 36 | The portal's sign-in was a stand-in | Closed: password, one-time code, lock-out, a fresh code for every change, HTTPS. Passkeys are the bank's next step | JOURNEYS_R8_PORTAL; `PortalTest` |

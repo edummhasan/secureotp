@@ -13,7 +13,7 @@ import bd.secureotp.protocol.SotpCrypto;
 
 /**
  * The platform master key in a PKCS#11 token through the JDK's SunPKCS11 provider. In the lab that token is SoftHSM2;
- * in production it is the platform's network HSM. See docs/LAB_SETUP.md.
+ * an operator that has a network HSM can use that. Nobody needs one: {@link KeyFile} does the same job in software. See docs/LAB_SETUP.md.
  *
  * The master must exist: opening a token without it fails. Creating one on the fly would hide a wrong slot or a lost
  * key, and every SIM already personalised would stop working. Create it once with {@link #createMaster}.

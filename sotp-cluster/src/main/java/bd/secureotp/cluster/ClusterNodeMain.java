@@ -35,8 +35,8 @@ import bd.secureotp.platform.SoftHsm;
  *   --id n4 --join --listen 10.0.0.4:7101 --data /var/lib/secureotp/n4
  *   then: curl -X POST -H "Authorization: Bearer TOKEN" "http://10.0.0.1:8101/admin/add-node?id=n4&address=10.0.0.4:7101"
  *
- * Keys:      --key-service /run/secureotp/keys.sock   (production: a KeyServiceMain process with the HSM; this one has no keys)
- *            --lab-seed-file FILE (lab: same file on every node) | --pkcs11 library:slot:pin:alias (HSM, lab only: keys
+ * Keys:      --key-service /run/secureotp/keys.sock   (production: a KeyServiceMain process with the key file; this one has no keys)
+ *            --lab-seed-file FILE (lab: same file on every node) | --pkcs11 library:slot:pin:alias (an HSM, not needed, lab only: keys
  *            then pass through this process)
  *            --create-master with --pkcs11 creates the master key in the HSM, once, and stops
  * Node TLS:  --node-tls node.p12:password   (mutual TLS between nodes: the PKCS#12 file holds this node's key and
@@ -108,7 +108,7 @@ public final class ClusterNodeMain {
         } else {
             throw new IllegalArgumentException("give --key-service, or --lab-seed-file (lab keys, same file on every node)");
         }
-        // The log and snapshots on disk are always encrypted, with a key that comes from the HSM.
+        // The log and snapshots on disk are always encrypted, with a key derived from the master.
         byte[] logKey = keys.storageKey();
 
         SmsGateway sms;

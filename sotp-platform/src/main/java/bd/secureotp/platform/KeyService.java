@@ -26,7 +26,7 @@ import jdk.net.ExtendedSocketOptions;
 import bd.secureotp.protocol.Sop;
 
 /**
- * The small process beside each platform node that is the only one to use the HSM. It listens on a Unix socket, so there is no
+ * The small process beside each platform node that is the only one with the platform's master key. It listens on a Unix socket, so there is no
  * network port to attack, and answers the questions of {@link PlatformKeys} and nothing else: no key ever leaves it, except
  * the one for the node's own files.
  *

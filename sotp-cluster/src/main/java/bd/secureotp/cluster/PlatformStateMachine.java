@@ -18,7 +18,7 @@ import bd.secureotp.protocol.Tpdu;
  * The SecureOTP {@link Platform} as a replicated state machine.
  *
  * <p>Every node runs its own Platform object and applies the same committed commands to it in the same order, with
- * the same time (the leader's clock, stamped on each entry: {@link ReplicatedClock}) and the same HSM keys. So every
+ * the same time (the leader's clock, stamped on each entry: {@link ReplicatedClock}) and the same master key. So every
  * node holds the same SIM directory, slots, counters and registrations, and any node can take over at once.
  *
  * <p>Side effects are captured, not performed: while a command is applied, the platform's SMS and webhooks go into

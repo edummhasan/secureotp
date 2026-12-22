@@ -123,8 +123,7 @@ What the Java code does today, and what is next, in order. Older entries describ
 4. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu, the SMS keyword route, settings for alert
    style, screen time and code format, Bangla screens (#20).
 5. **Toolkit shell on a card**: build `ant cap` against the official `uicc.toolkit` exports, run tier 2b.
-6. **Personalisation** through the card issuer's secure channel (`CardIssuer` shows the checks it must make), and the key service's work inside an
-   HSM that has ML-DSA.
+6. **Personalisation** through the card issuer's secure channel (`CardIssuer` shows the checks it must make), .
 7. **Tier 3** private network, after BTRC permission.
 
 ## Not settled on paper (gates)

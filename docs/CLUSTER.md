@@ -16,7 +16,7 @@ BouncyCastle, for post-quantum TLS.
 | No split brain | Pre-vote, leader stickiness and check-quorum: an isolated old leader steps down and cannot commit anything |
 | Multithreading | Ticker, RPC pool, one applier thread per node, striped send lanes (order kept per phone number and per bank), bounded MO queue |
 | Concurrency control | One `ReentrantLock` for Raft state, `CompletableFuture` for every request, `Semaphore` backpressure, per-bank token-bucket rate limits |
-| Data at rest | Log entries and snapshots always AES-256-GCM encrypted, with a key derived in the HSM. No code ever passes through the log in the clear |
+| Data at rest | Log entries and snapshots always AES-256-GCM encrypted, with a key from the key service. No code ever passes through the log in the clear |
 | Bounded disk and fast restarts | Snapshots every N entries (default 10,000): the platform's whole state is saved and the log it covers is dropped; a node that is far behind, or lost its disk, gets the snapshot in chunks |
 | Grow or shrink without downtime | Add a node (it catches up as a learner, then votes) or remove one, the leader included, one at a time |
 | Fast reads | Read-only calls (slot state, wording, audit...) use ReadIndex: no log entry, one heartbeat round, still linearizable |
@@ -35,7 +35,7 @@ BouncyCastle, for post-quantum TLS.
                                     follower <---------------+---------------> follower
                                         |      commit when a majority has it on disk      |
                        every node applies the same entries to its own Platform object
-                       (same order, same leader timestamp, same HSM keys -> same state)
+                       (same order, same leader timestamp, same master key -> same state)
                                                              |
                                 leader only: send the captured SMS (SMPP) and webhooks
 ```
@@ -86,17 +86,23 @@ http://localhost:8101/status. Stop the leader and watch another node take over. 
 it from a file, so that it does not show in the list of running programs. Nodes on other machines need `--node-tls`; `--lab` lifts that
 in a closed lab only.
 
-**Keys in production: the key service.** Beside each node runs a small program with a user of its own. It alone talks to the HSM:
+**Keys in production: the key service.** Beside each node runs a small program with a user of its own. It alone has the platform's master key, in a file closed
+with a passphrase. **No HSM or other key hardware is needed.**
 
 ```
-java -cp <classpath> bd.secureotp.cluster.ClusterNodeMain --pkcs11 library:slot:@pin.txt:master --create-master    # once, for the whole cluster
+java -cp <classpath> bd.secureotp.platform.KeyServiceMain --create-key-file platform.key     # once, for the whole cluster; asks for a passphrase
 java -cp <classpath> bd.secureotp.platform.KeyServiceMain --socket /run/secureotp/keys.sock --client secureotp \
-     --banks /var/lib/secureotp-keys/banks --pkcs11 library:slot:@pin.txt:master                                   # user secureotp-keys
+     --banks /var/lib/secureotp-keys/banks --key-file /var/lib/secureotp-keys/platform.key    # user secureotp-keys
 java -cp <classpath> bd.secureotp.cluster.ClusterNodeMain ... --key-service /run/secureotp/keys.sock               # user secureotp
 ```
 
+Copy the same `platform.key` to every node. The service asks for the passphrase when it starts, or reads it with `--passphrase-file`; then a
+thief of the whole disk has both, so a typed passphrase is safer. Keep a backup of the file, and the passphrase in another place:
+without both, every SIM must be replaced.
+
 The two users must be different, and only the group of `secureotp` may open the socket. The service checks which user is calling. A
-node that loses its key service stops and another one leads. `--pkcs11` on the node itself still works with `--lab`.
+node that loses its key service stops and another one leads. An operator that has an HSM can use `--pkcs11` instead of the key file;
+it is not required.
 
 **Certificates.** Each needs exactly one role, as a URI in the certificate. With keytool:
 
@@ -139,7 +145,7 @@ a fourth node added and a founder removed, and a bank using the HTTP/JSON API).
 ## Production notes
 
 - Run nodes in different racks or data centres. 3 nodes survive 1 failure, 5 survive 2. Never run 2 or 4.
-- All nodes must use the same HSM keys: the same HSM cluster, each through its own key service. `SoftHsm.fromLabSeed` is lab only.
+- All nodes must use the same key file, each in its own key service. `SoftHsm.fromLabSeed` is lab only.
 - A node's certificate can pass on any call, so guard it like a key. Give the operator's tools the operator role; banks use the bank API.
 - The card issuer keeps its own master key and the banks' public keys away from this system: that is what stops an insider here.
 - Banks need a TLS client with an ML-KEM group (BouncyCastle, OpenSSL 3.5, or JDK 27).
@@ -154,4 +160,4 @@ a fourth node added and a founder removed, and a bank using the HTTP/JSON API).
 - One membership change at a time, as the Raft thesis recommends; each one waits for the previous to commit.
 - `ClusterClient` follows "not leader" hints only to nodes it was given; give it all node ids (or put a load
   balancer on `/leader`). The bank API and `ClusterNode.localClient` have no such limit.
-- Lab keys (`SoftHsm.fromLabSeed`, log key from the seed) are for the lab only; production uses the HSM.
+- Lab keys (`SoftHsm.fromLabSeed`, log key from the seed) are for the lab only; production uses the key file.

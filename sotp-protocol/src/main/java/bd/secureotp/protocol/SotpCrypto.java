@@ -217,7 +217,7 @@ public final class SotpCrypto {
         return Hex.concat(Hex.u32(serviceId), new byte[] {(byte) keyVersion});
     }
 
-    /** The per-SIM key, computed INSIDE the HSM: HMAC-SHA-384(master, "SOTP v4 SIM psk" || sim_id)[0..32]. */
+    /** The per-SIM key, computed in the key service: HMAC-SHA-384(master, "SOTP v4 SIM psk" || sim_id)[0..32]. */
     public static byte[] simPsk(byte[] master, byte[] simId) {
         return hmac(master, 32, LBL_SIM_PSK, simId);
     }

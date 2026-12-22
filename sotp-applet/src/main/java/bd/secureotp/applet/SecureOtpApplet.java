@@ -80,7 +80,7 @@ public class SecureOtpApplet extends Applet {
     private final byte[] writes = new byte[(short) (MAX_SLOTS * 4)];           // write count of each record, for its keystream
     private final byte[] policy = new byte[MAX_SLOTS];
     private final byte[] cardSecret = new byte[32];    // random, made on the card, never leaves it
-    private final byte[] simPsk = new byte[32];        // per-SIM AES-256 key from the platform HSM
+    private final byte[] simPsk = new byte[32];        // this SIM's AES-256 key, shared with the platform's key service
     private final byte[] issuerKey = new byte[32];     // the card issuer's key for this SIM: the platform never has it
     private final byte[] entryCounter = new byte[4];   // of the last CATALOG_ENTRY accepted
     private boolean pskSet, issuerSet;
@@ -200,7 +200,7 @@ public class SecureOtpApplet extends Applet {
         switch (p1) {
             case P_SIM_ID: Util.arrayCopy(buf, off, simId, (short) 0, (short) 8); break;
             case P_SHORT_CODE: Util.arrayCopy(buf, off, shortCode, (short) 0, len); break;
-            case P_SIM_PSK:     // production: loaded by the personalisation bureau or over SCP03 from the HSM
+            case P_SIM_PSK:     // production: loaded by the personalisation bureau over its secure channel
                 if (len != 32) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
                 Util.arrayCopy(buf, off, simPsk, (short) 0, (short) 32);
                 pskSet = true;

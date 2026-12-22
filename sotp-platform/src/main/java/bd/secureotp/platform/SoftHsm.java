@@ -3,7 +3,7 @@ package bd.secureotp.platform;
 import bd.secureotp.protocol.Hex;
 import bd.secureotp.protocol.SotpCrypto;
 
-/** In-memory HSM for the lab. Development keys only: never use in production. */
+/** The master key in this process's memory. In production it comes from a {@link KeyFile}, in the key service; in the lab from a seed. */
 public final class SoftHsm implements Hsm {
     private final byte[] master;
     private final SotpCrypto.DsaKeyPair signing;
@@ -20,8 +20,8 @@ public final class SoftHsm implements Hsm {
     }
 
     /**
-     * LAB ONLY: the master derived from one shared secret, so the nodes of a lab cluster agree without an HSM.
-     * Production: every node uses the same HSM cluster through {@link Pkcs11Hsm}; the master never leaves it.
+     * LAB ONLY: the master derived from one shared secret, so the nodes of a lab cluster agree without a key file.
+     * Production: every node has the same {@link KeyFile}.
      */
     public static SoftHsm fromLabSeed(byte[] seed) {
         if (seed.length < 32) throw new IllegalArgumentException("lab seed must be at least 32 bytes");
