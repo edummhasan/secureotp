@@ -48,7 +48,7 @@ lab/virtual-gsm/run-lab.sh 2                 # core + 2 phones, waits until both
 
 Then, from Eclipse or Maven on the same machine:
 
-- `FieldLabDemo` (Run As > Java Application): setup, a sealed code and the receipt, and a list of what went over
+- `FieldLabDemo` (Run As > Java Application; the setup takes about 1 minute 45 seconds): setup, a sealed code and the receipt, and a list of what went over
   the air.
 - `VirtualGsmTest`: set the environment variable `SOTP_VGSM=1` in the run configuration (or
   `SOTP_VGSM=1 mvn -pl sotp-tests test -Dtest=VirtualGsmTest`). Two journeys: setup, code and receipt with checks

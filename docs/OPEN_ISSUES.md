@@ -20,7 +20,7 @@
 | 11 | Key rotation | Rotation is a fresh setup with the next key version (new code, new proof), yearly and on suspicion; no separate ROTATE message | PROTOCOL 5b |
 | 12 | Forward secrecy with a long-lived receiving key | Accepted with rotation (#11): each message uses a one-time sender key; an extracted card secret could open recorded traffic only for the current key version | System Design 6.6 |
 | 13 | SIM swap without approvals | Cooling-off 48 h now informs the bank, which applies its own checks; the screen says so | PROTOCOL 5a |
-| 14 | Message size | Sign-in codes and payment codes with a payee up to 19 Latin or 9 Bangla characters fit one SMS; longer payees (up to the 24-byte limit) take two. SLOT_PROOF takes two (once per bank). Accepted | measured on 0.5.0 |
+| 14 | Message size | Sign-in codes and payment codes with a payee up to 19 Latin or 9 Bangla characters fit one SMS; longer payees (up to the 24-byte limit) take two. SLOT_PROOF takes nine since protocol 3.0 (once per bank). Accepted | measured on 0.5.0 |
 | 15 | Phishing relay and scam calls | Accepted residual, now the bank's: amount and payee before the PIN, "Never tell anyone this code", short keep time and the report button are SecureOTP's part | System Design 18 |
 
 ## Settled by the owner on 9 December 2026

@@ -41,7 +41,7 @@ gives the same bytes as BouncyCastle in `MlKemTest`, and it converts to a CAP fi
 - **Side channels.** Table look-ups in the ML-KEM code depend on secrets. Someone holding the card with a probe might learn
   the secret of one setup. A certification laboratory must review this. A card whose operating system has ML-KEM built in
   removes the problem: Java Card 3.2 adds the API as a preview.
-- **SMS.** A setup takes about 22 SMS (13 to the SIM, 9 back) plus the status. A code stays at one.
+- **SMS.** A setup takes about 22 SMS (13 to the SIM, 9 back) plus the status. On the virtual GSM network a setup takes about 1 minute 45 seconds, because phones send and receive SMS one at a time. A code stays at one.
 
 If real cards turn out too slow, the fall-back is AES-only setup keys from the HSM. That is also quantum-safe, but the
 platform could then read codes. It is not built.

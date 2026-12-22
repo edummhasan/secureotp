@@ -29,7 +29,7 @@ public final class FieldLabDemo {
             user.typeWhenKnown(code::get).type(pin).type(pin);
             code.set(bank.enableSecureOtp(account));
             System.out.println("  [bank USSD screen] setup code " + code.get());
-            FieldLab.await("setup", () -> user.lastScreen() != null && user.lastScreen().contains("is ready"));
+            FieldLab.await("setup", FieldLab.SETUP_SECONDS, () -> user.lastScreen() != null && user.lastScreen().contains("is ready"));
 
             System.out.println("\n== 2. A sealed code for Tk 1,250.75 to ABC Store");
             user.choose("Show code").type(pin);

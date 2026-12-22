@@ -95,7 +95,17 @@ public final class FieldLab implements AutoCloseable {
 
     /** Waits up to 60 s: a real network with paging and SDCCH setup is slower than the in-memory SMSC. */
     public static void await(String what, java.util.function.BooleanSupplier condition) {
-        long end = System.currentTimeMillis() + 60_000;
+        await(what, 60, condition);
+    }
+
+    /**
+     * How long one bank setup may take here. It is about 22 SMS, one at a time: 13 to the SIM at about 3 s each, then
+     * 9 from the SIM at about 6 s each (the network often refuses the first try), so roughly 1 minute 45 seconds.
+     */
+    public static final int SETUP_SECONDS = 240;
+
+    public static void await(String what, int seconds, java.util.function.BooleanSupplier condition) {
+        long end = System.currentTimeMillis() + seconds * 1000L;
         while (!condition.getAsBoolean()) {
             if (System.currentTimeMillis() > end) throw new AssertionError("timed out waiting for: " + what);
             try {

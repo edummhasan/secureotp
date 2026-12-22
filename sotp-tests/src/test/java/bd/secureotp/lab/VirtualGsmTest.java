@@ -50,7 +50,8 @@ class VirtualGsmTest {
         u.typeWhenKnown(code::get).type(pin).type(pin);
         int before = bank.log().size();
         code.set(bank.enableSecureOtp(account));
-        await("bank decides on the setup", () -> bank.log().stream().skip(before).anyMatch(l -> l.startsWith("setup.")));
+        await("bank decides on the setup", FieldLab.SETUP_SECONDS, () -> bank.log().stream().skip(before)
+                .anyMatch(l -> l.startsWith("setup.confirmed") || l.startsWith("setup.rejected")));
     }
 
     @Test
