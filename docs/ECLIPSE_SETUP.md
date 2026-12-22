@@ -46,7 +46,7 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 |---|---|
 | `sotp-protocol` | Message formats, crypto, SMS/OTA/ENVELOPE codecs (Java 17) |
 | `sotp-applet` | The SIM applet. Java Card code only (Java 8 level, no `int`/`String`/`long`) |
-| `sotp-platform` | The SecureOTP platform: registration, sealing, SMPP client, key service |
+| `sotp-platform` | The SecureOTP platform: registration, delivery, SMPP client. It has no key of any customer |
 | `sotp-guard` | The fraud guard (machine learning in plain Java) |
 | `sotp-mockbank` | A fictional bank: setup code, signs activations, checks the proof, sends OTPs |
 | `sotp-smpp-sim` | Lab SMSC (real SMPP 3.4 server) and virtual handsets |
@@ -56,9 +56,9 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 ## 4. Run the tests
 
 - All of them: right-click `secureotp-parent` > **Run As > Maven build...**, Goals `install`, **Run**.
-  The Console ends with `BUILD SUCCESS`. About 150 tests run (`Pkcs11HsmTest` is skipped unless SoftHSM2 is installed, and `VirtualGsmTest` unless the virtual GSM network is running):
-  - `VectorsTest`: protocol 3.0 against the frozen values in `testvectors/v30.json`.
-  - `AppletTest` (25): the real applet in jCardSim, driven through a virtual phone like a real handset drives
+  The Console ends with `BUILD SUCCESS`. About 170 tests run (`VirtualGsmTest` is skipped unless the virtual GSM network is running):
+  - `VectorsTest`: protocol 3.1 against the frozen values in `testvectors/v31.json`.
+  - `AppletTest` (43): the real applet in jCardSim, driven through a virtual phone like a real handset drives
     a SIM. `MlKemTest` checks its ML-KEM against BouncyCastle byte for byte.
   - `EndToEndTest` (7), `HandoverTest` (4) and `WordingTest` (6): bank, platform, SMPP, SMSC, phone and applet
     together.

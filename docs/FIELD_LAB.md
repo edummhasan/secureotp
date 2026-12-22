@@ -126,7 +126,7 @@ worst).
 
 | Item | Why | Example |
 |---|---|---|
-| 2 or 3 Java Card 3.0.5 developer cards, SHA-384 and AES-256, known GP keys | parts B and C (tier 2a) | NXP JCOP4 J3R180 class |
+| 2 or 3 Java Card 3.0.5 developer cards, SHA-384, AES-256 and P-256, known GP keys | parts B and C (tier 2a) | NXP JCOP4 J3R180 class |
 | CCID USB reader | parts B and C | any CCID reader |
 | Programmable test USIMs with toolkit and their keys | tier 2b (toolkit shell) | sysmocom sysmoISIM-SJA5 |
 | Later, for tier 3: SIMtrace2 | traces what a real phone sends to the SIM (TERMINAL PROFILE, ENVELOPE) | sysmocom SIMtrace2 |

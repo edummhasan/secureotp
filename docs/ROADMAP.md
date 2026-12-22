@@ -114,16 +114,23 @@ What the Java code does today, and what is next, in order. Older entries describ
   SIMs in use (CATALOG_ENTRY); ML-KEM on the SIM without secret-dependent steps; a separate key service; certificate roles; TLS to
   the SMS centre; a real sign-in on the portal; a watch for slow theft. OPEN_ISSUES #29 to #37.
 
+## Done (22 December 2026, evening): protocol 3.1, the finalized system with new methods only
+
+- The owner's decision: no key hardware, SIM only, and only the methods change. The platform and the card issuer gave up every customer key; the key
+  is agreed by ML-KEM-768 and P-256 together. The key service and the HSM code were removed.
+- The rest of v0.5.1 is now in Java: Bangla screens, alert styles, time on screen, code format, "Add a bank" (R5), the SMS keyword (R6), the shared
+  USSD code (R2).
+- What still differs from v0.5.1, and why: [SECURITY_PQ_AI.md](SECURITY_PQ_AI.md) section 5.
+
 ## Next, in order
 
 1. **Real cards** (docs/LAB_SETUP.md, tier 2a): `CardProbe`, then `CardBenchmark`, on 3 card models. This decides whether ML-KEM in the
    applet is fast and small enough (#18).
-2. **Outside review** of the applet (power measurements on a real card) and of protocol 3.0.
+2. **Outside review** of the applet (power measurements on a real card) and of protocol 3.1.
 3. **Guard on real history**: a bank trains it on its own payments and lets it watch silently first.
-4. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu, the SMS keyword route, settings for alert
-   style, screen time and code format, Bangla screens (#20).
+4. **Bangla on real phones** (#20), and the filter for SIM-data SMS in the operator agreement (#38).
 5. **Toolkit shell on a card**: build `ant cap` against the official `uicc.toolkit` exports, run tier 2b.
-6. **Personalisation** through the card issuer's secure channel (`CardIssuer` shows the checks it must make), .
+6. **Personalisation** through the card issuer's secure channel (`CardIssuer` shows the checks it must make).
 7. **Tier 3** private network, after BTRC permission.
 
 ## Not settled on paper (gates)

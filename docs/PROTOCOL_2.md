@@ -1,6 +1,6 @@
 # SecureOTP-SIM protocol, versions 2.0 and 2.1 (history)
 
-**Replaced on 22 December 2026 by protocol 3.0: see [PROTOCOL.md](PROTOCOL.md).** Kept because the frozen Python
+**Replaced on 22 December 2026 by protocol 3.1: see [PROTOCOL.md](PROTOCOL.md).** Kept because the frozen Python
 reference and `testvectors/vectors.json` follow it, and because patent Addendum B cites it. The Java code no longer
 speaks 2.x.
 

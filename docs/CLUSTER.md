@@ -16,14 +16,14 @@ BouncyCastle, for post-quantum TLS.
 | No split brain | Pre-vote, leader stickiness and check-quorum: an isolated old leader steps down and cannot commit anything |
 | Multithreading | Ticker, RPC pool, one applier thread per node, striped send lanes (order kept per phone number and per bank), bounded MO queue |
 | Concurrency control | One `ReentrantLock` for Raft state, `CompletableFuture` for every request, `Semaphore` backpressure, per-bank token-bucket rate limits |
-| Data at rest | Log entries and snapshots always AES-256-GCM encrypted, with a key from the key service. No code ever passes through the log in the clear |
+| Data at rest | Log entries and snapshots always AES-256-GCM encrypted, with a key made from the platform's key file. No code ever passes through the log in the clear |
 | Bounded disk and fast restarts | Snapshots every N entries (default 10,000): the platform's whole state is saved and the log it covers is dropped; a node that is far behind, or lost its disk, gets the snapshot in chunks |
 | Grow or shrink without downtime | Add a node (it catches up as a learner, then votes) or remove one, the leader included, one at a time |
 | Fast reads | Read-only calls (slot state, wording, audit...) use ReadIndex: no log entry, one heartbeat round, still linearizable |
 | Banks in any language | HTTPS/JSON bank API with per-bank API keys and `Idempotency-Key` retries; `HttpPlatformClient` is a Java client for it |
 | Operations | `GET /health`, `GET /leader` (for a load balancer), `GET /status` (JSON), `GET /metrics` (Prometheus), `POST /admin/add-node`, `POST /admin/remove-node` |
 | Node-to-node security | Mutual TLS 1.3 with X25519 + ML-KEM-768 (`--node-tls`), and one role per certificate: a node, the operator, or one bank (`NodeAccess`). Without TLS a node refuses to listen beyond its own machine |
-| Keys | In a small separate process beside each node, the key service. The node asks it to seal, check or sign and never sees a key |
+| Keys | The platform has no key of any customer. Its own two keys (signing, disk) come from one file closed with a passphrase. No key hardware |
 | SMS centre link | SMPP over TLS (`--smpp-tls pq` or `classical`). Plain SMPP only to the same machine |
 | Bank links | The same TLS for the bank API and webhooks; webhooks are signed with ML-DSA-65 (`WebhookSignature` checks them) |
 
@@ -35,7 +35,7 @@ BouncyCastle, for post-quantum TLS.
                                     follower <---------------+---------------> follower
                                         |      commit when a majority has it on disk      |
                        every node applies the same entries to its own Platform object
-                       (same order, same leader timestamp, same master key -> same state)
+                       (same order, same leader timestamp, same keys -> same state)
                                                              |
                                 leader only: send the captured SMS (SMPP) and webhooks
 ```
@@ -81,28 +81,22 @@ Repeat with `--id n2 --data data/n2 --http 8102` and `--id n3 --data data/n3 --h
 http://localhost:8101/status. Stop the leader and watch another node take over. Other options:
 `--smpp host:port:systemId:password` (otherwise SMS are only logged), `--webhook demobank=https://...`,
 `--smpp-tls pq` or `--smpp-tls classical` (needed unless the SMS centre is on the same machine), `--rate 50:100` (calls per second per bank, burst),
-`--key-service SOCKET` instead of the lab seed (next section),
+`--key-file FILE` instead of the lab seed (next section),
 `--snapshot-every 10000`, `--node-tls node.p12:password` (mutual TLS between nodes). Write a password, PIN or key as `@FILE` to read
 it from a file, so that it does not show in the list of running programs. Nodes on other machines need `--node-tls`; `--lab` lifts that
 in a closed lab only.
 
-**Keys in production: the key service.** Beside each node runs a small program with a user of its own. It alone has the platform's master key, in a file closed
-with a passphrase. **No HSM or other key hardware is needed.**
+**Keys in production: one key file.** The platform holds nothing that opens a code. It has two keys of its own, one that signs the list of banks and the
+webhooks, and one that encrypts its log. Both come from a file closed with a passphrase. **No HSM or other key hardware.**
 
 ```
-java -cp <classpath> bd.secureotp.platform.KeyServiceMain --create-key-file platform.key     # once, for the whole cluster; asks for a passphrase
-java -cp <classpath> bd.secureotp.platform.KeyServiceMain --socket /run/secureotp/keys.sock --client secureotp \
-     --banks /var/lib/secureotp-keys/banks --key-file /var/lib/secureotp-keys/platform.key    # user secureotp-keys
-java -cp <classpath> bd.secureotp.cluster.ClusterNodeMain ... --key-service /run/secureotp/keys.sock               # user secureotp
+java -cp <classpath> bd.secureotp.cluster.ClusterNodeMain --create-key-file platform.key     # once, for the whole cluster; asks for a passphrase
+java -cp <classpath> bd.secureotp.cluster.ClusterNodeMain ... --key-file platform.key        # on every node; asks for the passphrase
 ```
 
-Copy the same `platform.key` to every node. The service asks for the passphrase when it starts, or reads it with `--passphrase-file`; then a
-thief of the whole disk has both, so a typed passphrase is safer. Keep a backup of the file, and the passphrase in another place:
-without both, every SIM must be replaced.
-
-The two users must be different, and only the group of `secureotp` may open the socket. The service checks which user is calling. A
-node that loses its key service stops and another one leads. An operator that has an HSM can use `--pkcs11` instead of the key file;
-it is not required.
+Copy the same `platform.key` to every node. `--passphrase-file` reads the passphrase from a file instead; then a thief of the whole disk has both, so a
+typed passphrase is safer. Keep a backup of the file, and the passphrase in another place. If they are lost, the
+platform's disk cannot be read: customers must be set up again and banks get a new signing key. The SIMs stay.
 
 **Certificates.** Each needs exactly one role, as a URI in the certificate. With keytool:
 
@@ -145,9 +139,11 @@ a fourth node added and a founder removed, and a bank using the HTTP/JSON API).
 ## Production notes
 
 - Run nodes in different racks or data centres. 3 nodes survive 1 failure, 5 survive 2. Never run 2 or 4.
-- All nodes must use the same key file, each in its own key service. `SoftHsm.fromLabSeed` is lab only.
+- All nodes must use the same key file. `PlatformKeys.fromLabSeed` is lab only.
 - A node's certificate can pass on any call, so guard it like a key. Give the operator's tools the operator role; banks use the bank API.
-- The card issuer keeps its own master key and the banks' public keys away from this system: that is what stops an insider here.
+- The card issuer gets the banks' public keys from the banks, not from this system: that is what stops an insider here.
+- Agree with the operator that only this platform may send SIM-data SMS (TP-PID 7F) to the SecureOTP applet.
+- A disk written before 22 December 2026 (state version 4 or lower) cannot be read. Start with empty data directories.
 - Banks need a TLS client with an ML-KEM group (BouncyCastle, OpenSSL 3.5, or JDK 27).
 - The status page listens on the node itself unless you give `--http host:port`.
 - Give every node its own SMPP bind. MO may arrive at any node; a follower forwards it through the log.
@@ -160,4 +156,4 @@ a fourth node added and a founder removed, and a bank using the HTTP/JSON API).
 - One membership change at a time, as the Raft thesis recommends; each one waits for the previous to commit.
 - `ClusterClient` follows "not leader" hints only to nodes it was given; give it all node ids (or put a load
   balancer on `/leader`). The bank API and `ClusterNode.localClient` have no such limit.
-- Lab keys (`SoftHsm.fromLabSeed`, log key from the seed) are for the lab only; production uses the key file.
+- Lab keys (`PlatformKeys.fromLabSeed`, log key from the seed) are for the lab only; production uses the key file.

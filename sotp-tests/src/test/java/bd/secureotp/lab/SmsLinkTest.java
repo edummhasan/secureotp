@@ -47,18 +47,9 @@ class SmsLinkTest {
         trust.setCertificateEntry("smsc", identity.getCertificate("smsc"));
     }
 
-    /**
-     * Below the ports Linux gives to outgoing connections: a client that keeps trying a closed port in that range can in the end
-     * connect to itself, and the server then finds its port taken.
-     */
     private static int freePort() throws Exception {
-        for (int i = 0; ; i++) {
-            int port = java.util.concurrent.ThreadLocalRandom.current().nextInt(20_000, 32_000);
-            try (ServerSocket s = new ServerSocket(port)) {
-                return s.getLocalPort();
-            } catch (java.net.BindException taken) {
-                if (i > 50) throw taken;
-            }
+        try (ServerSocket s = new ServerSocket(0)) {
+            return s.getLocalPort();
         }
     }
 
