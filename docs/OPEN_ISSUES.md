@@ -30,6 +30,12 @@
 | 16 | The SecureOTP phone app kept keys in phone hardware, not on the SIM | Dropped: SIM only. App code, push delivery, biometric unlock and routes R4/R7 removed; endpoint kind 02, channel 2 and policy bit 1 reserved. Phones whose SIM menu cannot show SecureOTP keep the bank's own method until gates 21 and 23 close the gap | PROTOCOL 5a; UNIVERSAL_SOLUTION; `test_no_app_endpoint_in_the_platform` |
 | 17 | Patent claims 1, 17, 20 and 23 recited a master secret shared with the HSM | Rewritten in Patent Addendum B (final draft): SIM-only independent claims, the shared-master design kept only as an alternative embodiment, approval and app claims deleted. The registered patent agent must still review it before filing; file before showing v0.5 to any operator or bank | documents/04b |
 
+## Added 19 December 2026
+
+| # | Issue | Decision | Where |
+|---|---|---|---|
+| 25 | Customers without USSD banking, first of all foreign residents (passport, no NID) | Route R8: the bank's own app or internet banking turns SecureOTP on and off and shows status, with an 8-digit setup code valid 30 minutes. It is a control panel only: keys, setup code entry and PIN stay on the SIM, so #16 is unchanged. Number change, PIN unlock and recovery stay in person; passport holders go to a branch with passport and visa or work permit, and NID checks are refused for them. iPhone reach still depends on #21 | docs/JOURNEYS_R8_PORTAL.md; `PortalTest` |
+
 ## Cannot be settled on paper (gates with pass criteria)
 
 | # | Issue | Gate and pass criterion | Stage |

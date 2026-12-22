@@ -93,6 +93,14 @@ What the Java code does today, and what is next, in order. Python reference = `r
 - Fixed a buffer overflow in the shell for 3-SMS codes with the bank's own wording.
 - OpenBTS not added: Osmocom covers the virtual network now and the radio later.
 
+## Done (19 December 2026): route R8, SecureOTP from the bank's app or web (docs/JOURNEYS_R8_PORTAL.md)
+
+- No USSD needed: the bank's app or internet banking turns SecureOTP on (8-digit code, 30 minutes), shows status,
+  sets up a new SIM on the same number, turns it off or reports a lost phone. Keys, code entry and PIN stay on the SIM.
+- Foreign residents: the bank records NID or passport; NID checks are refused for passport holders, who recover
+  and unlock at a branch with passport and visa or work permit.
+- `BankPortal`, `PortalServer` (plain JDK), `PortalTest` (8 tests over HTTP), `PortalLabDemo`.
+
 ## Next, in order
 
 1. **Post-quantum follow-ups** (docs/SECURITY_PQ_AI.md section 3): hybrid ML-KEM TLS for the bank API, LMS for
