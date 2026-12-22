@@ -23,6 +23,7 @@ One-time codes delivered to the SIM card, not the SMS inbox. Protocol 2.0 (desig
 | `sotp-applet` | The SIM applet (Java Card 3.0.5) and `build.xml` for CAP files |
 | `sotp-platform` | The SecureOTP platform, HSM interface, SMPP client |
 | `sotp-mockbank` | A fictional bank, and its SecureOTP web app (`BankPortal`, `PortalServer`, route R8) |
+| `sotp-uicc-sim` | SIM Toolkit simulator: our `uicc.toolkit` API copy and a simulated UICC on jCardSim (docs/STK_SIMULATOR.md) |
 | `sotp-smpp-sim` | Lab SMSC (SMPP server) and virtual handsets |
 | `sotp-cluster` | High-availability platform: 3 or 5 nodes, Raft consensus in core Java, fail-over, snapshots, live membership changes, HTTPS/JSON bank API, metrics ([docs/CLUSTER.md](docs/CLUSTER.md)) |
 | `sotp-tests` | Applet tests in jCardSim, end-to-end tests (single platform and cluster), `LabDemo`, `ClusterLabDemo`, `PortalLabDemo` (R8 in a browser), field lab (`FieldLabDemo`, `CardProbe`, `CardBenchmark`) |

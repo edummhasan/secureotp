@@ -7,6 +7,7 @@ You have no operator network, so the work climbs these tiers. Each keeps the pre
 | 0 | Python reference (`reference-python/`) | laptop | done (v0.6.0, protocol 2.1, 109 tests) | `pytest` |
 | 1 | Java applet in jCardSim, platform, bank, SMPP SMSC sim | laptop | **done** (34 tests) | `mvn install` |
 | 1b | Same journeys over a real GSM core: OsmoMSC, OsmoBSC, virtual BTS, OsmocomBB phones (docs/FIELD_LAB.md) | laptop or Docker | **done** (2 journeys) | `VirtualGsmTest` |
+| 1c | The SIM Toolkit applet (uicc.toolkit shell) in a simulated UICC, on all journeys, also over 1b (docs/STK_SIMULATOR.md) | laptop | **done** | `-Dsotp.card=uicc` |
 | 2a | Lab CAP on a Java Card over a USB reader | Java Card 3.0.5 with P-256 + reader | next | applet tests pass on the card |
 | 2b | SIM CAP (toolkit shell) on a programmable USIM | test USIM + reader | after 2a | ENVELOPE / FETCH flow on the card |
 | 3 | Private 2G network in a shielded box | SDR or small BTS, RF shield box, phones | needs BTRC permission | real SMS-PP to a phone, STK screens |
@@ -30,8 +31,9 @@ You have no operator network, so the work climbs these tiers. Each keeps the pre
 
 Needs programmable USIMs with toolkit support and their card-manager keys, for example sysmocom sysmoISIM-SJA5
 (check the shop for the current model), plus the `uicc.toolkit` export files and jar for `exports/`.
-`ant cap` builds `SecureOtpSim.cap`. The toolkit shell (`src/toolkit/java`) has **not been compiled or run yet**:
-check every `uicc.toolkit` call against the card's API first. Install with toolkit parameters (TAR `534F54`,
+`ant cap` builds `SecureOtpSim.cap`. The toolkit shell (`src/toolkit/java`) already runs every journey in the
+toolkit simulator (tier 1c, docs/STK_SIMULATOR.md), but against our own copy of the API: the first build with
+the official export files and the first load on a card are the real check. Install with toolkit parameters (TAR `534F54`,
 one menu entry, minimum security level 00 on lab cards only). Use pySim or a script to send the ENVELOPEs that
 `Handset` builds.
 

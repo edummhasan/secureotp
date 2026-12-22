@@ -327,11 +327,12 @@ public class SecureOtpApplet extends Applet {
     // =====================================================================================================
     // Events
     // =====================================================================================================
-    /** Entry for the toolkit shell: the secured data of an SMS-PP for TAR "SOT", already unwrapped by the card OS. */
-    void onSecuredData(byte[] src, short off, short len) {
-        if (len > msg.length) return;
-        Util.arrayCopyNonAtomic(src, off, msg, (short) 0, len);
-        onSecuredData(len);
+    /**
+     * Where the toolkit shell copies the secured data of an SMS-PP for TAR "SOT", already unwrapped by the card OS,
+     * before calling onSecuredData(len). Saves the SIM a second 360-byte RAM buffer.
+     */
+    byte[] messageBuffer() {
+        return msg;
     }
 
     /** True while a code is held on the card (the toolkit shell keeps a timer running only then). */

@@ -92,7 +92,8 @@ sdks/                  git clone https://github.com/martinpaljak/oracle_javacard
 ```
 
 `ant lab-cap` builds `build/SecureOtpLab.cap` (tested 9 Dec 2026 with JDK 21). `ant cap` builds the SIM version
-with the toolkit shell and also needs the vendor's `uicc.toolkit` export files in `exports/`. These folders
+with the toolkit shell and also needs the official `uicc.toolkit` export files in `exports/` (in Eclipse the shell
+compiles against the simulator's copy in `sotp-uicc-sim`; see [STK_SIMULATOR.md](STK_SIMULATOR.md)). These folders
 are in `.gitignore`. Loading and testing a card is in [LAB_SETUP.md](LAB_SETUP.md).
 
 ## 7. Everyday work

@@ -1,7 +1,8 @@
 /*
- * ETSI TS 102 241 (uicc.toolkit) shell for a real SIM. Built only into the CAP file (build.xml, target "cap"),
- * because it needs the toolkit export files and jar from the SIM vendor or ETSI. NOT compiled or run in this
- * repository's Maven build or tests yet: check every call against the vendor's toolkit API before the first load.
+ * ETSI TS 102 241 (uicc.toolkit) shell for a real SIM. Maven compiles it against the uicc.toolkit API subset in
+ * sotp-uicc-sim, and the tests run it in the toolkit simulator (UiccSimulator, -Dsotp.card=uicc). build.xml (target
+ * "cap") builds it into the CAP file against the official toolkit export files from ETSI or the SIM vendor. The
+ * simulator follows TS 102 241, but check every call on the target card before the first field load.
  *
  * It turns toolkit events into the applet's events and plays the queued proactive commands with ProactiveHandler.
  * The logic, the crypto and the proactive command bytes are the ones tested in jCardSim.
@@ -53,11 +54,13 @@ public final class SecureOtpToolkitApplet extends SecureOtpApplet implements Too
             EnvelopeHandler env = EnvelopeHandlerSystem.getTheHandler();
             short len = env.getSecuredDataLength();
             short off = env.getSecuredDataOffset();
-            // Secured data lies in the SMS TPDU TLV. Verify on the target card whether the offset is relative to
-            // the TLV value (copyValue) or to the whole envelope buffer.
-            env.findTLV(TAG_SMS_TPDU, (byte) 1);
-            env.copyValue(off, buf, (short) 0, len);
-            onSecuredData(buf, (short) 0, len);
+            // TS 102 241: the offset is "in the first SMS TPDU TLV", i.e. relative to its value (copyValue). The card
+            // OS has already joined a concatenated SMS-PP (up to 3 parts).
+            byte[] m = messageBuffer();
+            if (len <= (short) m.length && env.findTLV(TAG_SMS_TPDU, (byte) 1) != TLV_NOT_FOUND) {
+                env.copyValue(off, m, (short) 0, len);
+                onSecuredData(len);
+            }
         } else if (event == EVENT_MENU_SELECTION) {
             onMenu();
         } else if (event == EVENT_TIMER_EXPIRATION) {

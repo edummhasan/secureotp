@@ -42,6 +42,10 @@
     </dependency>
     <dependency>
       <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-uicc-sim</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>bd.secureotp</groupId>
       <artifactId>sotp-cluster</artifactId>
     </dependency>
     <dependency>

@@ -85,6 +85,14 @@ What the Java code does today, and what is next, in order. Python reference = `r
 - **Card probe** (`SotpProbe.cap`, `CardProbe`): algorithms, P-256 checked against BouncyCastle (#19), memory,
   timing; `CardBenchmark` for #18. `-Dsotp.card=pcsc` runs any journey on a real card.
 
+## Done (16 December 2026): SIM Toolkit simulator (docs/STK_SIMULATOR.md)
+
+- **sotp-uicc-sim**: our copy of the TS 102 241 `uicc.toolkit` API and `UiccSimulator` (card OS and toolkit
+  framework on jCardSim). The toolkit shell now compiles in Maven and runs every journey (`-Dsotp.card=uicc`),
+  also over the virtual GSM network. `Handset` handles SET UP MENU and TIMER MANAGEMENT.
+- Fixed a buffer overflow in the shell for 3-SMS codes with the bank's own wording.
+- OpenBTS not added: Osmocom covers the virtual network now and the radio later.
+
 ## Done (19 December 2026): route R8, SecureOTP from the bank's app or web (docs/JOURNEYS_R8_PORTAL.md)
 
 - No USSD needed: the bank's app or internet banking turns SecureOTP on (8-digit code, 30 minutes), shows status,
@@ -102,7 +110,8 @@ What the Java code does today, and what is next, in order. Python reference = `r
    Bangla screens (#20).
 3. **Tier 2a on real cards** (docs/LAB_SETUP.md): measure #18 (open a code in under 1 s) and #19 (P-256 point
    multiplication) on 3 card models. If #19 fails, store the two public keys per slot (130 bytes).
-4. **Toolkit shell**: compile `src/toolkit/java` against the vendor's `uicc.toolkit`, run tier 2b.
+4. **Toolkit shell on a card**: build `ant cap` against the official `uicc.toolkit` exports, run tier 2b (it already
+   runs in the toolkit simulator).
 5. **Production hardening of the applet**: take the trust anchor and catalog from install parameters, remove the
    lab personalisation APDU, use transient EC keys where the card offers them, a timer per code.
 6. **Platform as a service**: REST API for banks with mutual TLS, a database for the slot directory, webhooks over
