@@ -61,7 +61,7 @@ class VectorsTest {
         put(v, "slot_key_hash", SotpCrypto.slotKeyHash(kem[1]));
         byte[] bankKey = SotpCrypto.bankKey(kem[0], SIM_ID, SID, VER, kemPub, kem[1]);
         put(v, "bank_key", bankKey);
-        put(v, "slot_proof", SotpCrypto.slotProof(bankKey, CODE, SIM_ID, SID, VER, kem[1]));
+        put(v, "slot_proof", SotpCrypto.slotProof(bankKey, CODE, SIM_ID, SID, VER, kem[1], "4821", Sop.DEFAULT_POLICY));
         put(v, "confirm_tag", SotpCrypto.confirmTag(bankKey, SIM_ID, SID, VER));
         for (int status : new int[] {Sop.ST_BLOCKED, Sop.ST_FAILED, Sop.ST_MOVED, Sop.REVOKE_SLOT}) {
             put(v, "notice_tag_" + status, SotpCrypto.noticeTag(bankKey, SIM_ID, SID, VER, status));

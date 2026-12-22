@@ -119,7 +119,7 @@ class VirtualGsmTest {
         register(account, newUser, NEW_PIN);
         await("bank checked the old SIM's approval", () -> bank.log().contains("move.approved " + account));
         await("new SIM ready", () -> "Demo Bank is ready. Codes from Demo Bank will now come here.".equals(newUser.lastScreen()));
-        await("old SIM told", () -> oldUser.lastScreen().startsWith("Demo Bank has moved to your new SIM."));
+        await("old SIM told", () -> oldUser.lastScreen().startsWith("Demo Bank has moved to your new phone."));
 
         assertEquals(Platform.SlotState.ACTIVE, lab.platform.slotState(FieldLab.msisdn(2), SID));
         assertEquals(Platform.SlotState.MOVED, lab.platform.slotState(FieldLab.msisdn(1), SID));

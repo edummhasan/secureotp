@@ -8,7 +8,7 @@
   "kem_ct_sha384" : "3ff4148ee7949241faa37bbb46496d22e79b23f80144971818a3e1681aa998e5e6adf0617a2ca55e6686333ae0380b06",
   "slot_key_hash" : "3ff4148ee7949241faa37bbb46496d22",
   "bank_key" : "3242a9622eefb293a8badf84dd0c2c3b627fcb52d2b483de37ce4d9f88bc8245",
-  "slot_proof" : "f40e97484cd0de4a35cc7227420c49e59505cbf886898de2130720e772be755a",
+  "slot_proof" : "611667f5c1bcd1f2180ef1d33eafaac243ad1e02f10bdde0297a874ca049e7f7",
   "confirm_tag" : "fbb99697df2528ac4f306e1f1cd370e1",
   "notice_tag_4" : "b66d0b5e1c2c9a804aa442932efa9c79",
   "notice_tag_5" : "ffc494f042bcda90ab33981edeb74a16",

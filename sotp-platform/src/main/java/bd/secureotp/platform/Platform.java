@@ -62,11 +62,12 @@ public final class Platform implements PlatformApi {
 
     /**
      * @param type     slot.activated | fraud.reported | account.endpoint_change_requested | account.endpoint_changed |
-     *                 account.handover_approved | fraud.endpoint_change_rejected | sim.pin_reset
+     *                 account.handover_approved | fraud.endpoint_change_rejected | sim.pin_reset | registration.requested
      * @param simId    the SIM the event is about (the new SIM for a move)
      * @param kemCt    slot.activated: the SIM's half of the key agreement (ML-KEM-768 and P-256), for the bank to open
      * @param report   fraud.reported: header and body of the report as the SIM sent it
      * @param tag      the SIM's proof for the bank to check (slot.activated, fraud.reported)
+     * @param reference fraud.reported: of the code; registration.requested: where from (Sop.CH_SIM_MENU, CH_SMS_KEYWORD)
      * @param replaces slot.activated: the SIM this account was on before, or null for a first setup
      */
     public record Event(String type, String msisdn, long serviceId, int keyVersion, byte[] simId,
@@ -165,8 +166,8 @@ public final class Platform implements PlatformApi {
 
     /** Limits on what strangers and banks can make the platform keep. */
     static final long REGISTRATION_TTL_S = 3600, TICKET_TTL_S = 600, MO_PART_TTL_S = 600;
-    static final int MAX_PARTIALS_PER_NUMBER = 4, MAX_AUDIT = 10_000, MAX_REPORTS = 30, MAX_ANSWERS = 8;
-    static final long REPORT_PERIOD_S = 600;
+    static final int MAX_PARTIALS_PER_NUMBER = 4, MAX_AUDIT = 10_000, MAX_REPORTS = 30, MAX_ANSWERS = 8, MAX_REQUESTS = 3;
+    static final long REPORT_PERIOD_S = 600, REQUEST_PERIOD_S = 3600;
 
     private final PlatformKeys keys;
     private final SmsGateway sms;
@@ -185,6 +186,7 @@ public final class Platform implements PlatformApi {
     private final AtomicLong otaCounter = new AtomicLong(1);
     private final java.util.ArrayDeque<String> audit = new java.util.ArrayDeque<>();       // the latest MAX_AUDIT lines
     private final Map<String, Long> swappedAt = new ConcurrentHashMap<>();                // msisdn -> its last SIM swap
+    private final Map<String, List<Long>> requests = new ConcurrentHashMap<>();            // msisdn -> when it asked to add a bank
     private final java.util.Set<String> verified = ConcurrentHashMap.newKeySet();         // account@SIM the bank itself confirmed
     private byte[] catalog;
     private byte[] catalogSig;
@@ -703,7 +705,9 @@ public final class Platform implements PlatformApi {
         byte[] payload = seg.payload();
         int[] c = concat(seg.udh());
         if (c == null) {
-            if (seg.udh().length == 0) onMo(msisdn, payload);
+            if (seg.udh().length != 0 || payload.length == 0) return;
+            if (payload[0] == Sop.VERSION) onMo(msisdn, payload);
+            else onKeyword(msisdn, payload);
             return;
         }
         int total = c[1], seq = c[2];
@@ -741,8 +745,14 @@ public final class Platform implements PlatformApi {
      */
     private synchronized void onMo(String msisdn, byte[] m) {
         String k = current.get(msisdn);
-        if (k == null || m.length < Sop.HEADER_LEN) return;
+        if (k == null) return;
         Sim sim = sims.get(k);
+        if (m.length == Sop.REGISTER_REQUEST_LEN && m[1] == Sop.REGISTER_REQUEST) {               // route R5
+            int name = Hex.readU16(m, 2);
+            for (Sender s : senders.values()) if (s.nameIdx() == name && m[4] == Sop.CH_SIM_MENU) requestSetup(sim, s, Sop.CH_SIM_MENU);
+            return;
+        }
+        if (m.length < Sop.HEADER_LEN) return;
         Sop.Header h;
         try {
             h = Sop.Header.decode(m);
@@ -770,6 +780,40 @@ public final class Platform implements PlatformApi {
         } else if (h.type() == Sop.HANDOVER_RESPONSE && m.length == Sop.HANDOVER_RESPONSE_LEN && slot.keyHash != null) {
             onHandoverResponse(slot, h.counter(), m[11] & 0xFF, Hex.slice(m, 12, 44));
         }
+    }
+
+    /** Route R6: "SECUREOTP DEMOBANK" (or "REG DEMOBANK"), an ordinary SMS to the short code. */
+    private void onKeyword(String msisdn, byte[] payload) {
+        boolean ucs2 = payload.length % 2 == 0 && payload[0] == 0;
+        String[] words = new String(payload, ucs2 ? java.nio.charset.StandardCharsets.UTF_16BE : java.nio.charset.StandardCharsets.ISO_8859_1)
+                .strip().toUpperCase(java.util.Locale.ROOT).split("\\s+", 2);
+        if (words.length != 2 || !(words[0].equals("SECUREOTP") || words[0].equals("REG"))) return;
+        String wanted = keyword(words[1]);
+        for (Sender s : senders.values()) {
+            if (!wanted.isEmpty() && keyword(s.name()).equals(wanted)) {
+                requestSetup(sims.get(current.get(msisdn)), s, Sop.CH_SMS_KEYWORD);
+                return;
+            }
+        }
+    }
+
+    private static String keyword(String name) {
+        return name.toUpperCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{M}\\p{N}]", "");
+    }
+
+    /**
+     * The customer asks a bank to turn SecureOTP on. Anyone can send such a request, so it proves nothing and changes nothing: the
+     * bank turns to the customer it has on file for this number, in its own way. A few in an hour are passed on, no more.
+     */
+    private void requestSetup(Sim sim, Sender s, int channel) {
+        long now = now();
+        List<Long> asked = requests.computeIfAbsent(sim.msisdn(), k -> new ArrayList<>());
+        asked.removeIf(t -> now - t >= REQUEST_PERIOD_S);
+        if (asked.size() >= MAX_REQUESTS) return;
+        asked.add(now);
+        long sid = serviceOwner.entrySet().stream().filter(e -> e.getValue().equals(s.id())).mapToLong(Map.Entry::getKey).min().orElse(0);
+        log("registration.requested", sim.msisdn(), sid);
+        notify(s.id(), new Event("registration.requested", sim.msisdn(), sid, 0, sim.simId().clone(), null, null, null, channel, null, null, 0, null));
     }
 
     private void onSlotProof(Sim sim, Slot slot, byte[] m) {
@@ -897,6 +941,7 @@ public final class Platform implements PlatformApi {
         long now = now();
         registrations.values().removeIf(r -> now - r.at() > REGISTRATION_TTL_S);
         tickets.values().removeIf(t -> now - t.at() > TICKET_TTL_S);
+        requests.values().removeIf(l -> l.stream().allMatch(t -> now - t >= REQUEST_PERIOD_S));
     }
 
     private void authorise(String senderId, long serviceId) {
@@ -987,6 +1032,12 @@ public final class Platform implements PlatformApi {
         }
         out.writeInt(verified.size());
         for (String v : verified) str(out, v);
+        out.writeInt(requests.size());
+        for (Map.Entry<String, List<Long>> e : requests.entrySet()) {
+            str(out, e.getKey());
+            out.writeInt(e.getValue().size());
+            for (long t : e.getValue()) out.writeLong(t);
+        }
         out.writeInt(handovers.size());
         for (Handover h : handovers) {
             str(out, h.old.simId);
@@ -1055,6 +1106,7 @@ public final class Platform implements PlatformApi {
         moParts.clear();
         swappedAt.clear();
         verified.clear();
+        requests.clear();
         int n = in.readInt();
         for (int i = 0; i < n; i++) {
             String id = str(in), name = str(in);
@@ -1112,6 +1164,12 @@ public final class Platform implements PlatformApi {
         for (int i = 0; i < n; i++) verified.add(str(in));
         n = in.readInt();
         for (int i = 0; i < n; i++) {
+            List<Long> at = new ArrayList<>();
+            requests.put(str(in), at);
+            for (int c = in.readInt(); c > 0; c--) at.add(in.readLong());
+        }
+        n = in.readInt();
+        for (int i = 0; i < n; i++) {
             Slot old = sims.get(str(in)).slots().get(in.readInt());
             Slot neu = sims.get(str(in)).slots().get(in.readInt());
             Handover h = new Handover(old, neu, in.readLong());
@@ -1154,7 +1212,7 @@ public final class Platform implements PlatformApi {
         }
     }
 
-    private static final int STATE_VERSION = 4;
+    private static final int STATE_VERSION = 5;
 
     private static void str(java.io.DataOutputStream out, String s) throws java.io.IOException {
         bytes(out, s == null ? null : s.getBytes(java.nio.charset.StandardCharsets.UTF_8));

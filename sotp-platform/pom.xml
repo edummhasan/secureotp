@@ -9,10 +9,10 @@
     <version>0.6.0-SNAPSHOT</version>
   </parent>
   <artifactId>sotp-platform</artifactId>
-  <name>SecureOTP platform (KGES) with HSM interface</name>
+  <name>SecureOTP platform (KGES)</name>
   <description>
-    Registration, slot directory, sealing to the SIM's public key (simple mode) or forwarding bank-sealed messages
-    (end-to-end mode), SMPP client, MO handling. Holds no customer secret; its HSM holds only the root key.
+    Registration, slot directory, delivery of bank-sealed messages, SMPP client, MO handling. Holds no key of any customer; its
+    key file holds the key that signs the list of banks and the bank webhooks.
   </description>
 
   <dependencies>
@@ -23,12 +23,6 @@
     <dependency>
       <groupId>org.jsmpp</groupId>
       <artifactId>jsmpp</artifactId>
-    </dependency>
-    <dependency>
-      <!-- test only: a self-signed certificate so SunPKCS11 lists the root key -->
-      <groupId>org.bouncycastle</groupId>
-      <artifactId>bcpkix-jdk18on</artifactId>
-      <scope>test</scope>
     </dependency>
   </dependencies>
 </project>

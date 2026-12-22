@@ -17,16 +17,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - name: Install SoftHSM2 and create a lab token
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q softhsm2
-          mkdir -p "$HOME/softhsm/tokens"
-          echo "directories.tokendir = $HOME/softhsm/tokens" > "$HOME/softhsm/softhsm2.conf"
-          echo "SOFTHSM2_CONF=$HOME/softhsm/softhsm2.conf" >> "$GITHUB_ENV"
-          SOFTHSM2_CONF=$HOME/softhsm/softhsm2.conf softhsm2-util --init-token --free --label sotp --pin 1234 --so-pin 5678
-          echo "SOFTHSM2_LIB=/usr/lib/softhsm/libsofthsm2.so" >> "$GITHUB_ENV"
-      - name: Build and test (all modules, SoftHSM2 included)
+      - name: Build and test (all modules)
         run: mvn -B install
       - name: Same journeys on the SIM Toolkit applet (uicc.toolkit shell in the simulated UICC)
         run: mvn -B test -pl sotp-tests -Dsotp.card=uicc

@@ -82,9 +82,9 @@ class HandoverTest {
         assertTrue(oldUser.screens().contains("Demo Bank: move SecureOTP to a new SIM? [Approve move, I didn't request this]"));
         assertTrue(oldUser.screens().contains("Approve moving Demo Bank to a new SIM. Enter your SecureOTP PIN."));
         assertTrue(oldUser.screens().contains("Approved. Waiting for Demo Bank to confirm the move."));
-        await("old SIM told", () -> oldUser.lastScreen().startsWith("Demo Bank has moved to your new SIM."));
+        await("old SIM told", () -> oldUser.lastScreen().startsWith("Demo Bank has moved to your new phone."));
         await("new SIM ready", () -> "Demo Bank is ready. Codes from Demo Bank will now come here.".equals(newUser.lastScreen()));
-        assertTrue(newUser.screens().stream().anyMatch(s -> s.startsWith("Approve this change on your old SIM.")));
+        assertTrue(newUser.screens().stream().anyMatch(s -> s.startsWith("Approve this change on your old phone.")));
 
         assertEquals(Platform.SlotState.ACTIVE, lab.platform.slotState(NEW_NUMBER, SID));
         assertEquals(Platform.SlotState.MOVED, lab.platform.slotState(OLD_NUMBER, SID));
@@ -108,7 +108,7 @@ class HandoverTest {
 
         assertTrue(oldUser.screens().contains("Blocked. Demo Bank has been told this was not you."));
         assertTrue(oldUser.screens().stream().noneMatch(s -> s.startsWith("Approve moving")), "saying no needs no PIN");
-        await("new SIM told", () -> newUser.lastScreen().startsWith("Demo Bank was not added to this SIM."));
+        await("new SIM told", () -> newUser.lastScreen().startsWith("Demo Bank was not added to this phone."));
         assertEquals(Platform.SlotState.BLOCKED, lab.platform.slotState(NEW_NUMBER, SID));
         assertEquals(Platform.SlotState.ACTIVE, lab.platform.slotState(OLD_NUMBER, SID));
         assertArrayEquals(Sop.simIdFromIccid(OLD_ICCID), bank.simInUse(ACCOUNT), "codes still go to the old SIM");
@@ -124,7 +124,7 @@ class HandoverTest {
         lab.swapSim(OLD_NUMBER, NEW_ICCID, newUser);
         register(newUser, NEW_PIN);
         await("new SIM ready with cooling-off", () -> newUser.lastScreen() != null && newUser.lastScreen().contains("48 hours"));
-        assertEquals("Demo Bank is ready. Because your SIM changed, Demo Bank may ask for extra checks for 48 hours.",
+        assertEquals("Demo Bank is ready. Because your SIM or phone changed, Demo Bank may ask for extra checks for 48 hours.",
                 newUser.lastScreen());
         assertTrue(bank.log().contains("account.sim_swapped " + ACCOUNT));
         assertEquals(Platform.SlotState.COOLING, lab.platform.slotState(OLD_NUMBER, SID));
@@ -153,7 +153,7 @@ class HandoverTest {
 
         bank.approveReplacementAfterCheck(ACCOUNT);       // branch staff re-verified the customer in person
         await("new SIM ready", () -> "Demo Bank is ready. Codes from Demo Bank will now come here.".equals(newUser.lastScreen()));
-        await("old SIM told", () -> oldUser.lastScreen().startsWith("Demo Bank has moved to your new SIM."));
+        await("old SIM told", () -> oldUser.lastScreen().startsWith("Demo Bank has moved to your new phone."));
         assertEquals(Platform.SlotState.MOVED, lab.platform.slotState(OLD_NUMBER, SID));
         String code = showCode(newUser, NEW_PIN, 9105, 0);
         assertTrue(bank.verifyEnteredOtp(9105, code));

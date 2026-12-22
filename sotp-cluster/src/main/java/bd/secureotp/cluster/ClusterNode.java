@@ -30,7 +30,7 @@ import bd.secureotp.protocol.Tpdu;
  * connection (used only while it is the leader), and the bank webhooks.
  *
  * <p>Run 3 nodes (survives 1 failure) or 5 (survives 2), ideally in different racks or data centres. Every node
- * must use the same master key (in production the same key file, in each node's key service). Banks connect with
+ * must use the same master key (the same key file). Banks connect with
  * {@link ClusterClient}, which finds the leader and fails over by itself.
  *
  * <p>MO messages may reach any node (an SMSC spreads them over all binds); a node that is not the leader forwards

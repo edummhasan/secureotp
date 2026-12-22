@@ -287,9 +287,10 @@ public final class SotpCrypto {
     }
 
     /** Proof that the person typed the bank's setup code on this SIM (32 bytes, carried in SLOT_PROOF). */
-    public static byte[] slotProof(byte[] bankKey, String setupCode, byte[] simId, long serviceId, int keyVersion, byte[] kemCt) {
+    public static byte[] slotProof(byte[] bankKey, String setupCode, byte[] simId, long serviceId, int keyVersion, byte[] kemCt,
+                                   String hint, int policy) {
         byte[] k = hkdf384(bankKey, LBL_SLOT_PROOF, 32, ascii(setupCode));
-        return hmac(k, 32, CTX_SLOT_PROOF, simId, svc(serviceId, keyVersion), sha384(kemCt));
+        return hmac(k, 32, CTX_SLOT_PROOF, simId, svc(serviceId, keyVersion), sha384(kemCt), Sop.encodeHint(hint), new byte[] {(byte) policy});
     }
 
     /** The bank's acceptance of a setup. The SIM will not say "ready" without it, whatever the platform sends. */
