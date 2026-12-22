@@ -9,6 +9,10 @@
     <version>0.6.0-SNAPSHOT</version>
   </parent>
   <artifactId>sotp-tests</artifactId>
+  <properties>
+    <!-- mvn -pl sotp-tests exec:java runs LabDemo; add -Dexec.mainClass=bd.secureotp.lab.ClusterLabDemo for the cluster -->
+    <exec.mainClass>bd.secureotp.lab.LabDemo</exec.mainClass>
+  </properties>
   <name>SecureOTP lab: end-to-end tests and demo</name>
   <description>
     Wires everything together on one laptop: mock bank, platform, SMPP SMSC simulator, virtual handsets with the
@@ -41,6 +45,10 @@
       <artifactId>sotp-uicc-sim</artifactId>
     </dependency>
     <dependency>
+      <groupId>bd.secureotp</groupId>
+      <artifactId>sotp-cluster</artifactId>
+    </dependency>
+    <dependency>
       <groupId>com.klinec</groupId>
       <artifactId>jcardsim</artifactId>
     </dependency>
@@ -55,9 +63,6 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>exec-maven-plugin</artifactId>
-        <configuration>
-          <mainClass>bd.secureotp.lab.LabDemo</mainClass>
-        </configuration>
       </plugin>
     </plugins>
   </build>
