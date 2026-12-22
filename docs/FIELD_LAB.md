@@ -126,7 +126,7 @@ worst).
 
 | Item | Why | Example |
 |---|---|---|
-| 2 or 3 Java Card 3.0.5 developer cards, P-384, SHA-384 and AES-256, known GP keys | parts B and C (tier 2a) | NXP JCOP4 J3R180 class |
+| 2 or 3 Java Card 3.0.5 developer cards, P-384, SHA-384 and AES-256, at least 2,900 bytes of free RAM, known GP keys | parts B and C (tier 2a) | NXP JCOP4 J3R180 or Infineon SECORA ID X (LAB_SETUP.md, "Which cards can do P-384") |
 | CCID USB reader | parts B and C | any CCID reader |
 | Programmable test USIMs with toolkit and their keys | tier 2b (toolkit shell) | ask for P-384 first; sysmocom sysmoISIM-SJA5 does not have it (LAB_SETUP.md) |
 | Later, for tier 3: SIMtrace2 | traces what a real phone sends to the SIM (TERMINAL PROFILE, ENVELOPE) | sysmocom SIMtrace2 |

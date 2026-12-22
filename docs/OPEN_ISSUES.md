@@ -53,7 +53,7 @@
 
 | # | Issue | Gate and pass criterion | Stage |
 |---|---|---|---|
-| 18 | Speed and memory on the SIM (one ECDH on P-384 per code; one signature check and three point operations per setup) | On 3 card models: a sealed code opens in under 1 second, a setup takes under 3 seconds of card time, and the applet fits in the RAM. `CardProbe`, `CardBenchmark` | S1 |
+| 18 | Speed and memory on the SIM (one ECDH on P-384 per code; one signature check and three point operations per setup; about 2.7 KB of RAM on a J3R180, the card's own objects included) | On 3 card models: a sealed code opens in under 1 second, a setup takes under 3 seconds of card time, and the applet fits in the RAM. `CardProbe`, `CardBenchmark` | S1 |
 | 19 | Java Card support for P-384, point multiplication included | `CardProbe` finds no problem on the chosen SIM, and the vendor confirms it in writing. Many SIMs fail this (LAB_SETUP) | S1 |
 | 20 | Bangla screens are built and each fits the SIM's limit; real phones may still differ | Every Bangla screen readable without scrolling on the 20 most common handsets | Validation |
 | 21 | SIM Toolkit display on iPhones, HarmonyOS and eSIM-only phones | Per-operator handset test on the top 20 models; decides who needs the bank's own method (#16) | Validation |

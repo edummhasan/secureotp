@@ -20,7 +20,7 @@ import javacard.security.Signature;
 import javacardx.crypto.Cipher;
 
 final class Kit {
-    static final short HASH384 = 48, BLOCK384 = 128, TAG = 16;
+    static final short HASH384 = 48, TAG = 16;
 
     private final MessageDigest md384;
     private final Cipher ecb;
@@ -33,12 +33,25 @@ final class Kit {
     private final KeyAgreement kaXY;        // public key from a private one: scalar * G
     private final Signature ecdsa;
 
+    // The rest of the HMAC key block (128 - 48 bytes), where the key is all zeros
+    private static final byte[] IPAD = {
+            0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36,
+            0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36,
+            0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36,
+            0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36, 0x36,
+    };
+    private static final byte[] OPAD = {
+            0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C,
+            0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C,
+            0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C,
+            0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C, 0x5C,
+    };
+
     // RAM work areas
-    private final byte[] hk;                // HMAC padded key
+    private static final short T_LEN = 146, MAC = 32, BLK = 48;      // CBC-MAC: state and waiting block, 16 bytes each, in t
+    private final byte[] hk;                // HMAC key, padded
     private final byte[] t;                 // HKDF T(i) and PRK, CCM blocks
-    private final byte[] mac;               // 16: CBC-MAC state
-    private final byte[] blk;               // 16: CBC-MAC pending block
-    private final short[] st;               // [0] blk fill
+    private final short[] st;               // [0] bytes waiting at t[BLK]
 
     Kit() {
         md384 = MessageDigest.getInstance(MessageDigest.ALG_SHA_384, false);
@@ -55,10 +68,8 @@ final class Kit {
         // Open issue #19: needs Java Card 3.0.5 ALG_EC_SVDP_DH_PLAIN_XY or a vendor API on the chosen card.
         kaXY = KeyAgreement.getInstance(KeyAgreement.ALG_EC_SVDP_DH_PLAIN_XY, false);
         ecdsa = Signature.getInstance(Signature.ALG_ECDSA_SHA_384, false);
-        hk = JCSystem.makeTransientByteArray(BLOCK384, JCSystem.CLEAR_ON_RESET);
-        t = JCSystem.makeTransientByteArray((short) 160, JCSystem.CLEAR_ON_RESET);
-        mac = JCSystem.makeTransientByteArray((short) 16, JCSystem.CLEAR_ON_RESET);
-        blk = JCSystem.makeTransientByteArray((short) 16, JCSystem.CLEAR_ON_RESET);
+        hk = JCSystem.makeTransientByteArray(HASH384, JCSystem.CLEAR_ON_RESET);
+        t = JCSystem.makeTransientByteArray(T_LEN, JCSystem.CLEAR_ON_RESET);
         st = JCSystem.makeTransientShortArray((short) 1, JCSystem.CLEAR_ON_RESET);
     }
 
@@ -179,14 +190,15 @@ final class Kit {
         return (short) (p - outOff);
     }
 
-    // ------------------------------------------------------------------ HMAC-SHA-384 (keys up to 128 bytes)
+    // ------------------------------------------------------------------ HMAC-SHA-384 (keys up to 48 bytes: only those take RAM)
     void hmac384Init(byte[] key, short off, short len) {
-        Util.arrayFillNonAtomic(hk, (short) 0, BLOCK384, (byte) 0);
+        Util.arrayFillNonAtomic(hk, (short) 0, HASH384, (byte) 0);
         Util.arrayCopyNonAtomic(key, off, hk, (short) 0, len);
         md384.reset();
-        for (short i = 0; i < BLOCK384; i++) hk[i] ^= (byte) 0x36;
-        md384.update(hk, (short) 0, BLOCK384);
-        for (short i = 0; i < BLOCK384; i++) hk[i] ^= (byte) (0x36 ^ 0x5C);
+        for (short i = 0; i < HASH384; i++) hk[i] ^= (byte) 0x36;
+        md384.update(hk, (short) 0, HASH384);
+        md384.update(IPAD, (short) 0, (short) IPAD.length);
+        for (short i = 0; i < HASH384; i++) hk[i] ^= (byte) (0x36 ^ 0x5C);
     }
 
     void hmac384Update(byte[] in, short off, short len) {
@@ -197,7 +209,8 @@ final class Kit {
     void hmac384Final(byte[] out, short outOff) {
         md384.doFinal(t, (short) 0, (short) 0, t, (short) 96);
         md384.reset();
-        md384.update(hk, (short) 0, BLOCK384);
+        md384.update(hk, (short) 0, HASH384);
+        md384.update(OPAD, (short) 0, (short) OPAD.length);
         md384.doFinal(t, (short) 96, HASH384, out, outOff);
     }
 
@@ -221,8 +234,8 @@ final class Kit {
             hmac384Init(t, HASH384, HASH384);
             if (i > 1) hmac384Update(t, (short) 0, HASH384);
             hmac384Update(info, infoOff, infoLen);
-            t[150] = i;
-            hmac384Update(t, (short) 150, (short) 1);
+            t[144] = i;
+            hmac384Update(t, (short) 144, (short) 1);
             hmac384Final(t, (short) 0);
             short n = (short) (len - done);
             if (n > HASH384) n = HASH384;
@@ -230,8 +243,8 @@ final class Kit {
             done += n;
             i++;
         }
-        Util.arrayFillNonAtomic(t, (short) 0, (short) 160, (byte) 0);
-        Util.arrayFillNonAtomic(hk, (short) 0, BLOCK384, (byte) 0);
+        Util.arrayFillNonAtomic(t, (short) 0, T_LEN, (byte) 0);
+        Util.arrayFillNonAtomic(hk, (short) 0, HASH384, (byte) 0);
     }
 
     // ------------------------------------------------------------------ comparisons
@@ -290,7 +303,7 @@ final class Kit {
             }
         }
         // CBC-MAC over B_0, encoded AAD, plaintext.
-        Util.arrayFillNonAtomic(mac, (short) 0, (short) 16, (byte) 0);
+        Util.arrayFillNonAtomic(t, MAC, (short) 16, (byte) 0);
         st[0] = 0;
         t[0] = 0x79;                                                // Adata, M' = 7, L' = 1
         Util.arrayCopyNonAtomic(nonce, nOff, t, (short) 1, (short) 13);
@@ -303,10 +316,10 @@ final class Kit {
         macAbsorb(out, outOff, pLen);
         macPad();
         ctrBlock(nonce, nOff, (short) 0);                           // S_0 at t[16..32]
-        for (short j = 0; j < TAG; j++) mac[j] ^= t[(short) (16 + j)];
-        boolean ok = same(mac, (short) 0, ct, (short) (ctOff + pLen), TAG);
+        for (short j = 0; j < TAG; j++) t[(short) (MAC + j)] ^= t[(short) (16 + j)];
+        boolean ok = same(t, MAC, ct, (short) (ctOff + pLen), TAG);
         msgKey.clearKey();
-        Util.arrayFillNonAtomic(t, (short) 0, (short) 32, (byte) 0);
+        Util.arrayFillNonAtomic(t, (short) 0, (short) 64, (byte) 0);
         if (!ok) {
             Util.arrayFillNonAtomic(out, outOff, pLen, (byte) 0);
             return -1;
@@ -323,7 +336,7 @@ final class Kit {
 
     private void macAbsorb(byte[] in, short off, short len) {
         for (short i = 0; i < len; i++) {
-            blk[st[0]] = in[(short) (off + i)];
+            t[(short) (BLK + st[0])] = in[(short) (off + i)];
             st[0]++;
             if (st[0] == 16) macBlock();
         }
@@ -331,13 +344,13 @@ final class Kit {
 
     private void macPad() {
         if (st[0] == 0) return;
-        Util.arrayFillNonAtomic(blk, st[0], (short) (16 - st[0]), (byte) 0);
+        Util.arrayFillNonAtomic(t, (short) (BLK + st[0]), (short) (16 - st[0]), (byte) 0);
         macBlock();
     }
 
     private void macBlock() {
-        for (short j = 0; j < 16; j++) mac[j] ^= blk[j];
-        ecb.doFinal(mac, (short) 0, (short) 16, mac, (short) 0);
+        for (short j = 0; j < 16; j++) t[(short) (MAC + j)] ^= t[(short) (BLK + j)];
+        ecb.doFinal(t, MAC, (short) 16, t, MAC);
         st[0] = 0;
     }
 }

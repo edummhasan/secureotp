@@ -177,6 +177,7 @@ Links between servers: TLS 1.3 with secp384r1 and TLS_AES_256_GCM_SHA384 only (`
 4 places for a new setup of a bank already in use. A record is `sid(4) status(1) ver(1) counter(4) policy(1) name_idx(1) R(16) bank_key(32)`; it never
 holds K_sign or K_box. Codes are held in RAM only, at
 most 16, and are wiped 5 minutes (10 by choice) after they arrive.
+An incoming message waits in permanent memory as it came, sealed; what is in it is opened in RAM only.
 
 **The screens are those of v0.5.1, word for word, in English and Bangla** (`sotp-applet/screens/en.txt` and `bn.txt`; `ScreenTexts` turns them into
 the applet's tables). Settings: language, how a code announces itself (ask; go straight to the PIN screen; show bank, amount and payee, if
@@ -184,7 +185,8 @@ that bank's policy allows it; silently, with a count on the idle screen), how lo
 codes are kept, change PIN. A text or list too long for one screen goes on to a second.
 
 **The card must have** Java Card 3.0.5, SHA-384, AES-256, ECDH on P-384 (`ALG_EC_SVDP_DH_PLAIN` and `ALG_EC_SVDP_DH_PLAIN_XY`), ECDSA with SHA-384
-(`ALG_ECDSA_SHA_384`), and about 4.5 KB of free RAM. [LAB_SETUP.md](LAB_SETUP.md) lists cards known to have it, and some that do not.
+(`ALG_ECDSA_SHA_384`), and at least 2,900 bytes of free RAM (the toolkit version for a SIM
+takes 300 more). [LAB_SETUP.md](LAB_SETUP.md) lists cards known to have it, and some that do not.
 
 ## 9. Values
 

@@ -625,6 +625,35 @@ class AppletTest {
         assertEquals("এটি আপনার পিন নয়।", s.get(at + 2), "with the setup code asked for here");
     }
 
+    /** RAM for the queue is short: nothing may be dropped where one event brings the most text (Bangla, a long bank name) and an SMS. */
+    @Test
+    void theLongestTextsAllReachTheScreen() {
+        String bank = "Bangladesh Commerce and Industry Bank PL", payee = "ABCDEFGH IJKLMNOP QRSTUV";
+        card = new LabCard("+8801711000001", SIM_ID, List.of(entry(bank, BANK), entry("Demo Wallet", WALLET)));
+        card.user.choose("Settings").choose("Language").choose("বাংলা");
+        card.handset.openSimMenu();
+        setUpBank();
+        // wrong PIN, then the prompt again
+        int at = card.user.screens().size();
+        card.user.choose("কোড দেখুন").type("9999").type("1234");
+        card.deliver(otp(50, "482615", 4_294_967_295L, payee));
+        List<String> s = card.user.screens().subList(at, card.user.screens().size());
+        assertTrue(s.get(s.size() - 1).endsWith("এই কোড কাউকে বলবেন না।"), s.toString());
+        assertEquals(2, s.stream().filter(x -> x.endsWith("কোড দেখতে আপনার SecureOTP পিন দিন।")).count(), s.toString());
+        // the report, its screen and its SMS
+        card.takeMo();
+        card.user.choose("আমি চাইনি");
+        card.deliver(otp(51, "482615", 4_294_967_295L, payee));
+        assertTrue(card.user.lastScreen().endsWith("কোনো কোড কাউকে দেবেন না।"), card.user.lastScreen());
+        assertEquals(Sop.FRAUD_REPORT_LEN, card.takeMo().get(0).length);
+        // the longest text with an SMS
+        card.user.choose("ব্যাংক বা সেবা যোগ করুন").choose(bank);
+        card.handset.openSimMenu();
+        assertTrue(card.user.lastScreen().endsWith("সেটআপ কোড দেবে।"), card.user.lastScreen());
+        assertEquals(1, card.takeMo().size());
+        assertEquals(0, card.user.pendingAnswers());
+    }
+
     @Test
     void aFullListOfCodesGoesOnToTheNextScreen() {
         setUpBank();

@@ -57,7 +57,7 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 - All of them: right-click `secureotp-parent` > **Run As > Maven build...**, Goals `install`, **Run**.
   The Console ends with `BUILD SUCCESS`. About 150 tests run (`VirtualGsmTest` is skipped unless the virtual GSM network is running):
   - `VectorsTest`: every key and message against the frozen values in `testvectors/classic384.json`, and P-384 against published RFC values.
-  - `AppletTest` (40): the real applet in jCardSim, driven through a virtual phone like a real handset drives
+  - `AppletTest` (41): the real applet in jCardSim, driven through a virtual phone like a real handset drives
     a SIM.
   - `ScreenTextsTest` (2): the applet's tables match the Bangla and English texts, and each text fits the SIM's limit.
   - `EndToEndTest` (11), `HandoverTest` (4) and `WordingTest` (6): bank, platform, SMPP, SMSC, phone and applet
