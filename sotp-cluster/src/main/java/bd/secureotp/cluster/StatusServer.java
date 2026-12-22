@@ -31,6 +31,7 @@ public final class StatusServer implements AutoCloseable {
 
     /** @param adminToken secret for the membership endpoints, or null to disable them */
     public StatusServer(ClusterNode node, InetSocketAddress at, String adminToken) throws IOException {
+        if (adminToken != null) PlainText.require(at, "the admin endpoints (the admin token travels over it)");
         http = HttpServer.create(at, 0);
         http.setExecutor(Executors.newFixedThreadPool(2, r -> {
             Thread t = new Thread(r, "status-http-" + node.id());

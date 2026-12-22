@@ -8,39 +8,41 @@ import com.licel.jcardsim.utils.AIDUtil;
 import bd.secureotp.applet.SecureOtpApplet;
 import bd.secureotp.applet.SecureOtpToolkitApplet;
 import bd.secureotp.uiccsim.UiccSimulator;
+import bd.secureotp.issuer.CardIssuer;
 import bd.secureotp.protocol.Hex;
 import bd.secureotp.protocol.Tpdu;
 import bd.secureotp.smppsim.ApduChannel;
 import javacard.framework.AID;
 
 /**
- * A test SIM: the real SecureOTP applet, personalised like a SIM vendor would (sim_id, the platform's root key, the
- * signed catalog, the short code, the SIM's pre-shared key). By default the applet runs in jCardSim, with its own
- * random card secret; give a {@link bd.secureotp.smppsim.PcscChannel} instead to use a real card in a USB reader
+ * A test SIM: the real SecureOTP applet, personalised like a SIM vendor would (sim_id, the short code, the platform's
+ * public key and the bank catalog it signed: nothing secret). The {@link CardIssuer} checks every bank's own signature on
+ * its entry first; the SIM checks the platform's.
+ * By default the applet runs in jCardSim, with its own random card secret; give a {@link bd.secureotp.smppsim.PcscChannel} instead to use a real card in a USB reader
  * (the lab CAP freshly installed, see docs/LAB_SETUP.md).
  */
 public final class SimCard implements ApduChannel {
-    public static final String AID_HEX = "F0534F545001";
+    public static final String AID_HEX = "F0534F543801";
     /** The SIM Toolkit applet's AID and TAR, as in build.xml (ant cap) and the OTA command packets. */
-    public static final String TOOLKIT_AID_HEX = "F0534F545002", TAR_HEX = "534F54";
+    public static final String TOOLKIT_AID_HEX = "F0534F543802", TAR_HEX = "534F54";
     private final ApduChannel card;
 
     /** The applet in jCardSim. */
-    public SimCard(byte[] simId, byte[] simPsk, byte[] rootPub, byte[] catalog, byte[] catalogSig, String shortCode) {
-        this(jcardsim(), simId, simPsk, rootPub, catalog, catalogSig, shortCode);
+    public SimCard(byte[] simId, CardIssuer.Card issued, String shortCode) {
+        this(jcardsim(), simId, issued, shortCode);
     }
 
     /** The applet on any card: jCardSim, or a real card over PC/SC with the lab CAP installed and selected. */
-    public SimCard(ApduChannel card, byte[] simId, byte[] simPsk, byte[] rootPub, byte[] catalog, byte[] catalogSig, String shortCode) {
+    public SimCard(ApduChannel card, byte[] simId, CardIssuer.Card issued, String shortCode) {
         this.card = card;
+        byte[] catalog = issued.catalog();
         put(1, 0, simId);
-        put(2, 0, rootPub);
         put(3, 0, Tpdu.encodeAddress(shortCode));
-        put(7, 0, simPsk);                       // hybrid 2.1: the SIM's AES-256 pre-shared key from the platform HSM
+        put(2, 0, issued.platformKey());
         for (int i = 0, chunk = 0; i < catalog.length; i += 200, chunk++) {
             put(5, chunk, Hex.slice(catalog, i, Math.min(catalog.length, i + 200)));
         }
-        put(6, 0, catalogSig);
+        put(6, 0, issued.platformSignature());    // the SIM checks it over what arrived, then locks
     }
 
     /** A fresh jCardSim card with the applet installed and selected. */

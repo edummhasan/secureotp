@@ -28,12 +28,12 @@ class TcpClusterTest {
         nodes.values().forEach(RaftNode::close);
     }
 
-    javax.net.ssl.SSLContext tls;
+    final Map<String, javax.net.ssl.SSLContext> tls = new HashMap<>();
 
     void start(String id) {
         CounterMachine m = new CounterMachine();
         RaftNode n = new RaftNode(id, List.copyOf(addresses.keySet()), RaftTest.FAST, new FileStorage(dir.resolve(id)),
-                new TcpTransport(id, addresses, tls), m);
+                new TcpTransport(id, addresses, tls.get(id)), m);
         nodes.put(id, n);
         machines.put(id, m);
         n.start();
@@ -60,23 +60,8 @@ class TcpClusterTest {
 
     @Test
     void mutualTlsBetweenNodes() throws Exception {
-        Path ks = dir.resolve("node.p12");
-        Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
-                "-genkeypair", "-alias", "node", "-keyalg", "EC", "-groupname", "secp256r1", "-dname", "CN=sotp-node",
-                "-validity", "2", "-storetype", "PKCS12", "-keystore", ks.toString(), "-storepass", "labpass",
-                "-keypass", "labpass").redirectErrorStream(true).start();
-        p.getInputStream().readAllBytes();
-        assertEquals(0, p.waitFor());
-        java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
-        try (var in = java.nio.file.Files.newInputStream(ks)) {
-            store.load(in, "labpass".toCharArray());
-        }
-        var kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
-        kmf.init(store, "labpass".toCharArray());
-        var tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
-        tmf.init(store);
-        tls = javax.net.ssl.SSLContext.getInstance("TLSv1.3");
-        tls.init(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
+        var ca = new bd.secureotp.cluster.P384Certificates.Authority();
+        for (String id : List.of("n1", "n2", "n3")) tls.put(id, ca.tls("urn:secureotp:node:" + id));
         for (String id : List.of("n1", "n2", "n3")) {
             try (ServerSocket s = new ServerSocket(0)) {
                 addresses.put(id, new InetSocketAddress("127.0.0.1", s.getLocalPort()));

@@ -6,11 +6,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
+import bd.secureotp.issuer.CardIssuer;
 import bd.secureotp.mockbank.DemoBank;
-import bd.secureotp.platform.Hsm;
 import bd.secureotp.platform.Platform;
+import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.platform.SmppGateway;
-import bd.secureotp.platform.SoftHsm;
 import bd.secureotp.protocol.Sop;
 import bd.secureotp.smppsim.Handset;
 import bd.secureotp.smppsim.HandsetUser;
@@ -21,7 +21,7 @@ import bd.secureotp.smppsim.SmppSmscServer;
  * Tier 1 lab on one machine: platform -> SMPP -> lab SMSC -> virtual handset -> applet in jCardSim, and back.
  * Every component talks the real interface it will talk in the field (SMPP 3.4, SMS-DELIVER TPDUs, ENVELOPE,
  * proactive commands), so each can be swapped for the real thing: OsmoMSC for the SMSC, a PC/SC test SIM for
- * jCardSim, SoftHSM2 (Pkcs11Hsm) for the SoftHsm.
+ * jCardSim.
  */
 public final class LabNetwork implements AutoCloseable {
     public static final String SHORT_CODE = "16999";
@@ -31,24 +31,24 @@ public final class LabNetwork implements AutoCloseable {
     public final SmppSmscServer smscServer;
     public final SmppGateway gateway;
     public final Platform platform;
+    /** The card vendor's system: not part of the platform, and given the banks' keys by the banks themselves. */
+    public final CardIssuer issuer;
     private final List<Handset> handsets = new ArrayList<>();
 
     public LabNetwork() throws Exception {
-        this(new SoftHsm());
-    }
-
-    public LabNetwork(Hsm hsm) throws Exception {
         int port;
         try (ServerSocket s = new ServerSocket(0)) {
             port = s.getLocalPort();
         }
         smscServer = new SmppSmscServer(smsc, port, "sotp", "labpass");
         gateway = new SmppGateway("127.0.0.1", port, "sotp", "labpass");
-        platform = new Platform(hsm, gateway, clock, SHORT_CODE);
+        platform = new Platform(PlatformKeys.random(), gateway, clock, SHORT_CODE);
+        issuer = new CardIssuer(platform.rootPublicKey());
     }
 
     public DemoBank addBank(String senderId, String name, long serviceId) {
         DemoBank b = new DemoBank(senderId, name, serviceId, clock);
+        issuer.trustBank(b.name, b.publicKey());
         b.join(platform);
         return b;
     }
@@ -62,7 +62,7 @@ public final class LabNetwork implements AutoCloseable {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
         SimCard card = new SimCard(handsets.isEmpty() ? Cards.open() : Cards.virtual(), simId,
-                platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
+                issuer.personalise(cat[0], cat[1], platform.entrySignatures()), SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         smsc.attach(h);
         platform.provisionSim(msisdn, simId);

@@ -23,8 +23,8 @@ import javacard.framework.AID;
  * One SIM with the SecureOTP applet in jCardSim, in a virtual handset. MO messages the card sends are collected
  * (reassembled from concatenated SMS) instead of going to a network.
  */
-public final class LabCard {
-    public static final String AID_HEX = "F0534F545001";
+public class LabCard {
+    public static final String AID_HEX = "F0534F543801";
     public static final String SHORT_CODE = "16999";
 
     public final CardSimulator sim = new CardSimulator();
@@ -35,8 +35,11 @@ public final class LabCard {
     private final Map<Integer, byte[][]> parts = new HashMap<>();
     private long otaCounter = 1;
 
-    /** Installs and personalises a card. cardSecret null = keep the card's own random secret. */
-    public LabCard(String msisdn, byte[] simId, byte[] cardSecret, byte[] simPsk, SotpCrypto.KeyPair root, List<Sop.CatalogEntry> catalog) {
+    /** The platform's signing key in these tests. */
+    static final SotpCrypto.KeyPair PLATFORM = SotpCrypto.KeyPair.generate();
+
+    /** Installs and personalises a card, with nothing secret on it but what it makes itself. */
+    public LabCard(String msisdn, byte[] simId, List<Sop.CatalogEntry> catalog) {
         this.simId = simId;
         AID aid = AIDUtil.create(AID_HEX);
         // GlobalPlatform-style install parameters: AID length || AID || control info (none) || applet data (none)
@@ -45,17 +48,19 @@ public final class LabCard {
         sim.installApplet(aid, SecureOtpApplet.class, params, (short) 0, (byte) params.length);
         sim.selectApplet(aid);
         put(1, simId);
-        put(2, root.pub());
         put(3, Tpdu.encodeAddress(SHORT_CODE));
-        if (cardSecret != null) put(4, cardSecret);
-        put(7, simPsk);
+        put(2, PLATFORM.pub());
         byte[] cat = Sop.encodeCatalog(catalog);
         for (int i = 0, chunk = 0; i < cat.length; i += 200, chunk++) {
             put(5, chunk, Hex.slice(cat, i, Math.min(cat.length, i + 200)));
         }
-        put(6, SotpCrypto.sign(root.d(), Sop.catalogSigningMessage(cat)));
+        put(6, catalogSignature(cat));
         handset = new Handset(msisdn, this::transmit, user);
         handset.connect(this::onMo);
+    }
+
+    byte[] catalogSignature(byte[] cat) {
+        return PLATFORM.sign(Sop.catalogSigningMessage(cat));
     }
 
     public byte[] transmit(byte[] apdu) {
@@ -74,8 +79,18 @@ public final class LabCard {
 
     /** What the OTA platform and the network do with one SOP message: command packet, SMS-DELIVER, to the phone. */
     public void deliver(byte[] sopMessage) {
-        byte[] cp = Ota.commandPacket(Ota.SECUREOTP_TAR, otaCounter++, sopMessage);
-        for (Tpdu.Segment s : Tpdu.commandPacketSegments(cp)) {
+        deliver(Tpdu.commandPacketSegments(Ota.commandPacket(Ota.SECUREOTP_TAR, otaCounter++, sopMessage)));
+    }
+
+    /** The network may deliver the SMS of one message in any order. */
+    void deliverReversed(byte[] sopMessage) {
+        List<Tpdu.Segment> segments = new ArrayList<>(Tpdu.commandPacketSegments(Ota.commandPacket(Ota.SECUREOTP_TAR, otaCounter++, sopMessage)));
+        java.util.Collections.reverse(segments);
+        deliver(segments);
+    }
+
+    private void deliver(List<Tpdu.Segment> segments) {
+        for (Tpdu.Segment s : segments) {
             handset.receiveSms(Tpdu.deliver(SHORT_CODE, s, Tpdu.PID_USIM_DATA_DOWNLOAD, Tpdu.DCS_8BIT_CLASS2));
         }
     }

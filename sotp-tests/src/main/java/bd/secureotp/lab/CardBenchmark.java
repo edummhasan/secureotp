@@ -9,7 +9,7 @@ import bd.secureotp.mockbank.DemoBank;
 import bd.secureotp.smppsim.ScriptedUser;
 
 /**
- * Open issue #18 on a real card: how long the SIM takes to open a sealed code. Load a fresh SecureOtpLab.cap
+ * Open issue #18 on a real card: how long the SIM takes to open a sealed code. Load a fresh SecureOtpClassic384Lab.cap
  * (or set -Dsotp.gp and -Dsotp.cap to reinstall it automatically), then run
  * <pre>
  *   java -Dsotp.card=pcsc ... bd.secureotp.lab.CardBenchmark [codes]

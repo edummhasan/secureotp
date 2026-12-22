@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import bd.secureotp.mockbank.BankPortal;
+import bd.secureotp.mockbank.CustomerSignIn;
 import bd.secureotp.mockbank.DemoBank;
 import bd.secureotp.mockbank.PortalServer;
 import bd.secureotp.platform.Platform;
@@ -45,6 +46,7 @@ class PortalTest {
         bank = lab.addBank("demobank", "Demo Bank", SID);
         bank.addAccount(ACCOUNT, NUMBER, DemoBank.IdDocument.PASSPORT);
         portal = new BankPortal(bank, lab.platform, lab.clock);
+        app = portal.enrol(ACCOUNT, "correct \"horse\" battery");
         server = new PortalServer(portal, 0);
         user = new ScriptedUser(Boolean.getBoolean("sotp.echo"));
         sub = lab.addSubscriber(NUMBER, ICCID, user);
@@ -73,8 +75,20 @@ class PortalTest {
         return new Reply(r.statusCode(), r.body());
     }
 
+    static final String PASSWORD = "correct \\\"horse\\\" battery";        // as JSON
+    byte[] app;
+
+    String appCode() {
+        return CustomerSignIn.codeAt(app, lab.clock.millis() / 1000);
+    }
+
+    Reply signIn(String account, String password, String code) throws Exception {
+        return call("POST", "/api/session", null, "{\"account\":\"" + account + "\",\"password\":\"" + password + "\",\"code\":\"" + code + "\"}");
+    }
+
     String signIn() throws Exception {
-        Reply r = call("POST", "/api/session", null, "{\"account\":\"" + ACCOUNT + "\"}");
+        lab.clock.advanceSeconds(30);                        // each code works once
+        Reply r = signIn(ACCOUNT, PASSWORD, appCode());
         assertEquals(200, r.status());
         return r.field("token");
     }
@@ -201,12 +215,60 @@ class PortalTest {
         assertEquals(401, call("GET", "/api/secureotp", null, null).status());
         assertEquals(401, call("POST", "/api/secureotp/turn-on", "forged", null).status());
         String token = signIn();
-        portal.signOut(token);
+        assertEquals(200, call("DELETE", "/api/session", token, null).status());
         assertEquals(401, call("POST", "/api/secureotp/turn-off", token, null).status());
         lab.clock.advanceSeconds(1);
         String t2 = signIn();
         lab.clock.advanceSeconds((int) BankPortal.SESSION_TTL_S + 1);
         assertEquals(401, call("GET", "/api/secureotp", t2, null).status(), "sessions expire");
+    }
+
+    @Test
+    void signInNeedsBothStepsAndTellsAStrangerNothing() throws Exception {
+        String wrong = appCode().equals("000000") ? "111111" : "000000";
+        Reply[] refused = {signIn(ACCOUNT, "not the password", appCode()), signIn(ACCOUNT, PASSWORD, wrong), signIn("0000000000000", PASSWORD, wrong)};
+        for (Reply r : refused) {
+            assertEquals(401, r.status());
+            assertEquals(refused[0].body(), r.body(), "the same answer whatever was wrong");
+        }
+        String code = appCode();
+        assertEquals(200, signIn(ACCOUNT, PASSWORD, code).status());
+        assertEquals(401, signIn(ACCOUNT, PASSWORD, code).status(), "a code seen over the shoulder works once");
+        assertEquals(409, call("POST", "/api/session", null, "{\"account\":\"" + ACCOUNT + "\"}").status(), "account alone");
+        lab.clock.advanceSeconds(60);
+        for (int i = 0; i < CustomerSignIn.MAX_FAILURES; i++) signIn(ACCOUNT, "guess number " + i, wrong);
+        lab.clock.advanceSeconds(60);
+        assertEquals(401, signIn(ACCOUNT, PASSWORD, appCode()).status(), "locked after five tries");
+        lab.clock.advanceSeconds((int) CustomerSignIn.LOCK_S);
+        assertEquals(200, signIn(ACCOUNT, PASSWORD, appCode()).status());
+        assertThrows(IllegalArgumentException.class, () -> portal.enrol(ACCOUNT, "short"));
+    }
+
+    @Test
+    void aPageLeftOpenCannotTurnAnythingOnOrOff() throws Exception {
+        String token = signIn();
+        lab.clock.advanceSeconds((int) BankPortal.FRESH_S + 1);
+        for (String action : new String[] {"turn-on", "turn-off", "report-lost"}) {
+            Reply r = call("POST", "/api/secureotp/" + action, token, null);
+            assertEquals(403, r.status());
+            assertTrue(r.body().contains("\"codeNeeded\":true"));
+        }
+        assertEquals(200, call("GET", "/api/secureotp", token, null).status(), "looking is fine");
+        String wrong = appCode().equals("000000") ? "111111" : "000000";
+        assertEquals(401, call("POST", "/api/session/confirm", token, "{\"code\":\"" + wrong + "\"}").status());
+        assertEquals(200, call("POST", "/api/session/confirm", token, "{\"code\":\"" + appCode() + "\"}").status());
+        assertEquals(200, call("POST", "/api/secureotp/turn-on", token, null).status());
+    }
+
+    @Test
+    void authenticatorCodesFollowRfc6238() {
+        byte[] secret = "12345678901234567890123456789012".getBytes();        // RFC 6238 appendix B, SHA-256, last 6 digits
+        assertEquals("119246", CustomerSignIn.codeAt(secret, 59));
+        assertEquals("084774", CustomerSignIn.codeAt(secret, 1111111109L));
+        assertEquals("062674", CustomerSignIn.codeAt(secret, 1111111111L));
+        assertEquals("737706", CustomerSignIn.codeAt(secret, 20000000000L));
+        assertTrue(CustomerSignIn.appLink("Demo Bank", ACCOUNT, "12345678901234567890".getBytes()).contains("secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&"));
+        assertThrows(IllegalArgumentException.class, () -> new PortalServer(portal, new java.net.InetSocketAddress("0.0.0.0", 0), null));
     }
 
     @Test

@@ -5,16 +5,18 @@
 
   Setup (once):
     lib/ant-javacard.jar     https://github.com/martinpaljak/ant-javacard/releases/latest/download/ant-javacard.jar
+                             (CI checks its SHA-256, see .github/workflows/build.yml)
     sdks/                    git clone https://github.com/martinpaljak/oracle_javacard_sdks sdks
     exports/                 uicc.toolkit export files + uicc_toolkit.jar from your SIM vendor (or ETSI TS 102 241)
 
-  Tested 9 Dec 2026: ant-javacard v26.11.25, JDK 21, SDK jc320v26.1_kit targeting jc305u4_kit -> lab-cap builds.
+  Tested 22 Dec 2026: ant-javacard v26.11.25, JDK 21, SDK jc320v26.1_kit targeting jc305u4_kit -> lab-cap builds.
   (The 3.0.5u4 kit on its own runs only on JDK 8, 11 or 17; the 3.2 kit with targetsdk works on JDK 21.)
 
-  ant lab-cap  -> build/SecureOtpLab.cap   plain applet with the lab APDU interface, any Java Card 3.0.5 card
-                                           with P-256 (tier 2a: test with a PC/SC reader, no toolkit needed)
-  ant probe-cap -> build/SotpProbe.cap    card compatibility probe (algorithms, P-256 check, memory, timing)
-  ant cap      -> build/SecureOtpSim.cap   SIM applet with the uicc.toolkit shell (tier 2b / 3)
+  ant lab-cap  -> build/SecureOtpClassic384Lab.cap   plain applet with the lab APDU interface, any Java Card 3.0.5 card
+                                           with P-384, SHA-384 and AES-256 (tier 2a: test with a PC/SC reader, no toolkit needed)
+  ant probe-cap -> build/SotpClassic384Probe.cap    card compatibility probe (algorithms, correctness, memory, timing)
+  ant cap      -> build/SecureOtpClassic384Sim.cap   SIM applet with the uicc.toolkit shell (tier 2b / 3), lab commands switched off
+  The AIDs differ from those of the other SecureOTP editions, so a test card can hold both.
   AIDs are placeholders under the proprietary F0 range: register a RID before any operator trial.
 -->
 <project name="secureotp-applet" default="lab-cap">
@@ -25,9 +27,9 @@
   <target name="lab-cap">
     <mkdir dir="build"/>
     <javacard jckit="${jckit}">
-      <cap targetsdk="${targetsdk}" aid="F0534F5450" package="bd.secureotp.applet" version="0.6" output="build/SecureOtpLab.cap"
+      <cap targetsdk="${targetsdk}" aid="F0534F5438" package="bd.secureotp.applet" version="1.0" output="build/SecureOtpClassic384Lab.cap"
            sources="src/main/java">
-        <applet class="bd.secureotp.applet.SecureOtpApplet" aid="F0534F545001"/>
+        <applet class="bd.secureotp.applet.SecureOtpApplet" aid="F0534F543801"/>
       </cap>
     </javacard>
   </target>
@@ -36,9 +38,9 @@
   <target name="probe-cap">
     <mkdir dir="build"/>
     <javacard jckit="${jckit}">
-      <cap targetsdk="${targetsdk}" aid="F0534F545099" package="bd.secureotp.probe" version="1.0" output="build/SotpProbe.cap"
+      <cap targetsdk="${targetsdk}" aid="F0534F543899" package="bd.secureotp.probe" version="1.0" output="build/SotpClassic384Probe.cap"
            sources="src/probe/java">
-        <applet class="bd.secureotp.probe.SotpProbeApplet" aid="F0534F54509901"/>
+        <applet class="bd.secureotp.probe.SotpProbeApplet" aid="F0534F54389901"/>
       </cap>
     </javacard>
   </target>
@@ -49,10 +51,12 @@
       <fileset dir="src/main/java"/>
       <fileset dir="src/toolkit/java"/>
     </copy>
+    <!-- The lab commands (personalisation in the clear, state read-out) must not exist on a SIM that customers get. -->
+    <replace file="build/toolkit-src/bd/secureotp/applet/Lab.java" token="ENABLED = true" value="ENABLED = false" failOnNoReplacements="true"/>
     <javacard jckit="${jckit}">
-      <cap targetsdk="${targetsdk}" aid="F0534F5450" package="bd.secureotp.applet" version="0.6" output="build/SecureOtpSim.cap"
+      <cap targetsdk="${targetsdk}" aid="F0534F5438" package="bd.secureotp.applet" version="1.0" output="build/SecureOtpClassic384Sim.cap"
            sources="build/toolkit-src">
-        <applet class="bd.secureotp.applet.SecureOtpToolkitApplet" aid="F0534F545002"/>
+        <applet class="bd.secureotp.applet.SecureOtpToolkitApplet" aid="F0534F543802"/>
         <import exps="exports" jar="exports/uicc_toolkit.jar"/>
       </cap>
     </javacard>

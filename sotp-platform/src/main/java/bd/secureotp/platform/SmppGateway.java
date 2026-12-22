@@ -3,7 +3,9 @@ package bd.secureotp.platform;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
 import org.jsmpp.bean.AlertNotification;
@@ -21,30 +23,92 @@ import org.jsmpp.session.DataSmResult;
 import org.jsmpp.session.MessageReceiverListener;
 import org.jsmpp.session.SMPPSession;
 import org.jsmpp.session.Session;
+import org.jsmpp.session.connection.socket.SocketConnection;
 
 import bd.secureotp.protocol.Gsm7;
 import bd.secureotp.protocol.Hex;
 import bd.secureotp.protocol.Tpdu;
 
-/** SMPP 3.4 transceiver: the same code talks to the lab SMSC, an aggregator, or OsmoMSC's SMPP port. */
+/**
+ * SMPP 3.4 transceiver: the same code talks to the lab SMSC, an aggregator, or OsmoMSC's SMPP port. SMPP itself protects
+ * nothing, not even the password, so beyond one machine it goes through TLS ({@link Connector}). A lost connection is
+ * opened again by itself.
+ */
 public final class SmppGateway implements SmsGateway, AutoCloseable {
-    private final SMPPSession session = new SMPPSession();
-    private final ExecutorService moWorker = Executors.newSingleThreadExecutor(r -> {
+    /** Opens the connection to the SMS centre: with TLS, checked host name included, or null in the constructor for plain TCP. */
+    public interface Connector {
+        java.net.Socket open(String host, int port) throws java.io.IOException;
+    }
+
+    private final Connector connector;
+    private final String host, systemId, password;
+    private final int port;
+    private volatile SMPPSession session;
+    private volatile boolean closed;
+    /** Bounded: a flood of MO messages drops the newest instead of filling the memory. */
+    private final ExecutorService moWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(MO_QUEUE), r -> {
         Thread t = new Thread(r, "platform-mo");
         t.setDaemon(true);
         return t;
-    });
+    }, new ThreadPoolExecutor.DiscardPolicy());
+    private static final int MO_QUEUE = 10_000;
     private volatile BiConsumer<String, Tpdu.Segment> handler = (a, b) -> {};
 
+    /** Plain TCP: the lab, or an SMS centre on this machine. */
     public SmppGateway(String host, int port, String systemId, String password) throws Exception {
-        session.setMessageReceiverListener(new MessageReceiverListener() {
+        this(host, port, systemId, password, null);
+    }
+
+    public SmppGateway(String host, int port, String systemId, String password, Connector connector) throws Exception {
+        this.host = host;
+        this.port = port;
+        this.systemId = systemId;
+        this.password = password;
+        this.connector = connector != null ? connector : java.net.Socket::new;
+        session = bind();
+        Thread t = new Thread(this::keepBound, "smpp-rebind");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** MO messages arrive on this connection, so it is opened again at once, not only when there is something to send. */
+    private void keepBound() {
+        while (!closed) {
+            try {
+                Thread.sleep(500);
+                if (!closed && !session.getSessionState().isBound()) {
+                    session.close();
+                    SMPPSession fresh = bind();
+                    session = fresh;
+                    if (closed) fresh.unbindAndClose();
+                }
+            } catch (InterruptedException e) {
+                return;
+            } catch (java.io.IOException e) {
+                System.err.println("SMS centre not reachable, trying again: " + e.getMessage());
+            }
+        }
+    }
+
+    private SMPPSession bind() throws java.io.IOException {
+        SMPPSession s = new SMPPSession((h, p) -> new SocketConnection(connector.open(h, p)));
+        receive(s);
+        s.connectAndBind(host, port, new BindParameter(BindType.BIND_TRX, systemId, password, "sotp",
+                TypeOfNumber.UNKNOWN, NumberingPlanIndicator.UNKNOWN, null), 10_000);
+        return s;
+    }
+
+    private void receive(SMPPSession on) {
+        on.setMessageReceiverListener(new MessageReceiverListener() {
             @Override
             public void onAcceptDeliverSm(DeliverSm sm) {
                 byte[] ud = sm.getShortMessage();
                 byte[] udh = new byte[0];
                 byte[] payload = ud;
+                if (ud == null) return;
                 if ((sm.getEsmClass() & 0x40) != 0) {
-                    int l = ud[0] & 0xFF;
+                    int l = ud.length == 0 ? 0 : ud[0] & 0xFF;
+                    if (ud.length < 1 + l) return;          // malformed: anyone can send this
                     udh = Hex.slice(ud, 1, 1 + l);
                     payload = Hex.slice(ud, 1 + l, ud.length);
                 }
@@ -64,12 +128,10 @@ public final class SmppGateway implements SmsGateway, AutoCloseable {
             public void onAcceptAlertNotification(AlertNotification a) {}
 
             @Override
-            public DataSmResult onAcceptDataSm(DataSm d, Session s) throws ProcessRequestException {
+            public DataSmResult onAcceptDataSm(DataSm d, Session from) throws ProcessRequestException {
                 throw new ProcessRequestException("not supported", 0x03);
             }
         });
-        session.connectAndBind(host, port, new BindParameter(BindType.BIND_TRX, systemId, password, "sotp",
-                TypeOfNumber.UNKNOWN, NumberingPlanIndicator.UNKNOWN, null));
     }
 
     @Override
@@ -115,6 +177,7 @@ public final class SmppGateway implements SmsGateway, AutoCloseable {
 
     @Override
     public void close() {
+        closed = true;
         session.unbindAndClose();
         moWorker.shutdownNow();
     }

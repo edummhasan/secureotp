@@ -18,7 +18,7 @@ import bd.secureotp.smppsim.PcscChannel;
  *   -Dsotp.card=pcsc:Identiv        the reader whose name contains "Identiv"
  * </pre>
  * A real card must hold a freshly installed lab CAP, because personalisation works once per install. Set
- * {@code -Dsotp.gp=/path/gp.jar -Dsotp.cap=/path/SecureOtpLab.cap} (and {@code -Dsotp.gp.args="--key ..."} if the
+ * {@code -Dsotp.gp=/path/gp.jar -Dsotp.cap=/path/SecureOtpClassic384Lab.cap} (and {@code -Dsotp.gp.args="--key ..."} if the
  * card's keys are not the default) and the CAP is reinstalled with GlobalPlatformPro before every card is opened.
  */
 public final class Cards {
@@ -71,7 +71,7 @@ public final class Cards {
         }
     }
 
-    /** Runs {@code java -jar gp.jar --reinstall SecureOtpLab.cap} when -Dsotp.gp and -Dsotp.cap are set. */
+    /** Runs {@code java -jar gp.jar --reinstall SecureOtpClassic384Lab.cap} when -Dsotp.gp and -Dsotp.cap are set. */
     public static void reinstallIfConfigured() {
         String gp = System.getProperty("sotp.gp"), cap = System.getProperty("sotp.cap");
         if (gp == null || cap == null) return;

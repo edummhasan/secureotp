@@ -21,7 +21,7 @@ import bd.secureotp.cluster.raft.RaftMessage;
 import bd.secureotp.cluster.raft.RaftNode;
 import bd.secureotp.cluster.raft.RaftStorage;
 import bd.secureotp.cluster.raft.Transport;
-import bd.secureotp.platform.Hsm;
+import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.platform.SmsGateway;
 import bd.secureotp.protocol.Tpdu;
 
@@ -30,7 +30,7 @@ import bd.secureotp.protocol.Tpdu;
  * connection (used only while it is the leader), and the bank webhooks.
  *
  * <p>Run 3 nodes (survives 1 failure) or 5 (survives 2), ideally in different racks or data centres. Every node
- * must use the same HSM keys (in production the same HSM cluster through PKCS#11). Banks connect with
+ * must use the same master key (in production the same key file, in each node's key service). Banks connect with
  * {@link ClusterClient}, which finds the leader and fails over by itself.
  *
  * <p>MO messages may reach any node (an SMSC spreads them over all binds); a node that is not the leader forwards
@@ -85,12 +85,12 @@ public final class ClusterNode implements AutoCloseable {
     private volatile long lastAckProposed;
     private final Metrics metrics;
 
-    public ClusterNode(Config config, Transport transport, RaftStorage storage, Hsm hsm, SmsGateway sms,
+    public ClusterNode(Config config, Transport transport, RaftStorage storage, PlatformKeys keys, SmsGateway sms,
                        WebhookResolver webhooks, Clock wallClock) {
         this.config = config;
         this.sms = sms;
         this.dispatcher = new Dispatcher(config.nodeId(), sms, webhooks, config.smsLanes(), config.webhookLanes());
-        this.sm = new PlatformStateMachine(hsm, config.shortCode(), wallClock,
+        this.sm = new PlatformStateMachine(keys, config.shortCode(), wallClock,
                 new RateLimiter(config.ratePerSecond(), config.rateBurst()), dispatcher);
         this.raft = new RaftNode(config.nodeId(), config.bootstrap(), config.raft(), storage, transport, sm);
         this.metrics = new Metrics(config.nodeId());

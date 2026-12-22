@@ -6,19 +6,25 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.function.UnaryOperator;
 
 import bd.secureotp.platform.Platform;
 
 /**
  * POSTs a bank event as JSON with the JDK HTTP client. Byte fields are base64. A non-2xx answer or a network error
- * throws, and the dispatcher retries with back-off. Production: HTTPS with the bank's pinned certificate (PQ-TLS).
+ * throws, and the dispatcher retries with back-off. Each POST is signed with the platform's P-384 key
+ * ({@link WebhookSignature}), so nobody can invent an event, and goes over TLS 1.3 with P-384.
  */
 final class HttpWebhook implements Platform.Webhook {
-    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    private final HttpClient http;
+    private final UnaryOperator<byte[]> signer;
     private final URI uri;
 
-    HttpWebhook(String url) {
+    HttpWebhook(String url, UnaryOperator<byte[]> signer, HttpClient http) {
         this.uri = URI.create(url);
+        this.signer = signer;
+        this.http = http;
+        PlainText.requireTls(uri, "webhooks");
     }
 
     @Override
@@ -27,11 +33,13 @@ final class HttpWebhook implements Platform.Webhook {
     }
 
     void send(String eventId, Platform.Event e) {
+        String body = json(eventId, e);
         HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5))
                 .header("Content-Type", "application/json").header("Idempotency-Key", eventId)
-                .POST(HttpRequest.BodyPublishers.ofString(json(eventId, e))).build();
+                .header(WebhookSignature.HEADER, WebhookSignature.sign(signer, eventId, System.currentTimeMillis() / 1000, body))
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
         try {
-            HttpResponse<Void> r = HTTP.send(req, HttpResponse.BodyHandlers.discarding());
+            HttpResponse<Void> r = http.send(req, HttpResponse.BodyHandlers.discarding());
             if (r.statusCode() / 100 != 2) throw new IllegalStateException("webhook answered " + r.statusCode());
         } catch (java.io.IOException ex) {
             throw new IllegalStateException("webhook unreachable: " + ex.getMessage(), ex);
@@ -49,14 +57,13 @@ final class HttpWebhook implements Platform.Webhook {
         b.append("\"serviceId\":").append(e.serviceId()).append(',');
         b.append("\"keyVersion\":").append(e.keyVersion()).append(',');
         field(b, "simId", b64(e.simId()));
-        field(b, "signPub", b64(e.signPub()));
-        field(b, "boxPub", b64(e.boxPub()));
-        field(b, "tag", b64(e.tag()));
+        field(b, "simKeys", b64(e.simKeys()));
+        field(b, "report", b64(e.report()));
+        field(b, "proof", b64(e.proof()));
         b.append("\"reference\":").append(e.reference()).append(',');
         field(b, "accountRef", e.accountRef());
         field(b, "replaces", b64(e.replaces()));
         b.append("\"coolingUntil\":").append(e.coolingUntil()).append(',');
-        field(b, "slotKey", b64(e.slotKey()));
         Platform.HandoverProof h = e.handover();
         if (h == null) {
             b.append("\"handover\":null");
@@ -65,11 +72,10 @@ final class HttpWebhook implements Platform.Webhook {
             field(b, "oldSimId", b64(h.oldSimId()));
             b.append("\"keyVersion\":").append(h.keyVersion()).append(',');
             b.append("\"counter\":").append(h.counter()).append(',');
-            field(b, "requestBody", b64(h.requestBody()));
             b.append("\"decision\":").append(h.decision()).append(',');
             field(b, "signature", b64(h.signature()));
             field(b, "newSimId", b64(h.newSimId()));
-            b.append("\"newSignPub\":").append(quote(b64(h.newSignPub()))).append('}');
+            b.append("\"newKeyHash\":").append(quote(b64(h.newKeyHash()))).append('}');
         }
         return b.append('}').toString();
     }

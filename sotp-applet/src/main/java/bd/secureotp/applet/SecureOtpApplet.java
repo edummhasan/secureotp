@@ -1,7 +1,11 @@
 /*
- * SecureOTP SIM applet, protocol 2.0 (docs/PROTOCOL.md).
+ * SecureOTP Classic-384 1.0, SIM applet (docs/PROTOCOL.md).
  *
- *   Keys on the SIM only: the card secret, every slot's signing key and receiving key, and the PIN never leave it.
+ *   P-384 for the keys, AES-256 and SHA-384 for everything else. Not safe against a large quantum computer: that is what the
+ *   separate post-quantum edition is for.
+ *   Every private key is made on this card and never leaves it; the bank and the platform see the public halves only. Nothing
+ *   secret is loaded at personalisation. The platform cannot read or write a code, or make this SIM say that a bank is ready,
+ *   removed or moved.
  *   OTP only: no payment approval on the SIM.
  *   One SecureOTP PIN for every code from every bank (OwnerPIN, 3 tries).
  *   Codes arrive by SIM data download (TP-PID 7F, class 2), never the Messages inbox, and are wiped from the card
@@ -19,8 +23,8 @@
  *                                   FETCH, TERMINAL RESPONSE, exactly like a handset talks to a UICC
  *     src/toolkit/java            - the ETSI uicc.toolkit shell for a real SIM (built into the CAP only)
  *
- * LAB USE ONLY until reviewed: the lab personalisation APDUs (INS 20) let a test set the card secret.
- * A production build removes INS 20 P1=04 and takes the trust anchor and catalog from install parameters.
+ * LAB USE ONLY until reviewed. Lab.ENABLED switches off the lab APDUs for a production build; personalisation (INS 20)
+ * must then go through the issuer's GlobalPlatform secure channel, and works once.
  */
 package bd.secureotp.applet;
 
@@ -36,56 +40,64 @@ import javacard.security.RandomData;
 public class SecureOtpApplet extends Applet {
 
     // ---------------------------------------------------------------- protocol constants
-    static final byte VERSION = 2;
+    static final byte VERSION = (byte) 0xC3;
     static final byte T_ACTIVATE = 0x01, T_SLOT_PROOF = 0x02, T_OTP = 0x03, T_FRAUD = 0x06, T_REVOKE = 0x08,
             T_UNLOCK = 0x09, T_HANDOVER_REQ = 0x0E, T_HANDOVER_RESP = 0x0F, T_SLOT_STATUS = 0x10;
     static final byte EP_SIM = 0x01, DECISION_APPROVE = 1, DECISION_NOT_ME = 3;
     static final byte ST_FREE = 0, ST_PENDING = 1, ST_ACTIVE = 2, ST_COOLING = 3, ST_REVOKED = 4;
     static final byte S_READY = 1, S_COOLING = 2, S_WAITING_OLD = 3, S_BLOCKED = 4, S_FAILED = 5, S_MOVED = 6;
-    static final short HEADER_LEN = 11, ACT_LEN = 152, EPH_LEN = 65, FIRST_PART = 132, NEXT_PART = 134, MAX_PARTS = 3;
-    static final short MAX_BANKS = 32, WORDING_MAX = 160;
+    static final short HEADER_LEN = 11, FIRST_PART = 132, NEXT_PART = 134, MAX_PARTS = 3;
+    static final short HASH_LEN = 32, SALT_LEN = 16, SIG_LEN = 96, SIM_KEYS_LEN = 194;    // SIM_KEYS: sign_pub || box_pub
+    /** ACTIVATE_SLOT: header(16) || name_idx(2) || institution_pub(97) || institution_sig(96) || hint(4) || policy(1). */
+    static final short A_NAME = 16, A_PUB = 18, A_SIG = 115, A_HINT = 211, A_LEN = 216;
+    /** What is kept of it: header(16) || name_idx(2) || hint(4) || policy(1). */
+    static final short ACT_LEN = 23;
+    static final short OTP_BODY = 45, OTP_WORDING = 162;                     // fixed plaintext sizes
+    static final short WORDING_MAX = 160;
     static final byte PH_CODE = 1, PH_AMOUNT = 2, PH_PAYEE = 3;
-    static final short MAX_SLOTS = 256, RECORD_LEN = 28;
+    static final short MAX_SLOTS = 256, RECORD_LEN = 60, KS_BLOCKS = 4;
     static final byte PIN_TRIES = 3, PIN_MAX = 6;
 
-    static final byte[] LBL_SIGN = {'S', 'I', 'G', 'N'};
-    static final byte[] LBL_BOX = {'B', 'O', 'X'};
-    static final byte[] LBL_STORAGE = {'S', 'O', 'T', 'P', ' ', 'v', '1', ' ', 's', 't', 'o', 'r', 'a', 'g', 'e'};
-    static final byte[] LBL_BOX_MT = {'S', 'O', 'T', 'P', ' ', 'v', '2', ' ', 'b', 'o', 'x'};
-    static final byte[] LBL_SLOT_PROOF2 = {'S', 'O', 'T', 'P', ' ', 'v', '2', ' ', 's', 'l', 'o', 't', ' ', 'p', 'r', 'o', 'o', 'f'};
-    // hybrid 2.1: every key also needs the per-SIM AES-256 pre-shared key (HKDF/HMAC-SHA-384)
-    static final byte[] LBL_SLOT_PSK = {'S', 'O', 'T', 'P', ' ', 'v', '3', ' ', 's', 'l', 'o', 't', ' ', 'p', 's', 'k'};
-    static final byte[] LBL_BOX3 = {'S', 'O', 'T', 'P', ' ', 'v', '3', ' ', 'b', 'o', 'x'};
-    static final byte[] LBL_SLOT_PROOF3 = {'S', 'O', 'T', 'P', ' ', 'v', '3', ' ', 's', 'l', 'o', 't', ' ', 'p', 'r', 'o', 'o', 'f'};
-    static final byte[] CTX_MAC = {'S', 'O', 'T', 'P', '-', 'M', 'A', 'C'};
-    static final byte[] CTX_CATALOG = {'S', 'O', 'T', 'P', '-', 'C', 'A', 'T', 'A', 'L', 'O', 'G'};
-    static final byte[] CTX_ACTIVATE2 = {'S', 'O', 'T', 'P', '-', 'A', 'C', 'T', 'I', 'V', 'A', 'T', 'E', '-', '2'};
-    static final byte[] CTX_SLOT_PROOF2 = {'S', 'O', 'T', 'P', '-', 'S', 'L', 'O', 'T', '-', '2'};
-    static final byte[] CTX_MO2 = {'S', 'O', 'T', 'P', '-', 'M', 'O', '-', '2'};
-    static final byte[] CTX_HANDOVER = {'S', 'O', 'T', 'P', '-', 'H', 'A', 'N', 'D', 'O', 'V', 'E', 'R'};
-    static final byte[] CTX_WORDING = {'S', 'O', 'T', 'P', '-', 'W', 'O', 'R', 'D', 'I', 'N', 'G'};
-    static final byte[] CTX_UNLOCK2 = {'S', 'O', 'T', 'P', '-', 'U', 'N', 'L', 'O', 'C', 'K', '-', '2'};
+    static final byte[] LBL_STORAGE = {'S', 'O', 'T', 'P', ' ', 'C', '3', '8', '4', ' ', 's', 't', 'o', 'r', 'a', 'g', 'e'};
+    static final byte[] LBL_SIGN = {'S', 'O', 'T', 'P', ' ', 'C', '3', '8', '4', ' ', 'S', 'I', 'G', 'N'};
+    static final byte[] LBL_BOX = {'S', 'O', 'T', 'P', ' ', 'C', '3', '8', '4', ' ', 'B', 'O', 'X'};
+    static final byte[] LBL_BANK = {'S', 'O', 'T', 'P', ' ', 'C', '3', '8', '4', ' ', 'b', 'a', 'n', 'k'};
+    static final byte[] LBL_MSG = {'S', 'O', 'T', 'P', ' ', 'C', '3', '8', '4', ' ', 'm', 's', 'g'};
+    static final byte[] LBL_SLOT_PROOF = {'S', 'O', 'T', 'P', ' ', 'C', '3', '8', '4', ' ', 's', 'l', 'o', 't', ' ', 'p', 'r', 'o', 'o', 'f'};
+    static final byte[] CTX_CATALOG = {'S', 'O', 'T', 'P', '-', 'C', '3', '8', '4', '-', 'C', 'A', 'T', 'A', 'L', 'O', 'G'};
+    static final byte[] CTX_ACTIVATE = {'S', 'O', 'T', 'P', '-', 'C', '3', '8', '4', '-', 'A', 'C', 'T', 'I', 'V', 'A', 'T', 'E'};
+    static final byte[] CTX_SLOT_PROOF = {'S', 'O', 'T', 'P', '-', 'C', '3', '8', '4', '-', 'S', 'L', 'O', 'T'};
+    static final byte[] CTX_READY = {'S', 'O', 'T', 'P', '-', 'C', '3', '8', '4', '-', 'R', 'E', 'A', 'D', 'Y'};
+    static final byte[] CTX_NOTICE = {'S', 'O', 'T', 'P', '-', 'C', '3', '8', '4', '-', 'N', 'O', 'T', 'I', 'C', 'E'};
+    static final byte[] CTX_MO = {'S', 'O', 'T', 'P', '-', 'C', '3', '8', '4', '-', 'M', 'O'};
+    static final byte[] CTX_HANDOVER = {'S', 'O', 'T', 'P', '-', 'C', '3', '8', '4', '-', 'H', 'A', 'N', 'D', 'O', 'V', 'E', 'R'};
     static final byte[] TAR = {0x53, 0x4F, 0x54};
 
     // ---------------------------------------------------------------- lab APDU interface
     static final byte INS_PERSONALISE = 0x20, INS_STATE = 0x30, INS_ENVELOPE = (byte) 0xC2, INS_FETCH = 0x12,
             INS_TERMINAL_RESPONSE = 0x14;
     static final short SW_PROACTIVE = (short) 0x9100;     // 91 xx: proactive command of xx bytes pending
-    static final byte P_SIM_ID = 1, P_ROOT_PUB = 2, P_SHORT_CODE = 3, P_CARD_SECRET = 4, P_CATALOG = 5, P_LOCK = 6,
-            P_SIM_PSK = 7;
-    static final short MAC_LEN = 16;
+    static final byte P_SIM_ID = 1, P_SHORT_CODE = 3, P_ROOT = 2, P_CATALOG = 5, P_LOCK = 6;
+    static final short TAG_LEN = 16, PROOF_LEN = (short) ((short) (HEADER_LEN + SIM_KEYS_LEN) + 32);
 
     // ---------------------------------------------------------------- persistent state
-    private final byte[] table = new byte[(short) (MAX_SLOTS * RECORD_LEN)];   // AES-CTR encrypted records
-    private final byte[] policy = new byte[MAX_SLOTS];
-    private final byte[] cardSecret = new byte[32];
-    private final byte[] simPsk = new byte[32];        // per-SIM AES-256 pre-shared key from the platform HSM
-    private boolean pskSet;
+    // Records 0 to 255 are the slots. The others hold a new setup of a slot in use, until its bank has accepted it.
+    private static final short STAGED = 4, RECORDS = (short) (MAX_SLOTS + STAGED);
+    private final byte[] table = new byte[(short) (RECORDS * RECORD_LEN)];     // AES-CTR encrypted records
+    private final byte[] writes = new byte[(short) (RECORDS * 4)];             // write count of each record, for its keystream
+    private final byte[] stagedSlot = new byte[STAGED];
+    private byte asked;                                // setups asked about since the last one that a bank accepted
+    private final byte[] cardSecret = new byte[32];    // random, made on the card, never leaves it
+    private final byte[] rootPub = new byte[P384.POINT];       // the platform's key that signs the list of banks
+    private boolean rootSet;
     private final byte[] simId = new byte[8];
-    private final byte[] rootPub = new byte[65];
     private final byte[] shortCode = new byte[12];      // encoded TP address of the SecureOTP short code
-    private final byte[] catalog = new byte[1024];
-    private final byte[] bankPubs = new byte[(short) (MAX_BANKS * 65)];   // institution keys by name_idx, from ACTIVATE
+    private final byte[] catalog = new byte[12000];       // 256 banks with names of 13 bytes on average
+    private final byte[] act = new byte[ACT_LEN];       // accepted ACTIVATE waiting for a free screen
+    private final byte[] actPub = new byte[P384.POINT]; // and the bank's key from it
+    private boolean actWaiting;
+    private final byte[] bankKey = new byte[P384.POINT];    // key of the bank being set up now
+    private final byte[] big = new byte[PROOF_LEN];     // outgoing SLOT_PROOF (2 SMS), sent part by part; nothing in it is secret
     private short catalogLen;
     private boolean personalised;
     private boolean pinSet;
@@ -94,7 +106,10 @@ public class SecureOtpApplet extends Applet {
     private final OwnerPIN pin = new OwnerPIN(PIN_TRIES, PIN_MAX);
 
     // ---------------------------------------------------------------- objects and RAM
+    /** Setup questions shown in a row without a bank accepting one. After that the customer opens the menu to see the next. */
+    static final byte MAX_ASKED = 3;
     private final Kit kit;
+    private final RandomData random;
     final Ui ui;
     private final byte[] msg;       // incoming SOP message
     private final byte[] cat;       // concatenation buffer
@@ -108,19 +123,19 @@ public class SecureOtpApplet extends Applet {
     private final short[] tl;       // TLV length out-parameter
 
     private static final short V_FLOW = 0, V_ENTRY = 1, V_MSGLEN = 2, V_CAT_REF = 3, V_CAT_TOTAL = 4, V_CAT_GOT = 5,
-            V_CAT_LEN = 6, V_SEQ1_LEN = 7, V_WORD = 8;
+            V_CAT_LEN = 6, V_BIG = 7, V_WORD = 8;
     private static final byte F_NONE = 0, F_ACT_CODE = 1, F_ACT_PIN1 = 2, F_ACT_PIN2 = 3, F_ALERT = 4, F_OTP_PIN = 5,
             F_MAIN = 6, F_PENDING = 7, F_SET_PIN = 8, F_SET_KEEP = 9, F_UNLOCK_PIN1 = 10, F_UNLOCK_PIN2 = 11,
             F_MOVE = 12, F_MOVE_PIN = 13;
 
     // work buffer layout
-    private static final short W_REC = 0, W_KS = 28, W_SCALAR = 60, W_SIGN_PUB = 92, W_BOX_PUB = 157, W_Z = 222,
-            W_K = 254, W_INFO = 286, W_TMP = 446, W_PSK = 512, W_LEN = 544;
-    // record layout
-    private static final short R_SID = 0, R_STATUS = 4, R_VER = 5, R_COUNTER = 6, R_NAME = 10, R_HASH = 12;
+    private static final short W_REC = 0, W_KS = 60, W_KEY = 124, W_KEY2 = 172, W_INFO = 220, W_TMP = 364, W_LEN = 432;
+    // record layout. R_SALT: random, new for every setup; the slot's private keys come from it and the card secret.
+    // R_KEY: the key the bank can work out too (ECDH of K_box and the bank's key)
+    private static final short R_SID = 0, R_STATUS = 4, R_VER = 5, R_COUNTER = 6, R_NAME = 10, R_SALT = 12, R_KEY = 28;
     // activation context layout
     private static final short C_CODE_LEN = ACT_LEN, C_CODE = (short) (ACT_LEN + 1), C_PIN_LEN = (short) (ACT_LEN + 9),
-            C_PIN = (short) (ACT_LEN + 10), C_LEN = (short) (ACT_LEN + 16);
+            C_PIN = (short) (ACT_LEN + 10), C_LEN = 72;
     // handover context layout (in ctx, while the customer decides): slot, counter, request body[0..25], label text
     private static final short H_SLOT = 0, H_CTR = 1, H_BODY = 5, H_LBL = 30, LBL_MAX = 24;
     // pending entry layout
@@ -130,6 +145,7 @@ public class SecureOtpApplet extends Applet {
 
     protected SecureOtpApplet() {
         kit = new Kit();
+        random = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
         ui = new Ui();
         msg = JCSystem.makeTransientByteArray((short) 360, JCSystem.CLEAR_ON_RESET);
         cat = JCSystem.makeTransientByteArray((short) (FIRST_PART + (short) ((short) (MAX_PARTS - 1) * NEXT_PART)), JCSystem.CLEAR_ON_RESET);
@@ -137,11 +153,11 @@ public class SecureOtpApplet extends Applet {
         w = JCSystem.makeTransientByteArray(W_LEN, JCSystem.CLEAR_ON_RESET);
         body = cat;
         wording = JCSystem.makeTransientByteArray((short) (WORDING_MAX + 2), JCSystem.CLEAR_ON_RESET);
-        mo = JCSystem.makeTransientByteArray((short) 180, JCSystem.CLEAR_ON_RESET);
+        mo = JCSystem.makeTransientByteArray((short) 120, JCSystem.CLEAR_ON_RESET);
         pend = JCSystem.makeTransientByteArray((short) (PEND_MAX * ENTRY), JCSystem.CLEAR_ON_RESET);
         v = JCSystem.makeTransientShortArray((short) 9, JCSystem.CLEAR_ON_RESET);
         tl = JCSystem.makeTransientShortArray((short) 1, JCSystem.CLEAR_ON_RESET);
-        RandomData.getInstance(RandomData.ALG_SECURE_RANDOM).generateData(cardSecret, (short) 0, (short) 32);
+        random.generateData(cardSecret, (short) 0, (short) 32);
     }
 
     public static void install(byte[] bArray, short bOffset, byte bLength) {
@@ -156,6 +172,7 @@ public class SecureOtpApplet extends Applet {
         byte[] buf = apdu.getBuffer();
         short len = apdu.setIncomingAndReceive();
         short off = ISO7816.OFFSET_CDATA;
+        if (!Lab.ENABLED && buf[ISO7816.OFFSET_INS] != INS_PERSONALISE) ISOException.throwIt(ISO7816.SW_INS_NOT_SUPPORTED);
         switch (buf[ISO7816.OFFSET_INS]) {
             case INS_PERSONALISE:
                 personalise(buf[ISO7816.OFFSET_P1], buf[ISO7816.OFFSET_P2], buf, off, len);
@@ -168,10 +185,8 @@ public class SecureOtpApplet extends Applet {
                 envelope(buf, off, len);
                 break;
             case INS_FETCH: {
-                short n = ui.fetch(w, (short) 0);
+                short n = fetchCommand(buf, (short) 0);
                 if (n == 0) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
-                Util.arrayCopyNonAtomic(w, (short) 0, buf, (short) 0, n);
-                Util.arrayFillNonAtomic(w, (short) 0, n, (byte) 0);
                 apdu.setOutgoingAndSend((short) 0, n);
                 return;
             }
@@ -189,13 +204,11 @@ public class SecureOtpApplet extends Applet {
         if (personalised) ISOException.throwIt(ISO7816.SW_COMMAND_NOT_ALLOWED);
         switch (p1) {
             case P_SIM_ID: Util.arrayCopy(buf, off, simId, (short) 0, (short) 8); break;
-            case P_ROOT_PUB: Util.arrayCopy(buf, off, rootPub, (short) 0, (short) 65); break;
             case P_SHORT_CODE: Util.arrayCopy(buf, off, shortCode, (short) 0, len); break;
-            case P_CARD_SECRET: Util.arrayCopy(buf, off, cardSecret, (short) 0, (short) 32); break;     // LAB ONLY
-            case P_SIM_PSK:     // production: loaded by the personalisation bureau or over SCP03 from the HSM
-                if (len != 32) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
-                Util.arrayCopy(buf, off, simPsk, (short) 0, (short) 32);
-                pskSet = true;
+            case P_ROOT:
+                if (len != P384.POINT) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+                Util.arrayCopy(buf, off, rootPub, (short) 0, len);
+                rootSet = true;
                 break;
             case P_CATALOG:
                 if (p2 == 0) catalogLen = 0;
@@ -203,19 +216,19 @@ public class SecureOtpApplet extends Applet {
                 catalogLen = Util.arrayCopy(buf, off, catalog, catalogLen, len);
                 break;
             case P_LOCK: {
-                if (!pskSet) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
-                // buf: root signature over "SOTP-CATALOG" || catalog
+                // buf: the platform's signature over "SOTP-C384-CATALOG" || catalog
+                if (!rootSet) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+                if (len != SIG_LEN) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
                 kit.verifyInit(rootPub, (short) 0);
                 kit.verifyUpdate(CTX_CATALOG, (short) 0, (short) CTX_CATALOG.length);
                 kit.verifyUpdate(catalog, (short) 0, catalogLen);
-                Util.arrayCopyNonAtomic(buf, off, w, W_TMP, (short) 64);
-                if (!kit.verifyFinal(w, W_TMP)) ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
-                kit.hkdf(null, (short) 0, (short) 0, cardSecret, (short) 0, (short) 32,
-                        LBL_STORAGE, (short) 0, (short) LBL_STORAGE.length, w, W_K, (short) 16);
-                kit.storageKey.setKey(w, W_K);
-                Util.arrayFillNonAtomic(w, W_K, (short) 16, (byte) 0);
+                if (!kit.verifyFinal(buf, off)) ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+                kit.hkdf384(null, (short) 0, (short) 0, cardSecret, (short) 0, (short) 32,
+                        LBL_STORAGE, (short) 0, (short) LBL_STORAGE.length, w, W_KEY, (short) 32);
+                kit.storageKey.setKey(w, W_KEY);
+                Util.arrayFillNonAtomic(w, W_KEY, (short) 32, (byte) 0);
                 Util.arrayFillNonAtomic(w, W_REC, RECORD_LEN, (byte) 0);
-                for (short i = 0; i < MAX_SLOTS; i++) writeRecord(i);     // every record decrypts to FREE
+                for (short i = 0; i < RECORDS; i++) writeRecord(i);     // every record decrypts to FREE
                 personalised = true;
                 break;
             }
@@ -342,19 +355,22 @@ public class SecureOtpApplet extends Applet {
 
     /** One SOP message in msg[0..len]. */
     void onSecuredData(short len) {
-        if (len < HEADER_LEN || msg[0] != VERSION) return;          // version-1 and unknown messages: ignored
+        if (len < HEADER_LEN || msg[0] != VERSION) return;          // other editions and unknown messages: ignored
         v[V_MSGLEN] = len;
         byte type = msg[1];
         if (type == T_ACTIVATE) onActivate(len);
-        else if (type == T_OTP || type == T_REVOKE) onServiceMessage(len);
-        else if (type == T_SLOT_STATUS) onSlotStatus(len);
+        else if (type == T_OTP) onCode(len);
+        else if (type == T_SLOT_STATUS || type == T_REVOKE) onNotice(len);
         else if (type == T_UNLOCK) onUnlock(len);
         else if (type == T_HANDOVER_REQ) onHandoverRequest(len);
+        startActivation();
         // withdrawn (04, 05, 0C, 0D, 11) and reserved: ignored
     }
 
     void onMenu() {
+        if (v[V_BIG] != 0) return;                                     // a setup is still being sent
         ui.clear();
+        if (asked != 0) asked = 0;                                     // a setup that waits is shown when the menu is left
         v[V_FLOW] = F_MAIN;
         ui.text(false);
         ui.a(Txt.MAIN);
@@ -393,6 +409,7 @@ public class SecureOtpApplet extends Applet {
         v[V_FLOW] = F_NONE;
         if (result != Ui.RES_OK) {                                     // cancelled: costs no PIN try
             Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
+            startActivation();
             return;
         }
         short item = 0, inOff = 0, inLen = 0;
@@ -422,6 +439,7 @@ public class SecureOtpApplet extends Applet {
             case F_MOVE_PIN: movePin(buf, inOff, inLen); break;
             default: break;
         }
+        startActivation();                                             // a setup that arrived while the screen was busy
     }
 
     private static boolean digits(byte[] b, short off, short len) {
@@ -433,41 +451,87 @@ public class SecureOtpApplet extends Applet {
     }
 
     // =====================================================================================================
-    // Setup (PROTOCOL section 4): ACTIVATE_SLOT -> setup code -> (first bank) PIN twice -> SLOT_PROOF
+    // Setup (PROTOCOL section 4): ACTIVATE_SLOT -> setup code -> (first bank) PIN twice
+    // -> SLOT_PROOF
     // =====================================================================================================
+    /** Kept, until the screen is free, if the bank in the catalog signed it for this SIM. */
     private void onActivate(short len) {
-        if (len != (short) (ACT_LEN + MAC_LEN) || v[V_FLOW] != F_NONE) return;
-        slotPsk(msg, (short) 11, (short) 15);
-        if (!macOk(ACT_LEN)) return;                                 // not from the platform holding this SIM's key
-        short slot = (short) (msg[2] & 0xFF);
-        readRecord(slot);
-        boolean sameService = Util.arrayCompare(w, R_SID, msg, (short) 11, (short) 4) == 0;
-        if (w[R_STATUS] != ST_FREE && w[R_STATUS] != ST_REVOKED && !sameService) return;      // slot taken
-        if (sameService && Kit.ucmp(msg, (short) 3, w, R_COUNTER, (short) 4) <= 0) return;   // replay
-        // catalog: H16(institution key) must be the entry for name_idx
-        short entry = catalogEntry(Util.getShort(msg, (short) 16));
-        if (entry < 0) return;
-        kit.sha256(msg, (short) 18, (short) 65, w, W_TMP);
-        short nameLen = (short) (catalog[entry] & 0xFF);
-        if (Util.arrayCompare(w, W_TMP, catalog, (short) (entry + 1 + nameLen), (short) 16) != 0) return;
-        // institution signature over "SOTP-ACTIVATE-2" || sim_id || sid || ver || name_idx || slot || hint || policy
-        kit.verifyInit(msg, (short) 18);
-        kit.verifyUpdate(CTX_ACTIVATE2, (short) 0, (short) CTX_ACTIVATE2.length);
+        if (len != A_LEN || !activationFits(msg)) return;
+        // catalog: SHA-384(institution_pub)[0..32] must be the entry for this bank
+        short entry = catalogEntry(Util.getShort(msg, A_NAME));
+        kit.sha384(msg, A_PUB, P384.POINT, msg, (short) 0, (short) 0, w, W_TMP);
+        if (!Kit.same(w, W_TMP, catalog, (short) ((short) (entry + 1) + (short) (catalog[entry] & 0xFF)), HASH_LEN)) return;
+        kit.verifyInit(msg, A_PUB);
+        kit.verifyUpdate(CTX_ACTIVATE, (short) 0, (short) CTX_ACTIVATE.length);
         kit.verifyUpdate(simId, (short) 0, (short) 8);
-        kit.verifyUpdate(msg, (short) 11, (short) 5);
-        kit.verifyUpdate(msg, (short) 16, (short) 2);
-        kit.verifyUpdate(msg, (short) 2, (short) 1);
-        kit.verifyUpdate(msg, (short) 147, (short) 5);
-        Util.arrayCopyNonAtomic(msg, (short) 83, w, W_TMP, (short) 64);
-        if (!kit.verifyFinal(w, W_TMP)) return;
-        Util.arrayCopyNonAtomic(msg, (short) 0, ctx, (short) 0, ACT_LEN);
+        kit.verifyUpdate(msg, (short) 11, (short) 7);                          // sid || ver || name_idx
+        kit.verifyUpdate(msg, (short) 2, (short) 1);                           // slot
+        kit.verifyUpdate(msg, A_HINT, (short) 5);                              // hint || policy
+        if (!kit.verifyFinal(msg, A_SIG)) return;
+        JCSystem.beginTransaction();
+        Util.arrayCopy(msg, (short) 0, act, (short) 0, A_PUB);
+        Util.arrayCopy(msg, A_HINT, act, A_PUB, (short) 5);
+        Util.arrayCopy(msg, A_PUB, actPub, (short) 0, P384.POINT);
+        actWaiting = true;
+        JCSystem.commitTransaction();
+    }
+
+    /**
+     * The bank is in the catalog, the slot is not another bank's, and this is not a repeat. The header's counter is not signed, so this
+     * message changes nothing on the card: the counter it names counts only once the bank has accepted the setup.
+     */
+    private boolean activationFits(byte[] m) {
+        if (catalogEntry(Util.getShort(m, (short) 16)) < 0) return false;
+        short slot = (short) (m[2] & 0xFF), i = staged(slot);
+        if (i >= 0) {
+            readRecord(i);
+            if (Kit.ucmp(m, (short) 3, w, R_COUNTER, (short) 4) == 0) return false;
+        }
+        readRecord(slot);
+        byte status = w[R_STATUS];
+        if (status == ST_PENDING) return Kit.ucmp(m, (short) 3, w, R_COUNTER, (short) 4) != 0;
+        if (status != ST_ACTIVE && status != ST_COOLING) return true;
+        return Util.arrayCompare(w, R_SID, m, (short) 11, (short) 4) == 0 && Kit.ucmp(m, (short) 3, w, R_COUNTER, (short) 4) > 0;
+    }
+
+    /** The record of a new setup that waits for its bank while the slot's present key stays in use, or -1. Leaves w in disorder. */
+    private short staged(short slot) {
+        for (short i = 0; i < STAGED; i++) {
+            if ((short) (stagedSlot[i] & 0xFF) != slot) continue;
+            readRecord((short) (MAX_SLOTS + i));
+            if (w[R_STATUS] == ST_PENDING) return (short) (MAX_SLOTS + i);
+        }
+        return -1;
+    }
+
+    /** Where to put a new setup of a slot in use: over an earlier one of the same slot, else in a free place, else over any. */
+    private short stagePlace(short slot) {
+        short i = staged(slot);
+        if (i >= 0) return i;
+        for (i = MAX_SLOTS; i < RECORDS; i++) {
+            readRecord(i);
+            if (w[R_STATUS] != ST_PENDING) return i;
+        }
+        return (short) (MAX_SLOTS + (short) (smsRef & (short) (STAGED - 1)));
+    }
+
+    /** Asks for the setup code once an activation is here and the screen is free. */
+    private void startActivation() {
+        if (!actWaiting || v[V_FLOW] != F_NONE || v[V_BIG] != 0 || asked >= MAX_ASKED) return;
+        short name = Util.getShort(act, A_NAME);
+        actWaiting = false;
+        if (!activationFits(act)) return;
+        asked++;
+        Util.arrayCopyNonAtomic(act, (short) 0, ctx, (short) 0, ACT_LEN);
+        Util.arrayCopy(actPub, (short) 0, bankKey, (short) 0, P384.POINT);
+        short entry = catalogEntry(name);
         // "Set up SecureOTP for <bank> account ending 4821. Enter the setup code from <bank>. It is not your PIN."
         ui.text(false);
         if (!pinSet) {
-            ui.a(Txt.SETUP1); bankByEntry(entry); hint(ctx, (short) 147);
+            ui.a(Txt.SETUP1); bankByEntry(entry); hint(ctx, (short) 18);
             ui.a(Txt.SETUP2); bankByEntry(entry); ui.a(Txt.SETUP3);
         } else {
-            ui.a(Txt.ADD1); bankByEntry(entry); hint(ctx, (short) 147);
+            ui.a(Txt.ADD1); bankByEntry(entry); hint(ctx, (short) 18);
             ui.a(Txt.ADD2); bankByEntry(entry); ui.a(Txt.DOT);
         }
         ui.getInput(false, (short) 6, (short) 8);
@@ -511,88 +575,115 @@ public class SecureOtpApplet extends Applet {
         finishActivation();
     }
 
-    /** Record PENDING, derive both slot keys, send SLOT_PROOF. Never says "added" here: the bank confirms. */
+    /**
+     * Makes this slot's two private keys, works out the key shared with the bank, stores the setup as PENDING and sends
+     * SLOT_PROOF. Never says "added" here: the bank confirms. Keys in use stay until then.
+     */
     private void finishActivation() {
-        short slot = (short) (ctx[2] & 0xFF);
+        short slot = (short) (ctx[2] & 0xFF), signPub = HEADER_LEN, boxPub = (short) (HEADER_LEN + P384.POINT);
+        readRecord(slot);
+        short place = w[R_STATUS] == ST_ACTIVE || w[R_STATUS] == ST_COOLING ? stagePlace(slot) : slot;
         Util.arrayCopyNonAtomic(ctx, (short) 11, w, R_SID, (short) 4);
         w[R_STATUS] = ST_PENDING;
         w[R_VER] = ctx[15];
         Util.arrayCopyNonAtomic(ctx, (short) 3, w, R_COUNTER, (short) 4);
-        Util.arrayCopyNonAtomic(ctx, (short) 16, w, R_NAME, (short) 2);
-        kit.sha256(ctx, (short) 18, (short) 65, w, W_TMP);
-        Util.arrayCopyNonAtomic(w, W_TMP, w, R_HASH, (short) 16);
-        short nameIdx = Util.getShort(ctx, (short) 16);
+        Util.arrayCopyNonAtomic(ctx, A_NAME, w, R_NAME, (short) 2);
+        do {                                                       // once, but for a chance of about 1 in 2^193
+            random.generateData(w, R_SALT, SALT_LEN);
+            if (!privateKey(LBL_SIGN)) continue;
+            kit.pubFromScalar(w, W_KEY, big, signPub);
+            if (privateKey(LBL_BOX)) break;
+        } while (true);
+        kit.pubFromScalar(w, W_KEY, big, boxPub);
+        if (!kit.ecdhX(w, W_KEY, bankKey, (short) 0, w, W_KEY2)) {
+            Util.arrayFillNonAtomic(w, (short) 0, W_LEN, (byte) 0);
+            Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
+            return;
+        }
+        // K_bank = HKDF(ikm = ECDH, "SOTP C384 bank" || sim_id || sid || ver || SHA-384(institution_pub || sign_pub || box_pub), 32)
+        short ip = info(LBL_BANK, w, R_SID, R_VER);
+        kit.sha384(bankKey, (short) 0, P384.POINT, big, signPub, SIM_KEYS_LEN, w, ip);
+        kit.hkdf384(null, (short) 0, (short) 0, w, W_KEY2, P384.LEN, w, W_INFO, (short) ((short) (ip + 48) - W_INFO), w, R_KEY, (short) 32);
+        Util.arrayFillNonAtomic(w, W_KEY, (short) (W_INFO - W_KEY), (byte) 0);
         JCSystem.beginTransaction();
-        writeRecord(slot);
-        policy[slot] = ctx[151];
-        if (nameIdx >= 0 && nameIdx < MAX_BANKS) Util.arrayCopy(ctx, (short) 18, bankPubs, (short) (nameIdx * 65), (short) 65);
+        writeRecord(place);
+        if (place != slot) stagedSlot[(short) (place - MAX_SLOTS)] = (byte) slot;
         JCSystem.commitTransaction();
 
-        slotScalar(LBL_SIGN, ctx, (short) 11);
-        kit.pubFromScalar(w, W_SCALAR, w, W_SIGN_PUB);
-        slotScalar(LBL_BOX, ctx, (short) 11);
-        kit.pubFromScalar(w, W_SCALAR, w, W_BOX_PUB);
-        // k = HKDF-SHA-384(salt = setup code, ikm = ECDH(K_box, institution key) || slot psk, "SOTP v3 slot proof", 32)
-        kit.ecdhX(w, W_SCALAR, ctx, (short) 18, w, W_Z);
-        Util.arrayFillNonAtomic(w, W_SCALAR, (short) 32, (byte) 0);
-        slotPsk(ctx, (short) 11, (short) 15);
-        Util.arrayCopyNonAtomic(w, W_PSK, w, W_K, (short) 32);                     // ikm = Z || psk, contiguous
-        kit.hkdf384(ctx, C_CODE, ctx[C_CODE_LEN], w, W_Z, (short) 64,
-                LBL_SLOT_PROOF3, (short) 0, (short) LBL_SLOT_PROOF3.length, w, W_INFO, (short) 32);
-        // SLOT_PROOF = header(11) || sign_pub || box_pub || tag(16) || mac(16)
-        short p = header(T_SLOT_PROOF, (byte) slot, ctx, (short) 3, ctx, (short) 7);
-        p = Util.arrayCopyNonAtomic(w, W_SIGN_PUB, mo, p, (short) 130);
-        kit.hmac384Init(w, W_INFO, (short) 32);
-        kit.hmac384Update(CTX_SLOT_PROOF2, (short) 0, (short) CTX_SLOT_PROOF2.length);
-        kit.hmac384Update(simId, (short) 0, (short) 8);
-        kit.hmac384Update(ctx, (short) 11, (short) 5);
-        kit.hmac384Update(w, W_SIGN_PUB, (short) 130);
+        // SLOT_PROOF = header(11) || sign_pub(97) || box_pub(97) || tag(32)
+        // tag = HMAC(HKDF(salt = setup code, ikm = K_bank, "SOTP C384 slot proof"),
+        //            "SOTP-C384-SLOT" || sim_id || sid || ver || SHA-384(sign_pub || box_pub))
+        header(T_SLOT_PROOF, (byte) slot, ctx, (short) 3, ctx, (short) 7);
+        Util.arrayCopyNonAtomic(mo, (short) 0, big, (short) 0, HEADER_LEN);
+        kit.hkdf384(ctx, C_CODE, ctx[C_CODE_LEN], w, R_KEY, (short) 32,
+                LBL_SLOT_PROOF, (short) 0, (short) LBL_SLOT_PROOF.length, w, W_KEY, (short) 32);
+        kit.sha384(big, HEADER_LEN, SIM_KEYS_LEN, big, (short) 0, (short) 0, w, W_TMP);
+        tagStart(W_KEY, CTX_SLOT_PROOF);
+        kit.hmac384Update(w, W_TMP, (short) 48);
         kit.hmac384Final(w, W_TMP);
-        p = Util.arrayCopyNonAtomic(w, W_TMP, mo, p, (short) 16);
-        p = appendMac(p);
-        Util.arrayFillNonAtomic(w, W_Z, (short) (W_LEN - W_Z), (byte) 0);
+        Util.arrayCopyNonAtomic(w, W_TMP, big, (short) (HEADER_LEN + SIM_KEYS_LEN), (short) 32);
+        Util.arrayFillNonAtomic(w, (short) 0, W_LEN, (byte) 0);
 
         short entry = catalogEntry(Util.getShort(ctx, (short) 16));
         ui.text(false);
         ui.a(Txt.SETUP_SENT1); bankByEntry(entry); ui.a(Txt.SETUP_SENT2);
         ui.display((short) 0);
-        sendMo(p);
+        smsRef++;
+        v[V_BIG] = 1;                                              // the 2 SMS follow, one per FETCH (fetchCommand)
         Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
+    }
+
+    /** The next proactive command. Parts of a SLOT_PROOF join the queue one at a time: together they would not fit. */
+    short fetchCommand(byte[] out, short off) {
+        short n = ui.fetch(out, off);
+        if (!ui.hasCommand() && v[V_BIG] != 0) {
+            short seq = v[V_BIG], total = (short) ((short) (PROOF_LEN + 133) / 134);
+            short from = (short) ((short) (seq - 1) * 134);
+            short len = (short) (PROOF_LEN - from);
+            if (len > 134) len = 134;
+            short p = submitHead((byte) 0x41, (short) (len + 6));
+            w[p++] = 5; w[p++] = 0; w[p++] = 3; w[p++] = smsRef; w[p++] = (byte) total; w[p++] = (byte) seq;
+            p = Util.arrayCopyNonAtomic(big, from, w, p, len);
+            ui.sendSms(w, (short) 0, p);
+            v[V_BIG] = seq == total ? 0 : (short) (seq + 1);
+        }
+        return n;
     }
 
     // =====================================================================================================
     // Sealed MT messages (PROTOCOL section 5)
     // =====================================================================================================
     /**
-     * Opens msg (sealed to the slot's K_box) into body, checks and advances the counter.
-     * Leaves the slot's record in w[W_REC]. Returns the body length, or -1.
+     * Opens msg into body and advances the counter: header || eph_pub(97) || ciphertext || tag(16). Sealed by the bank (codes, PIN
+     * unlock, questions about a move): the message key takes the slot's K_box and the key shared with the bank. Leaves the slot's record in w[W_REC]. Returns the body length, or -1.
      */
     private short openForSlot(short len, byte allowedMask) {
         short slot = (short) (msg[2] & 0xFF);
         readRecord(slot);
         if ((short) ((short) (1 << w[R_STATUS]) & allowedMask) == 0) return -1;
-        if (len < (short) (HEADER_LEN + EPH_LEN + 8) || (short) (len - HEADER_LEN - EPH_LEN - 8) > body.length) return -1;
-        slotScalar(LBL_BOX, w, R_SID);
-        kit.pubFromScalar(w, W_SCALAR, w, W_BOX_PUB);
-        kit.ecdhX(w, W_SCALAR, msg, HEADER_LEN, w, W_Z);
-        Util.arrayFillNonAtomic(w, W_SCALAR, (short) 32, (byte) 0);
-        slotPsk(w, R_SID, R_VER);
-        // K = HKDF-SHA-384(salt = slot psk, ikm = Z, "SOTP v3 box" || eph_pub || box_pub, 32): AES-256
-        short ip = Util.arrayCopyNonAtomic(LBL_BOX3, (short) 0, w, W_INFO, (short) LBL_BOX3.length);
-        ip = Util.arrayCopyNonAtomic(msg, HEADER_LEN, w, ip, EPH_LEN);
-        ip = Util.arrayCopyNonAtomic(w, W_BOX_PUB, w, ip, (short) 65);
-        kit.hkdf384(w, W_PSK, (short) 32, w, W_Z, (short) 32, w, W_INFO, (short) (ip - W_INFO), w, W_K, (short) 32);
+        short head = (short) (HEADER_LEN + P384.POINT), sealed = (short) (len - head);
+        if (sealed < Kit.TAG || (short) (sealed - Kit.TAG) > body.length) return -1;
+        if (Kit.ucmp(msg, (short) 3, w, R_COUNTER, (short) 4) <= 0) return -1;        // replay: dropped
+        if (msg[HEADER_LEN] != 0x04 || !privateKey(LBL_BOX)) return -1;
+        // message key = HKDF(ikm = ECDH(K_box, eph_pub) || K_bank, "SOTP C384 msg" || sim_id || sid || ver || header || eph_pub, 32)
+        if (!kit.ecdhX(w, W_KEY, msg, HEADER_LEN, w, W_TMP)) {
+            Util.arrayFillNonAtomic(w, W_KEY, (short) (W_LEN - W_KEY), (byte) 0);
+            return -1;
+        }
+        Util.arrayCopyNonAtomic(w, W_TMP, w, W_KEY, P384.LEN);
+        Util.arrayCopyNonAtomic(w, R_KEY, w, W_KEY2, (short) 32);
+        short ip = info(LBL_MSG, w, R_SID, R_VER);
+        ip = Util.arrayCopyNonAtomic(msg, (short) 0, w, ip, head);
+        kit.hkdf384(null, (short) 0, (short) 0, w, W_KEY, (short) (P384.LEN + 32), w, W_INFO, (short) (ip - W_INFO), w, W_KEY, (short) 32);
         // nonce = 00 || slot || counter(4) || type || 00*6
         w[W_TMP] = 0;
         w[(short) (W_TMP + 1)] = msg[2];
         Util.arrayCopyNonAtomic(msg, (short) 3, w, (short) (W_TMP + 2), (short) 4);
         w[(short) (W_TMP + 6)] = msg[1];
         Util.arrayFillNonAtomic(w, (short) (W_TMP + 7), (short) 6, (byte) 0);
-        short n = kit.ccmOpen(w, W_K, (short) 32, w, W_TMP, msg, (short) 0, (short) (HEADER_LEN + EPH_LEN),
-                msg, (short) (HEADER_LEN + EPH_LEN), (short) (len - HEADER_LEN - EPH_LEN), body, (short) 0);
-        Util.arrayFillNonAtomic(w, W_Z, (short) (W_LEN - W_Z), (byte) 0);
+        short n = kit.ccmOpen(w, W_KEY, w, W_TMP, msg, (short) 0, head, msg, head, sealed, body, (short) 0);
+        Util.arrayFillNonAtomic(w, W_KEY, (short) (W_LEN - W_KEY), (byte) 0);
         if (n < 0) return -1;                                                         // tag invalid: dropped
-        if (Kit.ucmp(msg, (short) 3, w, R_COUNTER, (short) 4) <= 0) return -1;        // replay: dropped
         Util.arrayCopyNonAtomic(msg, (short) 3, w, R_COUNTER, (short) 4);
         JCSystem.beginTransaction();
         writeRecord(slot);
@@ -600,33 +691,82 @@ public class SecureOtpApplet extends Applet {
         return n;
     }
 
-    private static final byte M_PENDING = 1 << ST_PENDING, M_ACTIVE = 1 << ST_ACTIVE, M_COOLING = 1 << ST_COOLING;
+    private static final byte M_ACTIVE = 1 << ST_ACTIVE, M_COOLING = 1 << ST_COOLING;
 
-    private void onSlotStatus(short len) {
-        if (openForSlot(len, (byte) (M_PENDING | M_ACTIVE | M_COOLING)) < 1) return;
+    /**
+     * SLOT_STATUS and REVOKE_SLOT: header || status(1) || tag(16), in the clear. The platform carries them, the tag is the bank's: its
+     * confirmation of the setup (ready, limited, waiting for the old SIM), or its word that the setup has ended. Each key is new, so an
+     * old message fits no later setup, and a repeat says nothing new. Leaves the counter alone.
+     */
+    private void onNotice(short len) {
+        if (len != (short) (HEADER_LEN + 1 + TAG_LEN)) return;
         short slot = (short) (msg[2] & 0xFF);
-        byte status = body[0];
+        byte status = msg[HEADER_LEN];
+        if ((status == T_REVOKE) != (msg[1] == T_REVOKE)) return;
+        short place = staged(slot);                                  // the new setup, if there is one, else the slot itself
+        if (place < 0 || !noticeOk(status)) {
+            place = slot;
+            readRecord(slot);
+            if (w[R_STATUS] == ST_FREE || w[R_STATUS] == ST_REVOKED || !noticeOk(status)) return;
+        }
+        boolean pending = w[R_STATUS] == ST_PENDING;
         short entry = catalogEntry(Util.getShort(w, R_NAME));
         ui.text(false);
         if (status == S_READY || status == S_COOLING) {
+            if (!pending && (status != S_READY || w[R_STATUS] != ST_COOLING)) return;          // known already
             w[R_STATUS] = status == S_READY ? ST_ACTIVE : ST_COOLING;
             JCSystem.beginTransaction();
             writeRecord(slot);
+            asked = 0;
+            if (place != slot) freeRecord(place);
             JCSystem.commitTransaction();
             bankByEntry(entry);
             if (status == S_READY) { ui.a(Txt.READY1); bankByEntry(entry); ui.a(Txt.READY2); }
             else { ui.a(Txt.COOL1); bankByEntry(entry); ui.a(Txt.COOL2); }
         } else if (status == S_WAITING_OLD) {
+            if (!pending) return;
             ui.a(Txt.WAIT_OLD); bankByEntry(entry); ui.a(Txt.DOT);
-        } else if (status == S_BLOCKED || status == S_FAILED || status == S_MOVED) {
-            revoke(slot);
+        } else if (status == S_BLOCKED || status == S_FAILED) {
+            if (!pending) return;
+            if (place != slot) {                                     // the key in use before stays
+                JCSystem.beginTransaction();
+                freeRecord(place);
+                JCSystem.commitTransaction();
+            } else {
+                revoke(slot);
+            }
             if (status == S_BLOCKED) { bankByEntry(entry); ui.a(Txt.BLOCKED1); bankByEntry(entry); ui.a(Txt.DOT); }
-            else if (status == S_FAILED) { ui.a(Txt.FAILED1); bankByEntry(entry); ui.a(Txt.FAILED2); }
-            else { bankByEntry(entry); ui.a(Txt.MOVED1); bankByEntry(entry); ui.a(Txt.MOVED2); }
-        } else {
-            return;
+            else { ui.a(Txt.FAILED1); bankByEntry(entry); ui.a(Txt.FAILED2); }
+        } else {                                                     // moved, or removed
+            if (place != slot) return;
+            revoke(slot);
+            bankByEntry(entry);
+            if (status == S_MOVED) { ui.a(Txt.MOVED1); bankByEntry(entry); ui.a(Txt.MOVED2); }
+            else ui.a(Txt.REMOVED);
         }
         ui.display((short) 0);
+    }
+
+    /** True if msg carries the tag of the bank whose key is in w[W_REC] for this status. */
+    private boolean noticeOk(byte status) {
+        if (status >= S_READY && status <= S_WAITING_OLD) {
+            tagStart(R_KEY, CTX_READY);
+        } else if ((status >= S_BLOCKED && status <= S_MOVED) || status == T_REVOKE) {
+            tagStart(R_KEY, CTX_NOTICE);
+            kit.hmac384Update(msg, HEADER_LEN, (short) 1);
+        } else {
+            return false;
+        }
+        kit.hmac384Final(w, W_TMP);
+        boolean ok = Kit.same(w, W_TMP, msg, (short) (HEADER_LEN + 1), TAG_LEN);
+        Util.arrayFillNonAtomic(w, W_TMP, (short) 48, (byte) 0);
+        return ok;
+    }
+
+    /** Inside a transaction. */
+    private void freeRecord(short place) {
+        Util.arrayFillNonAtomic(w, W_REC, RECORD_LEN, (byte) 0);
+        writeRecord(place);
     }
 
     private void revoke(short slot) {
@@ -641,23 +781,14 @@ public class SecureOtpApplet extends Applet {
         }
     }
 
-    private void onServiceMessage(short len) {
+    private void onCode(short len) {
         short n = openForSlot(len, (byte) (M_ACTIVE | M_COOLING));
         if (n < 0) return;
         short slot = (short) (msg[2] & 0xFF);
-        if (msg[1] == T_REVOKE) {
-            short entry = catalogEntry(Util.getShort(w, R_NAME));
-            revoke(slot);
-            ui.text(false); bankByEntry(entry); ui.a(Txt.REMOVED);
-            ui.display((short) 0);
-            return;
-        }
-        // OTP body: digits(1) bcd(4) ttl(2) amount(4) currency(1) enc(1) len(1) payee ref(4) [|| bank wording || sig(64)]
-        if (n < 18) return;
+        // digits(1) bcd(4) ttl(2) amount(4) currency(1) enc(1) len(1) payee ref(4), zero-padded to 45 [|| wording to 162]
+        boolean ownWording = n == (short) (OTP_BODY + OTP_WORDING);
         short base = (short) (18 + (short) (body[13] & 0xFF));
-        if (base > BODY_MAX || n < base) return;
-        boolean ownWording = n > base;
-        if (ownWording && !checkWording(slot, base, n)) {     // not signed by this slot's bank: the whole message goes
+        if ((n != OTP_BODY && !ownWording) || base > BODY_MAX || body[0] < 4 || body[0] > 8 || (ownWording && !wordingOk())) {
             Util.arrayFillNonAtomic(body, (short) 0, n, (byte) 0);
             return;
         }
@@ -673,7 +804,7 @@ public class SecureOtpApplet extends Applet {
         short e = (short) (idx * ENTRY);
         wipeEntry(idx);
         if (ownWording) {                                      // only the newest code keeps its wording (RAM)
-            Util.arrayCopyNonAtomic(body, base, wording, (short) 0, (short) (2 + (short) (body[(short) (base + 1)] & 0xFF)));
+            Util.arrayCopyNonAtomic(body, OTP_BODY, wording, (short) 0, (short) (2 + (short) (body[(short) (OTP_BODY + 1)] & 0xFF)));
             v[V_WORD] = (short) (idx + 1);
         }
         pend[e] = E_NEW;
@@ -695,37 +826,18 @@ public class SecureOtpApplet extends Applet {
         ui.endSelect();
     }
 
-    /**
-     * The bank's own wording after the OTP body: enc(1) len(1) text || ECDSA signature by the slot's bank over
-     * "SOTP-WORDING" || sim_id || sid || ver || header || body-and-wording. {code} must appear exactly once.
-     * Leaves the slot's record in w[W_REC].
-     */
-    private boolean checkWording(short slot, short base, short n) {
-        byte enc = body[base];
-        short wl = (short) (body[(short) (base + 1)] & 0xFF);
-        if ((short) (base + 2 + wl + 64) != n || wl > WORDING_MAX) return false;
+    /** The bank's own wording after the OTP body: enc(1) len(1) text. The code must appear in it exactly once. */
+    private boolean wordingOk() {
+        byte enc = body[OTP_BODY];
+        short wl = (short) (body[(short) (OTP_BODY + 1)] & 0xFF);
+        if (wl > WORDING_MAX) return false;
         if (enc != 0 && (enc != 1 || (short) (wl & 1) != 0 || wl > 140)) return false;
-        short t = (short) (base + 2), codes = 0;
+        short t = (short) (OTP_BODY + 2), codes = 0;
         for (short i = 0; i < wl; i++) {
-            if (enc == 1) { if (body[(short) (t + i)] == 0 && body[(short) (t + i + 1)] == PH_CODE) codes++; i++; }
+            if (enc == 1) { if (body[(short) (t + i)] == 0 && body[(short) ((short) (t + i) + 1)] == PH_CODE) codes++; i++; }
             else if (body[(short) (t + i)] == PH_CODE) codes++;
         }
-        if (codes != 1) return false;
-        readRecord(slot);
-        short nameIdx = Util.getShort(w, R_NAME);
-        if (nameIdx < 0 || nameIdx >= MAX_BANKS) return false;
-        short kp = (short) (nameIdx * 65);
-        kit.sha256(bankPubs, kp, (short) 65, w, W_TMP);
-        if (Util.arrayCompare(w, W_TMP, w, R_HASH, (short) 16) != 0) return false;   // not this slot's bank
-        kit.verifyInit(bankPubs, kp);
-        kit.verifyUpdate(CTX_WORDING, (short) 0, (short) CTX_WORDING.length);
-        kit.verifyUpdate(simId, (short) 0, (short) 8);
-        kit.verifyUpdate(w, R_SID, (short) 4);
-        kit.verifyUpdate(w, R_VER, (short) 1);
-        kit.verifyUpdate(msg, (short) 0, HEADER_LEN);
-        kit.verifyUpdate(body, (short) 0, (short) (n - 64));
-        Util.arrayCopyNonAtomic(body, (short) (n - 64), w, W_TMP, (short) 64);
-        return kit.verifyFinal(w, W_TMP);
+        return codes == 1;
     }
 
     /** The bank's wording with {code}, {amount} and {payee} filled in. */
@@ -825,7 +937,7 @@ public class SecureOtpApplet extends Applet {
         pend[e] = E_SHOWN;
         short bo = (short) (e + E_BODY);
         boolean ucs2 = pend[(short) (bo + 12)] == 1;
-        if (v[V_WORD] == (short) (idx + 1)) {                 // the bank's own signed wording
+        if (v[V_WORD] == (short) (idx + 1)) {                 // the bank's own wording
             ui.text(ucs2 || wording[0] == 1);
             bankBySlot(slot); ui.a(Txt.COLON);
             renderWording(e, bo);
@@ -865,7 +977,7 @@ public class SecureOtpApplet extends Applet {
         return Util.getShort(pend, (short) (e + E_AGE)) > ttl;
     }
 
-    /** "I didn't request this": no PIN. FRAUD_REPORT signed by the slot's K_sign. */
+    /** "I didn't request this": no PIN. FRAUD_REPORT, signed with the slot's K_sign. */
     private void notMe(short idx) {
         short e = (short) (idx * ENTRY);
         if (pend[e] == E_FREE) return;
@@ -875,49 +987,26 @@ public class SecureOtpApplet extends Applet {
         ui.text(false);
         ui.a(Txt.REPORTED); bankBySlot(slot); ui.a(Txt.REPORTED2);
         ui.display((short) 0);
-        // header(06, slot, counter, ts 0) || reason 01 || ref(4) || sig over "SOTP-MO-2"||sim_id||sid||ver||header||body
+        // header(06, slot, counter, ts 0) || reason 01 || ref(4) || sig(96)
         Util.arrayFillNonAtomic(w, W_TMP, (short) 4, (byte) 0);
         short p = header(T_FRAUD, (byte) slot, pend, (short) (e + E_COUNTER), w, W_TMP);
         mo[p++] = 1;
         short bo = (short) (e + E_BODY);
         short refOff = (short) (bo + 14 + (pend[(short) (bo + 13)] & 0xFF));
         p = Util.arrayCopyNonAtomic(pend, refOff, mo, p, (short) 4);
-        slotScalar(LBL_SIGN, w, R_SID);
-        kit.signInit(w, W_SCALAR);
-        Util.arrayFillNonAtomic(w, W_SCALAR, (short) 32, (byte) 0);
-        kit.signUpdate(CTX_MO2, (short) 0, (short) CTX_MO2.length);
-        kit.signUpdate(simId, (short) 0, (short) 8);
-        kit.signUpdate(w, R_SID, (short) 4);
-        kit.signUpdate(w, R_VER, (short) 1);
+        if (!signStart(CTX_MO)) return;
         kit.signUpdate(mo, (short) 0, p);
         kit.signFinal(mo, p);
-        slotPsk(w, R_SID, R_VER);
-        sendMo(appendMac((short) (p + 64)));
+        sendMo((short) (p + SIG_LEN));
     }
 
     // =====================================================================================================
     // UNLOCK (PROTOCOL 5b): a bank on this card re-verified the customer in person; choose a new PIN
     // =====================================================================================================
     private void onUnlock(short len) {
-        if (len != (short) (HEADER_LEN + 129 + MAC_LEN) || v[V_FLOW] != F_NONE) return;
+        if (v[V_FLOW] != F_NONE) return;
+        if (openForSlot(len, (byte) (M_ACTIVE | M_COOLING)) < 1) return;
         short slot = (short) (msg[2] & 0xFF);
-        readRecord(slot);
-        if (w[R_STATUS] != ST_ACTIVE && w[R_STATUS] != ST_COOLING) return;
-        slotPsk(w, R_SID, R_VER);
-        if (!macOk((short) (HEADER_LEN + 129))) return;
-        if (Kit.ucmp(msg, (short) 3, w, R_COUNTER, (short) 4) <= 0) return;
-        kit.sha256(msg, HEADER_LEN, (short) 65, w, W_TMP);
-        if (Util.arrayCompare(w, W_TMP, w, R_HASH, (short) 16) != 0) return;       // not this slot's bank
-        kit.verifyInit(msg, HEADER_LEN);
-        kit.verifyUpdate(CTX_UNLOCK2, (short) 0, (short) CTX_UNLOCK2.length);
-        kit.verifyUpdate(simId, (short) 0, (short) 8);
-        kit.verifyUpdate(msg, (short) 2, (short) 5);                                  // slot || counter
-        Util.arrayCopyNonAtomic(msg, (short) (HEADER_LEN + 65), w, W_TMP, (short) 64);
-        if (!kit.verifyFinal(w, W_TMP)) return;
-        Util.arrayCopyNonAtomic(msg, (short) 3, w, R_COUNTER, (short) 4);
-        JCSystem.beginTransaction();
-        writeRecord(slot);
-        JCSystem.commitTransaction();
         ctx[2] = msg[2];
         ui.text(false);
         bankBySlot(slot); ui.a(Txt.UNLOCK1);
@@ -954,7 +1043,7 @@ public class SecureOtpApplet extends Applet {
     private void onHandoverRequest(short len) {
         if (v[V_FLOW] != F_NONE) return;          // busy: the bank can still confirm the move after its own check
         short n = openForSlot(len, (byte) (M_ACTIVE | M_COOLING));
-        // body: kind(1) || new endpoint id(8) || H16(new sign_pub)(16) || enc(1) len(1) label
+        // body: kind(1) || new endpoint id(8) || key hash of the new SIM(16) || enc(1) len(1) label
         if (n < 27 || body[0] != EP_SIM) { Util.arrayFillNonAtomic(body, (short) 0, (short) body.length, (byte) 0); return; }
         short tlen = (short) (body[26] & 0xFF);
         if (tlen > LBL_MAX || (short) (27 + tlen) > n) { Util.arrayFillNonAtomic(body, (short) 0, (short) body.length, (byte) 0); return; }
@@ -1010,8 +1099,8 @@ public class SecureOtpApplet extends Applet {
     }
 
     /**
-     * HANDOVER_RESPONSE = header(0F, slot, counter of the request, ts 0) || decision || signature by the slot's K_sign
-     * over "SOTP-HANDOVER" || sim_id || sid || ver || counter || request body[0..25] || decision.
+     * HANDOVER_RESPONSE = header(0F, slot, counter of the request, ts 0) || decision || sig(96), signed with K_sign over
+     * "SOTP-C384-HANDOVER" || sim_id || sid || ver || counter || request body[0..25] || decision.
      * The bank stays on this SIM until the bank confirms the move (SLOT_STATUS MOVED).
      */
     private void handoverRespond(byte decision) {
@@ -1028,20 +1117,15 @@ public class SecureOtpApplet extends Applet {
         Util.arrayFillNonAtomic(w, W_TMP, (short) 4, (byte) 0);
         short p = header(T_HANDOVER_RESP, (byte) slot, ctx, H_CTR, w, W_TMP);
         mo[p++] = decision;
-        slotScalar(LBL_SIGN, w, R_SID);
-        kit.signInit(w, W_SCALAR);
-        Util.arrayFillNonAtomic(w, W_SCALAR, (short) 32, (byte) 0);
-        kit.signUpdate(CTX_HANDOVER, (short) 0, (short) CTX_HANDOVER.length);
-        kit.signUpdate(simId, (short) 0, (short) 8);
-        kit.signUpdate(w, R_SID, (short) 4);
-        kit.signUpdate(w, R_VER, (short) 1);
-        kit.signUpdate(ctx, H_CTR, (short) 4);
-        kit.signUpdate(ctx, H_BODY, (short) 25);
-        kit.signUpdate(mo, (short) (p - 1), (short) 1);
-        kit.signFinal(mo, p);
+        boolean signed = signStart(CTX_HANDOVER);
+        if (signed) {
+            kit.signUpdate(ctx, H_CTR, (short) 4);
+            kit.signUpdate(ctx, H_BODY, (short) 25);
+            kit.signUpdate(mo, (short) (p - 1), (short) 1);
+            kit.signFinal(mo, p);
+        }
         Util.arrayFillNonAtomic(ctx, (short) 0, C_LEN, (byte) 0);
-        slotPsk(w, R_SID, R_VER);
-        sendMo(appendMac((short) (p + 64)));
+        if (signed) sendMo((short) (p + SIG_LEN));
     }
 
     // =====================================================================================================
@@ -1113,65 +1197,62 @@ public class SecureOtpApplet extends Applet {
     // =====================================================================================================
     // Helpers: keys, records, catalog, text, MO SMS
     // =====================================================================================================
-    /** w[W_SCALAR] = HKDF(card_secret, label || sid(4) || ver(1), 40) mod (n-1) + 1, sid/ver at src[off]. */
-    private void slotScalar(byte[] label, byte[] src, short off) {
-        short ip = Util.arrayCopyNonAtomic(label, (short) 0, w, W_INFO, (short) label.length);
-        ip = Util.arrayCopyNonAtomic(src, off, w, ip, (short) 4);
-        // key version: right after sid in a header (off + 4), at R_VER in a record (off + 5)
-        w[ip++] = src[(short) (off + (src == w ? R_VER - R_SID : 4))];
-        kit.hkdf(null, (short) 0, (short) 0, cardSecret, (short) 0, (short) 32, w, W_INFO, (short) (ip - W_INFO),
-                w, W_TMP, (short) 40);
-        kit.scalarFrom40(w, W_TMP, w, W_SCALAR);
-        Util.arrayFillNonAtomic(w, W_TMP, (short) 40, (byte) 0);
+    /** w[W_INFO..] = label || sim_id || sid(4) || ver(1). Returns the end offset. */
+    private short info(byte[] label, byte[] src, short sidOff, short verOff) {
+        short p = Util.arrayCopyNonAtomic(label, (short) 0, w, W_INFO, (short) label.length);
+        p = Util.arrayCopyNonAtomic(simId, (short) 0, w, p, (short) 8);
+        p = Util.arrayCopyNonAtomic(src, sidOff, w, p, (short) 4);
+        w[p] = src[verOff];
+        return (short) (p + 1);
     }
 
-    /** w[W_PSK] = HKDF-SHA-384(sim psk, "SOTP v3 slot psk" || sid(4) || ver(1), 32). Uses w[W_TMP..]. */
-    private void slotPsk(byte[] src, short sidOff, short verOff) {
-        short ip = Util.arrayCopyNonAtomic(LBL_SLOT_PSK, (short) 0, w, W_TMP, (short) LBL_SLOT_PSK.length);
-        ip = Util.arrayCopyNonAtomic(src, sidOff, w, ip, (short) 4);
-        w[ip++] = src[verOff];
-        kit.hkdf384(null, (short) 0, (short) 0, simPsk, (short) 0, (short) 32, w, W_TMP, (short) (ip - W_TMP),
-                w, W_PSK, (short) 32);
+    /**
+     * w[W_KEY..+48] = the slot's K_sign or K_box for the record in w[W_REC]:
+     * HKDF(salt = R_SALT, ikm = card secret, label || sim_id || sid || ver, 48). Used as it is if it is from 1 to n - 1, which
+     * finishActivation has made sure of; so there is no bias and no arithmetic on it.
+     */
+    private boolean privateKey(byte[] label) {
+        short ip = info(label, w, R_SID, R_VER);
+        kit.hkdf384(w, R_SALT, SALT_LEN, cardSecret, (short) 0, (short) 32, w, W_INFO, (short) (ip - W_INFO), w, W_KEY, P384.LEN);
+        return Kit.isPrivateKey(w, W_KEY);
     }
 
-    /** True if msg[len..len+16] = HMAC-SHA-384(slot psk at W_PSK, "SOTP-MAC" || sim_id || msg[0..len])[0..16]. */
-    private boolean macOk(short len) {
-        kit.hmac384Init(w, W_PSK, (short) 32);
-        kit.hmac384Update(CTX_MAC, (short) 0, (short) CTX_MAC.length);
+    /** Starts an ECDSA signature with K_sign over context || sim_id || sid || ver of the record in w[W_REC]. */
+    private boolean signStart(byte[] context) {
+        if (!privateKey(LBL_SIGN)) return false;
+        kit.signInit(w, W_KEY);
+        Util.arrayFillNonAtomic(w, W_KEY, P384.LEN, (byte) 0);
+        kit.signUpdate(context, (short) 0, (short) context.length);
+        kit.signUpdate(simId, (short) 0, (short) 8);
+        kit.signUpdate(w, R_SID, (short) 4);
+        kit.signUpdate(w, R_VER, (short) 1);
+        return true;
+    }
+
+    /** Starts HMAC-SHA-384 under w[key..+32] with context || sim_id || sid || ver of the record in w[W_REC]. */
+    private void tagStart(short key, byte[] context) {
+        kit.hmac384Init(w, key, (short) 32);
+        kit.hmac384Update(context, (short) 0, (short) context.length);
         kit.hmac384Update(simId, (short) 0, (short) 8);
-        kit.hmac384Update(msg, (short) 0, len);
-        kit.hmac384Final(w, W_TMP);
-        short diff = 0;
-        for (short i = 0; i < MAC_LEN; i++) diff |= (short) ((byte) (w[(short) (W_TMP + i)] ^ msg[(short) (len + i)]) & 0xFF);
-        Util.arrayFillNonAtomic(w, W_TMP, (short) 48, (byte) 0);
-        Util.arrayFillNonAtomic(w, W_PSK, (short) 32, (byte) 0);
-        return diff == 0;
-    }
-
-    /** Appends the MO MAC under the slot psk at W_PSK to mo[0..len]. Returns the new length. */
-    private short appendMac(short len) {
-        kit.hmac384Init(w, W_PSK, (short) 32);
-        kit.hmac384Update(CTX_MAC, (short) 0, (short) CTX_MAC.length);
-        kit.hmac384Update(simId, (short) 0, (short) 8);
-        kit.hmac384Update(mo, (short) 0, len);
-        kit.hmac384Final(w, W_TMP);
-        Util.arrayCopyNonAtomic(w, W_TMP, mo, len, MAC_LEN);
-        Util.arrayFillNonAtomic(w, W_TMP, (short) 48, (byte) 0);
-        Util.arrayFillNonAtomic(w, W_PSK, (short) 32, (byte) 0);
-        return (short) (len + MAC_LEN);
+        kit.hmac384Update(w, R_SID, (short) 4);
+        kit.hmac384Update(w, R_VER, (short) 1);
     }
 
     private void readRecord(short index) {
-        kit.tableKeystream(index, w, W_KS);
+        kit.tableKeystream(index, writes, (short) (index * 4), w, W_KS, KS_BLOCKS);
         short base = (short) (index * RECORD_LEN);
         for (short i = 0; i < RECORD_LEN; i++) w[(short) (W_REC + i)] = (byte) (table[(short) (base + i)] ^ w[(short) (W_KS + i)]);
+        Util.arrayFillNonAtomic(w, W_KS, (short) (W_KEY - W_KS), (byte) 0);
     }
 
-    /** Callers wrap this in a transaction when updating a live record. */
+    /** Always inside a transaction once the card is personalised: the write count and the record change together. */
     private void writeRecord(short index) {
-        kit.tableKeystream(index, w, W_KS);
-        short base = (short) (index * RECORD_LEN);
-        for (short i = 0; i < RECORD_LEN; i++) table[(short) (base + i)] = (byte) (w[(short) (W_REC + i)] ^ w[(short) (W_KS + i)]);
+        short c = (short) (index * 4), k = (short) (c + 3);
+        while (k >= c && ++writes[k] == 0) k--;                      // 32-bit count of writes to this record
+        kit.tableKeystream(index, writes, c, w, W_KS, KS_BLOCKS);
+        for (short i = 0; i < RECORD_LEN; i++) w[(short) (W_KS + i)] ^= w[(short) (W_REC + i)];
+        Util.arrayCopy(w, W_KS, table, (short) (index * RECORD_LEN), RECORD_LEN);
+        Util.arrayFillNonAtomic(w, W_KS, (short) (W_KEY - W_KS), (byte) 0);
     }
 
     /** Offset of catalog entry nameIdx (its name length byte), or -1. */
@@ -1179,7 +1260,7 @@ public class SecureOtpApplet extends Applet {
         short count = Util.getShort(catalog, (short) 0);
         if (nameIdx < 0 || nameIdx >= count) return -1;
         short p = 2;
-        for (short i = 0; i < nameIdx; i++) p = (short) ((short) (p + 17) + (short) (catalog[p] & 0xFF));
+        for (short i = 0; i < nameIdx; i++) p = (short) ((short) (p + 33) + (short) (catalog[p] & 0xFF));
         return p;
     }
 
@@ -1257,32 +1338,17 @@ public class SecureOtpApplet extends Applet {
         return HEADER_LEN;
     }
 
-    /** Sends mo[0..len] to the SecureOTP short code as SMS-SUBMIT TPDU(s), 8-bit data, concatenated if needed. */
+    /** Sends mo[0..len] (one SMS) to the SecureOTP short code as an SMS-SUBMIT TPDU, 8-bit data. */
     private void sendMo(short len) {
-        short addrLen = (short) (2 + (short) ((short) ((short) (shortCode[0] & 0xFF) + 1) / 2));
-        // build each TPDU in w (the SOP message is in mo)
-        if (len <= 140) {
-            short p = submitHead((byte) 0x01, addrLen, len);
-            p = Util.arrayCopyNonAtomic(mo, (short) 0, w, p, len);
-            ui.sendSms(w, (short) 0, p);
-        } else {
-            smsRef++;
-            short room = 134, total = (short) ((short) ((short) (len + room) - 1) / room);
-            for (short seq = 1; seq <= total; seq++) {
-                short from = (short) ((short) (seq - 1) * room);
-                short n = (short) (len - from);
-                if (n > room) n = room;
-                short p = submitHead((byte) 0x41, addrLen, (short) (n + 6));
-                w[p++] = 5; w[p++] = 0; w[p++] = 3; w[p++] = smsRef; w[p++] = (byte) total; w[p++] = (byte) seq;
-                p = Util.arrayCopyNonAtomic(mo, from, w, p, n);
-                ui.sendSms(w, (short) 0, p);
-            }
-        }
+        short p = submitHead((byte) 0x01, len);
+        p = Util.arrayCopyNonAtomic(mo, (short) 0, w, p, len);
+        ui.sendSms(w, (short) 0, p);
         Util.arrayFillNonAtomic(w, (short) 0, W_LEN, (byte) 0);
         Util.arrayFillNonAtomic(mo, (short) 0, (short) mo.length, (byte) 0);
     }
 
-    private short submitHead(byte first, short addrLen, short udl) {
+    private short submitHead(byte first, short udl) {
+        short addrLen = (short) (2 + (short) ((short) ((short) (shortCode[0] & 0xFF) + 1) / 2));
         short p = 0;
         w[p++] = first;                 // SMS-SUBMIT, UDHI if 0x40
         w[p++] = 0;                     // message reference (the handset sets it)

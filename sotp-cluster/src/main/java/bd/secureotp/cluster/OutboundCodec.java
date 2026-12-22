@@ -39,14 +39,14 @@ final class OutboundCodec {
     }
 
     static void writeEvent(Codec.Out out, Platform.Event e) {
-        out.str(e.type()).str(e.msisdn()).i64(e.serviceId()).i32(e.keyVersion()).bytes(e.simId()).bytes(e.signPub())
-                .bytes(e.boxPub()).bytes(e.tag()).i64(e.reference()).str(e.accountRef()).bytes(e.replaces())
-                .i64(e.coolingUntil()).bytes(e.slotKey());
+        out.str(e.type()).str(e.msisdn()).i64(e.serviceId()).i32(e.keyVersion()).bytes(e.simId()).bytes(e.simKeys())
+                .bytes(e.report()).bytes(e.proof()).i64(e.reference()).str(e.accountRef()).bytes(e.replaces())
+                .i64(e.coolingUntil());
         Platform.HandoverProof h = e.handover();
         out.bool(h != null);
         if (h != null) {
-            out.bytes(h.oldSimId()).i32(h.keyVersion()).i64(h.counter()).bytes(h.requestBody()).i32(h.decision())
-                    .bytes(h.signature()).bytes(h.newSimId()).bytes(h.newSignPub());
+            out.bytes(h.oldSimId()).i32(h.keyVersion()).i64(h.counter()).i32(h.decision())
+                    .bytes(h.signature()).bytes(h.newSimId()).bytes(h.newKeyHash());
         }
     }
 
@@ -54,16 +54,15 @@ final class OutboundCodec {
         String type = in.str(), msisdn = in.str();
         long sid = in.i64();
         int ver = in.i32();
-        byte[] simId = in.bytes(), signPub = in.bytes(), boxPub = in.bytes(), tag = in.bytes();
+        byte[] simId = in.bytes(), simKeys = in.bytes(), report = in.bytes(), proof = in.bytes();
         long ref = in.i64();
         String account = in.str();
         byte[] replaces = in.bytes();
         long cooling = in.i64();
-        byte[] slotKey = in.bytes();
         Platform.HandoverProof h = null;
         if (in.bool()) {
-            h = new Platform.HandoverProof(in.bytes(), in.i32(), in.i64(), in.bytes(), in.i32(), in.bytes(), in.bytes(), in.bytes());
+            h = new Platform.HandoverProof(in.bytes(), in.i32(), in.i64(), in.i32(), in.bytes(), in.bytes(), in.bytes());
         }
-        return new Platform.Event(type, msisdn, sid, ver, simId, signPub, boxPub, tag, ref, account, replaces, cooling, h, slotKey);
+        return new Platform.Event(type, msisdn, sid, ver, simId, simKeys, report, proof, ref, account, replaces, cooling, h);
     }
 }

@@ -20,10 +20,10 @@ import bd.secureotp.cluster.WebhookResolver;
 import bd.secureotp.cluster.raft.FileStorage;
 import bd.secureotp.cluster.raft.RaftConfig;
 import bd.secureotp.cluster.raft.TcpTransport;
+import bd.secureotp.issuer.CardIssuer;
 import bd.secureotp.mockbank.DemoBank;
-import bd.secureotp.platform.Hsm;
+import bd.secureotp.platform.PlatformKeys;
 import bd.secureotp.platform.SmppGateway;
-import bd.secureotp.platform.SoftHsm;
 import bd.secureotp.protocol.Sop;
 import bd.secureotp.smppsim.Handset;
 import bd.secureotp.smppsim.HandsetUser;
@@ -45,6 +45,8 @@ public final class ClusterLab implements AutoCloseable {
     public final Smsc smsc = new Smsc(SHORT_CODE);
     public final SmppSmscServer smscServer;
     public final ClusterClient platform;
+    /** The card vendor's system: not part of the platform. */
+    public final CardIssuer issuer;
     private final int smppPort;
     private final Path dataDir;
     private final byte[] labSeed = "SecureOTP lab cluster seed, never use in production!".getBytes(StandardCharsets.US_ASCII);
@@ -77,6 +79,7 @@ public final class ClusterLab implements AutoCloseable {
         for (String id : addresses.keySet()) startNode(id);
         platform = new ClusterClient(new TcpTransport(null, addresses, null), List.copyOf(addresses.keySet()), webhooks);
         awaitLeader();
+        issuer = new CardIssuer(platform.rootPublicKey());
     }
 
     private static int freePort() throws Exception {
@@ -87,13 +90,13 @@ public final class ClusterLab implements AutoCloseable {
 
     /** Starts (or restarts, from its log and snapshot on disk) a node. */
     public void startNode(String id) throws Exception {
-        Hsm hsm = SoftHsm.fromLabSeed(labSeed);              // same keys on every node, like one HSM cluster
+        PlatformKeys keys = PlatformKeys.fromLabSeed(labSeed);          // the same keys on every node, as with the key file
         SmppGateway sms = new SmppGateway("127.0.0.1", smppPort, "sotp", "labpass");
         ClusterConfig bootstrap = bootstraps.getOrDefault(id, founders);
         ClusterNode.Config cfg = ClusterNode.Config.of(id, bootstrap, SHORT_CODE).withRaft(raft);
         Map<String, InetSocketAddress> known = new LinkedHashMap<>(addresses);
         ClusterNode n = new ClusterNode(cfg, new TcpTransport(id, known, null), new FileStorage(dataDir.resolve(id), logKey),
-                hsm, sms, webhooks, clock);
+                keys, sms, webhooks, clock);
         gateways.put(id, sms);
         nodes.put(id, n.start());
     }
@@ -127,7 +130,7 @@ public final class ClusterLab implements AutoCloseable {
         }
     }
 
-    /** The HTTPS/JSON bank API (plain HTTP in the lab), served by one node. */
+    /** The HTTPS/JSON bank API (plain HTTP on loopback in the lab), served by one node. */
     public BankApiServer bankApi(String nodeId, Map<String, String> senderByKey) throws Exception {
         ClusterNode n = nodes.get(nodeId);
         BankApiServer s = new BankApiServer(n.localClient(webhooks), senderByKey, new InetSocketAddress("127.0.0.1", 0), null, n.metrics());
@@ -162,6 +165,7 @@ public final class ClusterLab implements AutoCloseable {
 
     public DemoBank addBank(String senderId, String name, long serviceId) {
         DemoBank b = new DemoBank(senderId, name, serviceId, clock);
+        issuer.trustBank(b.name, b.publicKey());
         b.join(platform);
         return b;
     }
@@ -169,7 +173,7 @@ public final class ClusterLab implements AutoCloseable {
     public LabNetwork.Subscriber addSubscriber(String msisdn, String iccid, HandsetUser user) {
         byte[] simId = Sop.simIdFromIccid(iccid);
         byte[][] cat = platform.signedCatalog();
-        SimCard card = new SimCard(simId, platform.personalisationPsk(simId), platform.rootPublicKey(), cat[0], cat[1], SHORT_CODE);
+        SimCard card = new SimCard(simId, issuer.personalise(cat[0], cat[1], platform.entrySignatures()), SHORT_CODE);
         Handset h = new Handset(msisdn, card, user);
         smsc.attach(h);
         platform.provisionSim(msisdn, simId);

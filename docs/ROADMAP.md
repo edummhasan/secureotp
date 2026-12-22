@@ -1,6 +1,6 @@
 # Roadmap
 
-What the Java code does today, and what is next, in order. Python reference = `reference-python/` (v0.6.0, protocol 2.1).
+What the Java code does today, and what is next, in order. Older entries describe the state at their date.
 
 ## Done (0.6.0, 9 December 2026)
 
@@ -82,7 +82,7 @@ What the Java code does today, and what is next, in order. Python reference = `r
   applet. `VirtualGsmTest` (setup, code, receipt; moving a bank to a second SIM) passes, also in CI.
 - **Found and fixed on the real MSC**: receipts as GSM 7-bit or UCS-2 (Latin-1 refused), destination TON/NPI,
   alphanumeric sender IDs (a failed one blocked the subscriber's SMS queue).
-- **Card probe** (`SotpProbe.cap`, `CardProbe`): algorithms, P-256 checked against BouncyCastle (#19), memory,
+- **Card probe** (`SotpClassic384Probe.cap`, `CardProbe`): algorithms, P-256 checked against BouncyCastle (#19), memory,
   timing; `CardBenchmark` for #18. `-Dsotp.card=pcsc` runs any journey on a real card.
 
 ## Done (16 December 2026): SIM Toolkit simulator (docs/STK_SIMULATOR.md)
@@ -101,21 +101,25 @@ What the Java code does today, and what is next, in order. Python reference = `r
   and unlock at a branch with passport and visa or work permit.
 - `BankPortal`, `PortalServer` (plain JDK), `PortalTest` (8 tests over HTTP), `PortalLabDemo`.
 
+## Done (22 December 2026): SecureOTP Classic-384 1.0
+
+- The first SIM-only design (0.5.1) with **P-384, AES-256 and SHA-384**, as an edition of its own ([PROTOCOL.md](PROTOCOL.md)). It keeps what
+  was approved since: moving between SIMs, SIM-swap cooling-off, wording per bank, route R8, the cluster and the field lab.
+- **No key hardware.** The key per SIM from an HSM (2.1) is gone, and so is `Pkcs11Hsm`.
+- The December red-team fixes that do not depend on post-quantum methods ([SECURITY.md](SECURITY.md) section 3).
+- A code takes 2 SMS, 3 with the bank's wording. `CardProbe` checks P-384. Not quantum-safe.
+
+Entries above this one describe older versions (P-256, HSM); they are history.
+
 ## Next, in order
 
-1. **Post-quantum follow-ups** (docs/SECURITY_PQ_AI.md section 3): hybrid ML-KEM TLS for the bank API, LMS for
-   the catalog root, fixed-length padding.
-2. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu
-   "Add a bank or service", the SMS keyword route, settings for alert style, screen time and code format,
-   Bangla screens (#20).
-3. **Tier 2a on real cards** (docs/LAB_SETUP.md): measure #18 (open a code in under 1 s) and #19 (P-256 point
-   multiplication) on 3 card models. If #19 fails, store the two public keys per slot (130 bytes).
-4. **Toolkit shell on a card**: build `ant cap` against the official `uicc.toolkit` exports, run tier 2b (it already
-   runs in the toolkit simulator).
-5. **Production hardening of the applet**: take the trust anchor and catalog from install parameters, remove the
-   lab personalisation APDU, use transient EC keys where the card offers them, a timer per code.
-6. **Platform as a service**: REST API for banks with mutual TLS, a database for the slot directory, webhooks over
-   HTTPS.
+1. **Real cards** (docs/LAB_SETUP.md, tier 2a): `CardProbe`, then `CardBenchmark`, on 3 card models with P-384 (#18, #19).
+2. **A SIM vendor** that confirms P-384 in writing, with `uicc.toolkit` export files.
+3. **Toolkit shell on a card**: build `ant cap` against the official exports, run tier 2b.
+4. **Outside review** of the applet and the protocol.
+5. **Port the rest of the Python journeys**: REGISTER_REQUEST from the SIM menu, the SMS keyword route, settings for alert
+   style, screen time and code format, Bangla screens (#20).
+6. **Personalisation** through the card issuer's secure channel (`CardIssuer` shows the checks it must make).
 7. **Tier 3** private network, after BTRC permission.
 
 ## Not settled on paper (gates)

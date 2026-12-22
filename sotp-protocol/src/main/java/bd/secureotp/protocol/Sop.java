@@ -1,28 +1,31 @@
 package bd.secureotp.protocol;
 
 import java.io.ByteArrayOutputStream;
-import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 
 /**
- * SecureOTP Protocol (SOP) 2.0 message formats (docs/PROTOCOL.md sections 4 and 5).
- * Mirrors reference-python/secureotp/sop.py for the 2.0 runtime; 1.x framing is not carried over.
+ * Message formats of SecureOTP Classic-384, protocol C384 1.0 (docs/PROTOCOL.md sections 4 and 5).
+ * The version byte is C3: a SIM of this edition drops every message of the 1.x, 2.x and post-quantum 3.x protocols, and
+ * their SIMs drop these.
  */
 public final class Sop {
     private Sop() {}
 
-    public static final int VERSION2 = 0x02;
+    /** The name of this edition, as people see it. */
+    public static final String EDITION = "SecureOTP Classic-384 1.0";
+
+    public static final int VERSION = 0xC3;
     public static final int DIR_MT = 0x00;
     public static final int HEADER_LEN = 11;
     public static final int ACTIVATE_EXT_LEN = 5;
-    public static final int EPH_LEN = 65;
+    public static final int TAG_LEN = 16;
 
-    // Message types (2.0). 04, 05, 0C, 0D, 11 withdrawn; 07, 0A reserved.
+    // Message types, as in 2.0. 04, 05, 0C, 0D, 11 withdrawn; 07, 0A reserved; 12, 13 belong to the post-quantum edition.
     public static final int ACTIVATE_SLOT = 0x01, SLOT_PROOF = 0x02, OTP_DELIVER = 0x03, FRAUD_REPORT = 0x06,
             REVOKE_SLOT = 0x08, UNLOCK = 0x09, REGISTER_REQUEST = 0x0B, HANDOVER_REQUEST = 0x0E,
             HANDOVER_RESPONSE = 0x0F, SLOT_STATUS = 0x10;
 
-    // SLOT_STATUS bodies
+    // SLOT_STATUS: status(1) || tag(16) of the bank. 1 to 3 with its confirmation, 4 to 6 with a notice tag
     public static final int ST_READY = 1, ST_COOLING = 2, ST_WAITING_OLD = 3, ST_BLOCKED = 4, ST_FAILED = 5, ST_MOVED = 6;
 
     /** Bank display policy byte. Bit 1 (biometric) is reserved since the app was dropped (v0.5.1). */
@@ -39,7 +42,7 @@ public final class Sop {
         }
 
         public byte[] encode() {
-            byte[] base = Hex.concat(new byte[] {VERSION2, (byte) type, (byte) slot}, Hex.u32(counter), Hex.u32(timestamp));
+            byte[] base = Hex.concat(new byte[] {(byte) VERSION, (byte) type, (byte) slot}, Hex.u32(counter), Hex.u32(timestamp));
             if (type == ACTIVATE_SLOT) return Hex.concat(base, Hex.u32(serviceId), new byte[] {(byte) keyVersion});
             return base;
         }
@@ -50,7 +53,7 @@ public final class Sop {
 
         public static Header decode(byte[] m) {
             if (m.length < HEADER_LEN) throw new IllegalArgumentException("short SOP message");
-            if ((m[0] & 0xFF) != VERSION2) throw new IllegalArgumentException("unsupported SOP version " + (m[0] & 0xFF));
+            if ((m[0] & 0xFF) != VERSION) throw new IllegalArgumentException("unsupported SOP version " + (m[0] & 0xFF));
             int type = m[1] & 0xFF;
             if (type == ACTIVATE_SLOT) {
                 return new Header(type, m[2] & 0xFF, Hex.readU32(m, 3), Hex.readU32(m, 7), Hex.readU32(m, 11), m[15] & 0xFF);
@@ -115,59 +118,50 @@ public final class Sop {
     }
 
     // ------------------------------------------------------------------ sealed MT (section 5)
-    /** Seal an MT message to a slot's public receiving key. Needs no secret of the recipient. */
-    public static byte[] boxSeal(byte[] boxPub, Header header, byte[] body, SotpCrypto.KeyPair eph) {
-        SotpCrypto.KeyPair e = eph != null ? eph : SotpCrypto.KeyPair.generate();
+    /** Which slot of which SIM a sealed message is for. Bound into its key. */
+    public record Address(byte[] simId, long serviceId, int keyVersion) {}
+
+    /**
+     * header(11) || eph_pub(97) || AES-256-CCM(body) || tag(16), with a P-384 key pair made for this one message.
+     * Only the bank seals: codes, PIN unlocks and questions about a move.
+     *
+     * @param bankKey SotpCrypto.bankKey of this slot
+     * @param boxPub  the SIM's K_box public key for this slot
+     */
+    public static byte[] seal(byte[] bankKey, byte[] boxPub, Address to, Header header, byte[] body) {
+        return seal(bankKey, boxPub, to, header, body, SotpCrypto.KeyPair.generate());
+    }
+
+    /** With a given one-time key: test vectors only. */
+    public static byte[] seal(byte[] bankKey, byte[] boxPub, Address to, Header header, byte[] body, SotpCrypto.KeyPair eph) {
         byte[] hdr = header.encode();
-        byte[] key = SotpCrypto.boxKey(SotpCrypto.ecdh(e.d(), boxPub), e.pub(), boxPub);
-        byte[] ct = SotpCrypto.ccmEncrypt(key, nonce(DIR_MT, header.slot(), header.counter(), header.type()), body,
-                Hex.concat(hdr, e.pub()));
-        return Hex.concat(hdr, e.pub(), ct);
+        byte[] k = SotpCrypto.messageKey(eph.ecdh(boxPub), bankKey, to.simId(), to.serviceId(), to.keyVersion(), hdr, eph.pub());
+        byte[] ct = SotpCrypto.ccmEncrypt(k, nonce(DIR_MT, header.slot(), header.counter(), header.type()), body, Hex.concat(hdr, eph.pub()));
+        return Hex.concat(hdr, eph.pub(), ct);
     }
 
-    /** Open a sealed MT message with the box scalar (used by tests; the SIM does this itself). Null = bad tag. */
-    public static byte[] boxOpen(BigInteger boxScalar, byte[] boxPub, byte[] message) {
+    /** Open a sealed message (tests; the SIM does this itself). Null = wrong key or altered. */
+    public static byte[] open(byte[] bankKey, SotpCrypto.KeyPair box, Address to, byte[] message) {
         Header h = Header.decode(message);
-        int off = h.length();
-        byte[] hdr = Hex.slice(message, 0, off);
-        byte[] eph = Hex.slice(message, off, off + EPH_LEN);
-        byte[] key = SotpCrypto.boxKey(SotpCrypto.ecdh(boxScalar, eph), eph, boxPub);
-        return SotpCrypto.ccmDecrypt(key, nonce(DIR_MT, h.slot(), h.counter(), h.type()),
-                Hex.slice(message, off + EPH_LEN, message.length), Hex.concat(hdr, eph));
+        int off = h.length(), at = off + SotpCrypto.PUB_LEN;
+        if (message.length < at + TAG_LEN) return null;
+        byte[] hdr = Hex.slice(message, 0, off), eph = Hex.slice(message, off, at);
+        if (!SotpCrypto.isPublicKey(eph)) return null;
+        byte[] k = SotpCrypto.messageKey(box.ecdh(eph), bankKey, to.simId(), to.serviceId(), to.keyVersion(), hdr, eph);
+        return SotpCrypto.ccmDecrypt(k, nonce(DIR_MT, h.slot(), h.counter(), h.type()), Hex.slice(message, at, message.length), Hex.concat(hdr, eph));
     }
 
-    /** Hybrid seal (2.1): AES-256-CCM under a key that needs ECDH with box_pub AND the slot's pre-shared key. */
-    public static byte[] boxSeal(byte[] boxPub, byte[] slotPsk, Header header, byte[] body, SotpCrypto.KeyPair eph) {
-        SotpCrypto.KeyPair e = eph != null ? eph : SotpCrypto.KeyPair.generate();
-        byte[] hdr = header.encode();
-        byte[] key = SotpCrypto.boxKey3(SotpCrypto.ecdh(e.d(), boxPub), slotPsk, e.pub(), boxPub);
-        byte[] ct = SotpCrypto.ccmEncrypt(key, nonce(DIR_MT, header.slot(), header.counter(), header.type()), body,
-                Hex.concat(hdr, e.pub()));
-        return Hex.concat(hdr, e.pub(), ct);
-    }
-
-    /** Open a hybrid-sealed message (tests; the SIM does this itself). Null = bad tag. */
-    public static byte[] boxOpen(BigInteger boxScalar, byte[] boxPub, byte[] slotPsk, byte[] message) {
-        Header h = Header.decode(message);
-        int off = h.length();
-        byte[] hdr = Hex.slice(message, 0, off);
-        byte[] eph = Hex.slice(message, off, off + EPH_LEN);
-        byte[] key = SotpCrypto.boxKey3(SotpCrypto.ecdh(boxScalar, eph), slotPsk, eph, boxPub);
-        return SotpCrypto.ccmDecrypt(key, nonce(DIR_MT, h.slot(), h.counter(), h.type()),
-                Hex.slice(message, off + EPH_LEN, message.length), Hex.concat(hdr, eph));
-    }
-
-    /** A plain or MO message with its 16-byte MAC under the slot's pre-shared key appended (2.1). */
-    public static byte[] withMac(byte[] slotPsk, byte[] simId, byte[] message) {
-        return Hex.concat(message, SotpCrypto.mac(slotPsk, simId, message));
-    }
-
-    /** Strips and checks the MAC; null if it does not verify. */
-    public static byte[] checkMac(byte[] slotPsk, byte[] simId, byte[] messageWithMac) {
-        if (messageWithMac.length < 16) return null;
-        byte[] m = Hex.slice(messageWithMac, 0, messageWithMac.length - 16);
-        byte[] tag = Hex.slice(messageWithMac, messageWithMac.length - 16, messageWithMac.length);
-        return java.security.MessageDigest.isEqual(tag, SotpCrypto.mac(slotPsk, simId, m)) ? m : null;
+    /**
+     * Plaintext of OTP_DELIVER: the code body padded to 45 bytes, plus the bank's wording padded to 162 when there is
+     * one. Two sizes only, so the length of a message says nothing about the amount, the payee or the text.
+     */
+    public static byte[] otpPlaintext(OtpBody otp, String wording) {
+        byte[] out = java.util.Arrays.copyOf(otp.encode(), OTP_BODY_LEN + (wording == null ? 0 : OTP_WORDING_LEN));
+        if (wording != null) {
+            byte[] w = encodeWording(wording);
+            System.arraycopy(w, 0, out, OTP_BODY_LEN, w.length);
+        }
+        return out;
     }
 
     public static byte[] plain(Header header, byte[] body) {
@@ -178,35 +172,38 @@ public final class Sop {
         return Hex.slice(message, Header.decode(message).length(), message.length);
     }
 
-    // ------------------------------------------------------------------ signed inputs
+    // ------------------------------------------------------------------ setup (section 4)
+    /** What the bank signs for the SIM: this service, in this slot, under this name, on this SIM. */
     public static byte[] activationSigningMessage(byte[] simId, long sid, int ver, int nameIdx, int slot, String hint, int policy) {
-        return Hex.concat(SotpCrypto.CTX_ACTIVATE2, simId, Hex.u32(sid), new byte[] {(byte) ver}, Hex.u16(nameIdx),
+        return Hex.concat(SotpCrypto.CTX_ACTIVATE, simId, Hex.u32(sid), new byte[] {(byte) ver}, Hex.u16(nameIdx),
                 new byte[] {(byte) slot}, encodeHint(hint), new byte[] {(byte) policy});
     }
 
-    public static byte[] activateBody(int nameIdx, byte[] instPub, byte[] instSig, String hint, int policy) {
-        return Hex.concat(Hex.u16(nameIdx), instPub, instSig, encodeHint(hint), new byte[] {(byte) policy});
+    /** ACTIVATE_SLOT body: name_idx(2) || institution_pub(97) || institution_sig(96) || hint(4) || policy(1). */
+    public static byte[] activateBody(int nameIdx, byte[] institutionPub, byte[] signature, String hint, int policy) {
+        return Hex.concat(Hex.u16(nameIdx), institutionPub, signature, encodeHint(hint), new byte[] {(byte) policy});
     }
 
-    public static byte[] slotProofMessage(byte[] simId, long sid, int ver, byte[] signPub, byte[] boxPub) {
-        return Hex.concat(SotpCrypto.CTX_SLOT_PROOF2, simId, Hex.u32(sid), new byte[] {(byte) ver}, signPub, boxPub);
-    }
+    /** Lengths of the messages with a fixed length. */
+    public static final int ACTIVATE_LEN = HEADER_LEN + ACTIVATE_EXT_LEN + 2 + SotpCrypto.PUB_LEN + SotpCrypto.SIG_LEN + 5,
+            SLOT_PROOF_LEN = HEADER_LEN + SotpCrypto.SIM_KEYS_LEN + 32, FRAUD_REPORT_LEN = HEADER_LEN + 5 + SotpCrypto.SIG_LEN,
+            HANDOVER_RESPONSE_LEN = HEADER_LEN + 1 + SotpCrypto.SIG_LEN;
 
-    public static byte[] unlockSigningMessage(byte[] simId, int slot, long counter) {
-        return Hex.concat(SotpCrypto.CTX_UNLOCK2, simId, new byte[] {(byte) slot}, Hex.u32(counter));
-    }
-
-    public static byte[] moSigningMessage(byte[] simId, long sid, int ver, byte[] header, byte[] body) {
-        return Hex.concat(SotpCrypto.CTX_MO2, simId, Hex.u32(sid), new byte[] {(byte) ver}, header, body);
+    /** SLOT_STATUS body, and the REVOKE_SLOT body with status REVOKE_SLOT: the status and the bank's tag for it. */
+    public static byte[] statusBody(int status, byte[] tag) {
+        return Hex.concat(new byte[] {(byte) status}, tag);
     }
 
     // ------------------------------------------------------------------ bank's own wording (chosen per bank)
     /** Placeholders in a bank's wording; the SIM fills them in. Written {code}, {amount}, {payee} by the bank. */
     public static final int PH_CODE = 1, PH_AMOUNT = 2, PH_PAYEE = 3;
     public static final int WORDING_MAX_ASCII = 160, WORDING_MAX_UCS2 = 70;
-    /** Largest sealed OTP_DELIVER: built-in wording (one SMS) and with the bank's own signed wording (3 SMS). */
-    public static final int OTP_MAX_BUILT_IN = HEADER_LEN + EPH_LEN + 42 + 8,
-            OTP_MAX_BANK_WORDING = OTP_MAX_BUILT_IN + 2 + WORDING_MAX_ASCII + 64;
+    public static final int OTP_BODY_LEN = 45, OTP_WORDING_LEN = 2 + WORDING_MAX_ASCII;
+    /** What sealing adds to a body. */
+    public static final int SEAL_LEN = HEADER_LEN + SotpCrypto.PUB_LEN + TAG_LEN;
+    /** Sealed OTP_DELIVER: built-in wording (two SMS) and with the bank's own wording (three SMS). */
+    public static final int OTP_LEN_BUILT_IN = SEAL_LEN + OTP_BODY_LEN,
+            OTP_LEN_BANK_WORDING = OTP_LEN_BUILT_IN + OTP_WORDING_LEN;
 
     /**
      * A bank's wording for the code screen: enc(1) len(1) text. Up to 160 characters (ASCII) or 70 (Bangla, UCS2),
@@ -224,11 +221,6 @@ public final class Sop {
         return Hex.concat(new byte[] {(byte) (ascii ? ENC_ASCII : ENC_UCS2), (byte) raw.length}, raw);
     }
 
-    /** What the bank signs: "SOTP-WORDING" || sim_id || sid || ver || header(11) || body (OTP body || wording). */
-    public static byte[] wordingSigningMessage(byte[] simId, long sid, int ver, byte[] header, byte[] bodyAndWording) {
-        return Hex.concat(SotpCrypto.CTX_WORDING, simId, Hex.u32(sid), new byte[] {(byte) ver}, header, bodyAndWording);
-    }
-
     /** The code screen as the SIM shows it for the bank's wording (tests and the bank's preview). */
     public static String renderWording(String bankName, String template, String code, String amountText, String payee) {
         String c = code.length() == 6 || code.length() == 8 ? code.substring(0, code.length() / 2) + " " + code.substring(code.length() / 2) : code;
@@ -239,15 +231,12 @@ public final class Sop {
     public static final int EP_SIM = 0x01;
     public static final int DECISION_APPROVE = 1, DECISION_NOT_ME = 3;
 
-    /** HANDOVER_REQUEST body: new_kind(1) || new_endpoint_id(8) || H16(new sign_pub)(16) || text. */
-    public static byte[] handoverRequestBody(byte[] newEndpointId, byte[] newSignPub, String label) {
-        return Hex.concat(new byte[] {EP_SIM}, newEndpointId, SotpCrypto.h16(newSignPub), encodeText(label));
-    }
+    /** Sealed UNLOCK, and sealed HANDOVER_REQUEST with a label of 0 to 24 bytes. */
+    public static final int UNLOCK_LEN = SEAL_LEN + 1, HANDOVER_REQUEST_MIN = SEAL_LEN + 27, HANDOVER_REQUEST_MAX = HANDOVER_REQUEST_MIN + 24;
 
-    /** What the OLD SIM signs: "SOTP-HANDOVER" || old_endpoint_id || sid || ver || counter || body[0..25] || decision. */
-    public static byte[] handoverSigningMessage(byte[] oldEndpointId, long sid, int ver, long counter, byte[] requestBody, int decision) {
-        return Hex.concat(SotpCrypto.CTX_HANDOVER, oldEndpointId, Hex.u32(sid), new byte[] {(byte) ver}, Hex.u32(counter),
-                Hex.slice(requestBody, 0, 25), new byte[] {(byte) decision});
+    /** HANDOVER_REQUEST body, sealed by the bank for the old SIM: new_kind(1) || new_endpoint_id(8) || slot key hash of the new SIM(16) || text. */
+    public static byte[] handoverRequestBody(byte[] newEndpointId, byte[] newKeyHash, String label) {
+        return Hex.concat(new byte[] {EP_SIM}, newEndpointId, newKeyHash, encodeText(label));
     }
 
     /** sim_id = first 8 bytes of SHA-256(ICCID) in the reference. */
@@ -256,17 +245,43 @@ public final class Sop {
     }
 
     // ------------------------------------------------------------------ catalog (section 3)
-    public record CatalogEntry(String name, byte[] instKeyHash) {}
+    public record CatalogEntry(String name, byte[] keyHash) {
+        /** name_len(1) || name || SHA-384(institution_pub)[0..32], as in the catalog. */
+        public byte[] encode() {
+            byte[] n = name.getBytes(StandardCharsets.UTF_8);
+            if (n.length == 0 || n.length > MAX_NAME) throw new IllegalArgumentException("a bank's name has 1 to " + MAX_NAME + " bytes");
+            return Hex.concat(new byte[] {(byte) n.length}, n, keyHash);
+        }
+    }
+
+    /** Longest bank name in bytes. */
+    public static final int MAX_NAME = 40;
+
+    /** What a bank signs to vouch for its own entry: name and key. */
+    public static byte[] entrySigningMessage(String name, byte[] institutionPub) {
+        return entrySigningMessage(new CatalogEntry(name, SotpCrypto.bankKeyHash(institutionPub)));
+    }
+
+    public static byte[] entrySigningMessage(CatalogEntry entry) {
+        return Hex.concat(SotpCrypto.CTX_ENTRY, entry.encode());
+    }
+
+    public static java.util.List<CatalogEntry> decodeCatalog(byte[] catalog) {
+        java.util.List<CatalogEntry> out = new java.util.ArrayList<>();
+        int p = 2;
+        for (int n = Hex.readU16(catalog, 0); n > 0; n--) {
+            int len = catalog[p] & 0xFF;
+            out.add(new CatalogEntry(new String(catalog, p + 1, len, StandardCharsets.UTF_8), Hex.slice(catalog, p + 1 + len, p + 33 + len)));
+            p += 33 + len;
+        }
+        if (p != catalog.length) throw new IllegalArgumentException("not a catalog");
+        return out;
+    }
 
     public static byte[] encodeCatalog(java.util.List<CatalogEntry> entries) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.writeBytes(Hex.u16(entries.size()));
-        for (CatalogEntry e : entries) {
-            byte[] n = e.name().getBytes(StandardCharsets.UTF_8);
-            out.write(n.length);
-            out.writeBytes(n);
-            out.writeBytes(e.instKeyHash());
-        }
+        for (CatalogEntry e : entries) out.writeBytes(e.encode());
         return out.toByteArray();
     }
 

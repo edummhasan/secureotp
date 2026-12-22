@@ -60,28 +60,33 @@ bank and the SIM says "The setup code did not match. Nothing was added."
 - **Turn off downgrades.** A thief with the customer's online login could turn SecureOTP off and push the account
   back to the bank's own method. The SMS notice to the registered number is SecureOTP's part; the bank should
   apply its own limits to accounts that have just turned SecureOTP off.
-- Lab only: plain HTTP on localhost and a stand-in sign-in. A real bank serves this behind its own TLS and login.
+- **Sign-in**: account, password (kept as Argon2id) and a 6-digit code from an authenticator app (each works once). Five failures lock the
+  account for 15 minutes, and the answer never says what was wrong. Turning on or off and reporting a lost phone need a code
+  not older than 5 minutes. A code can still be typed into a false page; passkeys would close that and are the bank's next step.
+- The page runs over HTTPS when the server gets a certificate. Without one it starts only on the same machine (lab).
 
 ## Code and tests
 
 - `sotp-mockbank`: `BankPortal` (the control panel), `PortalServer` (plain-JDK web app and JSON API; the same API
   serves the bank's phone app), page in `src/main/resources/portal/`. `DemoBank` gained `IdDocument`,
   `InPersonCheck`, `status`, `turnOff`, code length and expiry.
-- `sotp-tests`: `PortalTest` (8 tests over real HTTP against the applet in jCardSim): turn on without USSD, no key
+- `sotp-tests`: `PortalTest` (11 tests over real HTTP against the applet in jCardSim): turn on without USSD, no key
   or PIN in any answer, expired code refused, turn off removes the bank from the SIM, SIM swap set up from the web
   with cooling-off, NID checks refused for passport holders, sessions required and expiring, page has no
-  third-party code.
-- `PortalLabDemo` (Run As > Java Application), then open http://127.0.0.1:8088 and press "Turn on SecureOTP". The
+  third-party code, lock-out, one-time codes and a fresh code for changes.
+- `PortalLabDemo` (Run As > Java Application) prints the lab password and the current codes. Open http://127.0.0.1:8088, sign in and press "Turn on SecureOTP". The
   SIM screens print in the console.
 
 ## API
 
 ```
-POST /api/session                 {"account":"..."}  lab sign-in, returns {"token":"..."}
+POST /api/session                 {"account","password","code"}  returns {"token":"..."}
+POST /api/session/confirm         {"code"}  a fresh code, before a change
+DELETE /api/session               sign out
 GET  /api/secureotp               {"status","number","message","inPersonHelp"}
 POST /api/secureotp/turn-on       {"code":"8193 1015","expiresAt","accountHint","number","instructions"}
 POST /api/secureotp/turn-off      status
 POST /api/secureotp/report-lost   status
 ```
-All but sign-in need `Authorization: Bearer <token>`. 401 when not signed in, 409 when the action does not fit the
+All but sign-in need `Authorization: Bearer <token>`. 401 when not signed in, 403 with `codeNeeded` when a change needs a fresh code, 409 when the action does not fit the
 state (already on, move waiting). Every answer is `Cache-Control: no-store`.

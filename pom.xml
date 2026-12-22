@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  SecureOTP (protocol 2.0: keys on the SIM only, OTP only, one PIN, codes wiped after 5 or 10 minutes).
+  SecureOTP Classic-384 1.0: the SIM-only system of v0.5.1 (keys made on the SIM, one PIN, codes wiped after 5 or 10
+  minutes) with P-384 and AES-256. A separate edition: not the post-quantum version, and not safe against quantum computers.
   Multi-module Maven build. Import into Eclipse with File > Import > Maven > Existing Maven Projects.
   Build and test everything:  mvn verify
 -->
@@ -11,9 +12,9 @@
 
   <groupId>bd.secureotp</groupId>
   <artifactId>secureotp-parent</artifactId>
-  <version>0.6.0-SNAPSHOT</version>
+  <version>1.0.0-classic384</version>
   <packaging>pom</packaging>
-  <name>SecureOTP</name>
+  <name>SecureOTP Classic-384</name>
 
   <modules>
     <module>sotp-protocol</module>
@@ -29,10 +30,10 @@
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>17</maven.compiler.release>
-    <bouncycastle.version>1.80</bouncycastle.version>
+    <bouncycastle.version>1.87</bouncycastle.version>
     <jcardsim.version>3.0.5.11</jcardsim.version>
-    <jsmpp.version>3.0.0</jsmpp.version>
-    <jackson.version>2.18.2</jackson.version>
+    <jsmpp.version>3.0.2</jsmpp.version>
+    <jackson.version>2.18.13</jackson.version>
     <junit.version>5.11.4</junit.version>
     <slf4j.version>1.7.36</slf4j.version>
   </properties>
@@ -77,6 +78,11 @@
       <dependency>
         <groupId>org.bouncycastle</groupId>
         <artifactId>bcprov-jdk18on</artifactId>
+        <version>${bouncycastle.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bctls-jdk18on</artifactId>
         <version>${bouncycastle.version}</version>
       </dependency>
       <dependency>

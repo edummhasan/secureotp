@@ -19,19 +19,20 @@ import javax.net.ssl.SSLContext;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 
 import bd.secureotp.platform.Platform;
 import bd.secureotp.platform.PlatformApi;
-import bd.secureotp.protocol.Sop;
+import bd.secureotp.protocol.Hex;
+import bd.secureotp.protocol.SotpCrypto;
 
 /**
  * The platform's bank API over HTTPS and JSON, for banks whose systems are not in Java. JDK built-in server only.
  *
  * <p>Each bank authenticates with its own API key ({@code Authorization: Bearer <key>}); the key decides which bank
  * the call is for, so a bank can never act for another (the platform also checks that the service belongs to it).
- * Byte fields are base64. Retries are safe: send an {@code Idempotency-Key} header and a repeat gets the first answer.
+ * Byte fields are base64. Retries are safe: send an {@code Idempotency-Key} header and a repeat gets the first answer
+ * (the same key with a different request is refused with 422). TLS is 1.3 with P-384 and AES-256 ({@link Tls384}); plain HTTP is for loopback and the lab.
  * Errors: 400 bad request, 401 no or wrong key, 403 not your service, 409 wrong state, 503 cluster unavailable.
  *
  * <pre>
@@ -39,18 +40,17 @@ import bd.secureotp.protocol.Sop;
  * GET  /v1/registrations/{id}                                                        -> {simId}
  * POST /v1/registrations/{id}/activation-message {hint, policy}                     -> {message}
  * POST /v1/registrations/{id}/confirm        {signature, hint, policy}
- * POST /v1/slots/confirm                     {serviceId, simId | msisdn}             -> {state}
- * POST /v1/slots/reject                      {serviceId, simId | msisdn}
- * POST /v1/slots/endpoint-change             {serviceId, simId}
- * POST /v1/slots/revoke                      {serviceId, msisdn}
+ * POST /v1/slots/confirm                     {serviceId, simId | msisdn, confirmTag} -> {state}
+ * POST /v1/slots/reject                      {serviceId, simId | msisdn, tag}
+ * POST /v1/handover/prepare                  {serviceId, simId}                      -> {ticketId, header, keyHash}
+ * POST /v1/slots/endpoint-change             {serviceId, simId, movedTag?}
+ * POST /v1/slots/revoke                      {serviceId, msisdn, tag}
  * GET  /v1/slots/state?serviceId=..&msisdn=.. (or &simId=..)                          -> {state}
- * POST /v1/otp/prepare                       {serviceId, msisdn}                     -> {ticketId, header, boxPub}
- * POST /v1/otp/deliver                       {ticketId, message}       (end-to-end: the bank sealed it)
- * POST /v1/otp/seal                          {ticketId, body}          (bank wording, platform seals)
- * POST /v1/otp/send                          {serviceId, msisdn, otp, ttlSeconds, amountPoisha, payee, reference}
- * POST /v1/unlock/prepare                    {serviceId, msisdn}                     -> {counter, message}
- * POST /v1/unlock/send                       {serviceId, msisdn, counter, signature}
- * POST /v1/inbox                             {from, msisdn, text}
+ * POST /v1/otp/prepare                       {serviceId, msisdn}                     -> {ticketId, header, keyHash}
+ * POST /v1/otp/deliver                       {ticketId, message}       (sealed by the bank; for codes, unlocks and moves)
+ * POST /v1/unlock/prepare                    {serviceId, msisdn}                     -> {ticketId, header, keyHash}
+ * POST /v1/inbox                             {msisdn, text}
+ * PUT  /v1/keys                              {publicKey, entrySignature}     (a new setup key, signed by the bank)
  * GET  /v1/wording  -> {mode};  PUT /v1/wording {mode}   (BUILT_IN or BANK_WORDING)
  * </pre>
  */
@@ -58,14 +58,23 @@ public final class BankApiServer implements AutoCloseable {
     private static final int MAX_BODY = 64 * 1024;
     private static final int IDEMPOTENCY_ENTRIES = 50_000;
 
+    static {
+        // A client that sends its request one byte at a time must not hold a thread for ever (JDK server limits, seconds).
+        if (System.getProperty("sun.net.httpserver.maxReqTime") == null) System.setProperty("sun.net.httpserver.maxReqTime", "20");
+        if (System.getProperty("sun.net.httpserver.maxRspTime") == null) System.setProperty("sun.net.httpserver.maxRspTime", "60");
+    }
+
     private record Response(int status, String body) {}
+
+    /** The first request with an idempotency key: what it asked, and its answer. */
+    private record First(String request, CompletableFuture<Response> answer) {}
 
     private final HttpServer http;
     private final PlatformApi platform;
     private final Map<String, String> senderByKey;
     private final Metrics metrics;
     private final ThreadPoolExecutor workers;
-    private final Map<String, CompletableFuture<Response>> idempotent = new ConcurrentHashMap<>();
+    private final Map<String, First> idempotent = new ConcurrentHashMap<>();
     private final java.util.Deque<String> idempotentOrder = new java.util.concurrent.ConcurrentLinkedDeque<>();
 
     /**
@@ -76,12 +85,13 @@ public final class BankApiServer implements AutoCloseable {
      */
     public BankApiServer(PlatformApi platform, Map<String, String> senderByKey, InetSocketAddress at, SSLContext tls,
                          Metrics metrics) throws IOException {
+        if (tls == null) PlainText.require(at, "the bank API");
         this.platform = platform;
         this.senderByKey = Map.copyOf(senderByKey);
         this.metrics = metrics;
         if (tls != null) {
             HttpsServer s = HttpsServer.create(at, 0);
-            s.setHttpsConfigurator(new HttpsConfigurator(tls));
+            s.setHttpsConfigurator(Tls384.server(tls));
             http = s;
         } else {
             http = HttpServer.create(at, 0);
@@ -123,7 +133,7 @@ public final class BankApiServer implements AutoCloseable {
                     endpoint = ex.getRequestMethod() + " " + template(ex.getRequestURI().getPath());
                     String body = readBody(ex);
                     String key = ex.getRequestHeaders().getFirst("Idempotency-Key");
-                    r = key == null ? route(ex, sender, body) : once(sender + "\u0000" + key, () -> route(ex, sender, body));
+                    r = key == null ? route(ex, sender, body) : once(sender + "\u0000" + key, endpoint(ex) + "\u0000" + Hex.encode(SotpCrypto.sha384(body.getBytes(StandardCharsets.UTF_8))), () -> route(ex, sender, body));
                 }
             }
         } catch (IllegalArgumentException e) {
@@ -144,10 +154,17 @@ public final class BankApiServer implements AutoCloseable {
     }
 
     /** Runs the call once per idempotency key; concurrent repeats wait for the first and get its answer. */
-    private Response once(String key, java.util.function.Supplier<Response> call) {
+    private static String endpoint(HttpExchange ex) {
+        return ex.getRequestMethod() + " " + ex.getRequestURI();
+    }
+
+    private Response once(String key, String request, java.util.function.Supplier<Response> call) {
         CompletableFuture<Response> mine = new CompletableFuture<>();
-        CompletableFuture<Response> earlier = idempotent.putIfAbsent(key, mine);
-        if (earlier != null) return earlier.join();
+        First earlier = idempotent.putIfAbsent(key, new First(request, mine));
+        if (earlier != null) {
+            if (!earlier.request().equals(request)) return new Response(422, err("this Idempotency-Key was used for a different request"));
+            return earlier.answer().join();
+        }
         Response r;
         try {
             r = call.get();
@@ -206,9 +223,9 @@ public final class BankApiServer implements AutoCloseable {
                 long id = Long.parseLong(p[3]);
                 String tail = p.length > 4 ? p[4] : "";
                 if (method.equals("GET") && tail.isEmpty()) {
-                    out.put("simId", b64(platform.registrationSim(id)));
+                    out.put("simId", b64(platform.registrationSim(sender, id)));
                 } else if (method.equals("POST") && tail.equals("activation-message")) {
-                    out.put("message", b64(platform.activationToSign(id, str(in, "hint"), (int) lng(in, "policy"))));
+                    out.put("message", b64(platform.activationToSign(sender, id, str(in, "hint"), (int) lng(in, "policy"))));
                 } else if (method.equals("POST") && tail.equals("confirm")) {
                     platform.institutionConfirm(sender, id, bytes(in, "signature"), str(in, "hint"), (int) lng(in, "policy"));
                 } else {
@@ -216,43 +233,34 @@ public final class BankApiServer implements AutoCloseable {
                 }
             } else if (method.equals("POST") && path.equals("/v1/slots/confirm")) {
                 long sid = lng(in, "serviceId");
-                Platform.SlotState s = in.containsKey("simId") ? platform.confirmSlot(sender, bytes(in, "simId"), sid)
-                        : platform.confirmSlot(sender, str(in, "msisdn"), sid);
+                Platform.SlotState s = in.containsKey("simId") ? platform.confirmSlot(sender, bytes(in, "simId"), sid, bytes(in, "confirmTag"))
+                        : platform.confirmSlot(sender, str(in, "msisdn"), sid, bytes(in, "confirmTag"));
                 out.put("state", s.name());
             } else if (method.equals("POST") && path.equals("/v1/slots/reject")) {
                 long sid = lng(in, "serviceId");
-                if (in.containsKey("simId")) platform.rejectSlot(sender, bytes(in, "simId"), sid);
-                else platform.rejectSlot(sender, str(in, "msisdn"), sid);
+                if (in.containsKey("simId")) platform.rejectSlot(sender, bytes(in, "simId"), sid, bytes(in, "tag"));
+                else platform.rejectSlot(sender, str(in, "msisdn"), sid, bytes(in, "tag"));
             } else if (method.equals("POST") && path.equals("/v1/slots/endpoint-change")) {
-                platform.confirmEndpointChange(sender, bytes(in, "simId"), lng(in, "serviceId"));
+                platform.confirmEndpointChange(sender, bytes(in, "simId"), lng(in, "serviceId"), in.containsKey("movedTag") ? bytes(in, "movedTag") : null);
+            } else if (method.equals("POST") && path.equals("/v1/handover/prepare")) {
+                ticket(out, platform.prepareHandover(sender, bytes(in, "simId"), lng(in, "serviceId")));
             } else if (method.equals("POST") && path.equals("/v1/slots/revoke")) {
-                platform.revoke(sender, str(in, "msisdn"), lng(in, "serviceId"));
+                platform.revoke(sender, str(in, "msisdn"), lng(in, "serviceId"), bytes(in, "tag"));
             } else if (method.equals("GET") && path.equals("/v1/slots/state")) {
                 Map<String, String> q = query(ex.getRequestURI().getRawQuery());
                 long sid = Long.parseLong(need(q, "serviceId"));
+                if (!platform.ownsService(sender, sid)) throw new SecurityException("service " + sid + " is not yours");
                 Platform.SlotState s = q.containsKey("simId") ? platform.slotState(Base64.getDecoder().decode(q.get("simId")), sid)
                         : platform.slotState(need(q, "msisdn"), sid);
                 out.put("state", s == null ? null : s.name());
             } else if (method.equals("POST") && path.equals("/v1/otp/prepare")) {
-                Platform.Ticket t = platform.prepareOtp(sender, str(in, "msisdn"), lng(in, "serviceId"));
-                out.put("ticketId", t.id());
-                out.put("header", b64(t.header()));
-                out.put("boxPub", b64(t.boxPub()));
+                ticket(out, platform.prepareOtp(sender, str(in, "msisdn"), lng(in, "serviceId")));
             } else if (method.equals("POST") && path.equals("/v1/otp/deliver")) {
                 platform.deliverPrepared(sender, lng(in, "ticketId"), bytes(in, "message"));
-            } else if (method.equals("POST") && path.equals("/v1/otp/seal")) {
-                platform.sealPrepared(sender, lng(in, "ticketId"), bytes(in, "body"));
-            } else if (method.equals("POST") && path.equals("/v1/otp/send")) {
-                platform.sendOtp(sender, str(in, "msisdn"), lng(in, "serviceId"), new Sop.OtpBody(str(in, "otp"),
-                        (int) lng(in, "ttlSeconds"), lng(in, "amountPoisha"), str(in, "payee"), lng(in, "reference")));
             } else if (method.equals("POST") && path.equals("/v1/unlock/prepare")) {
-                Object[] u = platform.unlockToSign(sender, str(in, "msisdn"), lng(in, "serviceId"));
-                out.put("counter", u[0]);
-                out.put("message", b64((byte[]) u[1]));
-            } else if (method.equals("POST") && path.equals("/v1/unlock/send")) {
-                platform.sendUnlock(sender, str(in, "msisdn"), lng(in, "serviceId"), lng(in, "counter"), bytes(in, "signature"));
+                ticket(out, platform.prepareUnlock(sender, str(in, "msisdn"), lng(in, "serviceId")));
             } else if (method.equals("POST") && path.equals("/v1/inbox")) {
-                platform.sendInboxText(str(in, "from"), str(in, "msisdn"), str(in, "text"));
+                platform.sendInboxText(sender, str(in, "msisdn"), str(in, "text"));
             } else if (path.equals("/v1/wording") && method.equals("GET")) {
                 out.put("mode", platform.wordingMode(sender).name());
             } else if (path.equals("/v1/wording") && method.equals("PUT")) {
@@ -270,6 +278,12 @@ public final class BankApiServer implements AutoCloseable {
         } catch (IllegalStateException e) {
             return new Response(409, err(e.getMessage()));
         }
+    }
+
+    private static void ticket(Map<String, Object> out, Platform.Ticket t) {
+        out.put("ticketId", t.id());
+        out.put("header", b64(t.header()));
+        out.put("keyHash", b64(t.keyHash()));
     }
 
     private static Response notFound() {

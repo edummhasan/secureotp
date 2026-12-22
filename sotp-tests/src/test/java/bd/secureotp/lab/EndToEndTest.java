@@ -111,19 +111,19 @@ class EndToEndTest {
 
     @Test
     void bankRejectsKeysSwappedByThePlatform() {
-        // The SIM's proof binds both public keys and needs the setup code: swapped keys fail the bank's check.
-        SotpCrypto.KeyPair sign = SotpCrypto.KeyPair.generate(), box = SotpCrypto.KeyPair.generate();
+        // The SIM's proof covers both of its public keys and needs the setup code: anything swapped on the way fails the bank's check.
         byte[] simId = Sop.simIdFromIccid("8988011234567890123");
-        byte[] psk = SotpCrypto.slotPsk(new byte[32], 1001, 1);
-        byte[] k = SotpCrypto.slotProofKey3(SotpCrypto.ecdh(box.d(), bank.publicKey()), psk, "123456");
-        byte[] tag = SotpCrypto.proof3(k, Sop.slotProofMessage(simId, 1001, 1, sign.pub(), box.pub()));
-        assertTrue(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123456", psk));
-        byte[] attackerBox = SotpCrypto.KeyPair.generate().pub();
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), attackerBox, tag, "123456", psk));
-        assertFalse(bank.checkSetupProof(simId, 1, SotpCrypto.KeyPair.generate().pub(), box.pub(), tag, "123456", psk));
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123457", psk));
-        assertFalse(bank.checkSetupProof(simId, 1, sign.pub(), box.pub(), tag, "123456", SotpCrypto.slotPsk(new byte[32], 1001, 2)),
-                "hybrid: without the slot's pre-shared key the proof does not check");
+        SotpCrypto.KeyPair sign = SotpCrypto.KeyPair.generate(), box = SotpCrypto.KeyPair.generate(), evil = SotpCrypto.KeyPair.generate();
+        byte[] keys = Hex.concat(sign.pub(), box.pub());
+        byte[] k = SotpCrypto.bankKey(box.ecdh(bank.publicKey()), simId, 1001, 1, bank.publicKey(), keys);
+        byte[] proof = SotpCrypto.slotProof(k, "123456", simId, 1001, 1, keys);
+        assertArrayEquals(k, bank.openSetup(simId, 1, keys, proof, "123456"));
+        assertNull(bank.openSetup(simId, 1, Hex.concat(evil.pub(), evil.pub()), proof, "123456"), "other keys");
+        assertNull(bank.openSetup(simId, 1, Hex.concat(evil.pub(), box.pub()), proof, "123456"), "another signing key");
+        assertNull(bank.openSetup(simId, 1, Hex.concat(sign.pub(), evil.pub()), proof, "123456"), "another key for codes");
+        assertNull(bank.openSetup(simId, 1, new byte[keys.length], proof, "123456"), "not a point of the curve");
+        assertNull(bank.openSetup(simId, 1, keys, proof, "123457"), "another setup code");
+        assertNull(bank.openSetup(simId, 2, keys, proof, "123456"), "another key version");
     }
 
     @Test

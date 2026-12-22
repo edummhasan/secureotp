@@ -74,7 +74,7 @@ public final class SecureOtpToolkitApplet extends SecureOtpApplet implements Too
     /** Sends every queued command with ProactiveHandler and feeds each answer back as a TERMINAL RESPONSE. */
     private void playProactiveCommands() {
         while (ui.hasCommand()) {
-            short n = ui.fetch(buf, (short) 0);
+            short n = fetchCommand(buf, (short) 0);
             // D0 [81] L | 81 03 num type qual | 82 02 81 dest | other TLVs
             short p = (short) ((buf[1] & 0xFF) == 0x81 ? 3 : 2);
             byte type = buf[(short) (p + 3)];

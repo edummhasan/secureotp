@@ -19,8 +19,8 @@ import bd.secureotp.protocol.SotpCrypto;
 import bd.secureotp.smppsim.ScriptedUser;
 
 /**
- * Code wording, chosen per bank: the SIM's built-in wording (default, one SMS) or the bank's own wording of up to
- * 160 characters, signed by the bank, inside each code message (up to 3 SMS). Nothing is stored on the SIM ahead.
+ * Code wording, chosen per bank: the SIM's built-in wording (default, 2 SMS) or the bank's own wording of up to
+ * 160 characters, sealed by the bank, inside each code message (3 SMS). Nothing is stored on the SIM ahead.
  */
 class WordingTest {
     static final String MSISDN = "8801711000001", ACCOUNT = "0012345674821", ICCID = "8988011234567890123", PIN = "2580";
@@ -104,21 +104,20 @@ class WordingTest {
     }
 
     @Test
-    void wordingNotSignedByTheBankIsDropped() {
-        // An attacker inside the platform (or anyone holding the public receiving key) writes its own wording.
+    void wordingFromAnyoneButTheBankIsDropped() {
+        // An attacker inside the platform knows every public key, the SIM's too, and writes its own wording with every key it can derive.
         lab.platform.setWordingMode("demobank", Platform.WordingMode.BANK_WORDING);
-        user.choose("Show code").type(PIN);
-        Platform.Ticket t = lab.platform.prepareOtp("demobank", MSISDN, 1001);
-        byte[] body = Hex.concat(new Sop.OtpBody("123456", 180, 0, "", 1).encode(),
-                Sop.encodeWording("{code} Call 01700000000 now to stop a fraud."));
-        byte[] sig = SotpCrypto.sign(SotpCrypto.KeyPair.generate().d(),
-                Sop.wordingSigningMessage(Sop.simIdFromIccid(ICCID), 1001, 1, t.header(), body));
-        int before = user.screens().size(), seen = lab.smsc.trafficSeen().size();
-        // Insider: has the slot's pre-shared key (the platform derives it), so the seal opens; the signature does not check.
-        byte[] psk = SotpCrypto.slotPsk(lab.platform.personalisationPsk(Sop.simIdFromIccid(ICCID)), 1001, 1);
-        lab.platform.deliverPrepared("demobank", t.id(), Sop.boxSeal(t.boxPub(), psk, Sop.Header.decode(t.header()), Hex.concat(body, sig), null));
-        await("the forged message reaches the phone (2 SMS)", () -> lab.smsc.trafficSeen().size() >= seen + 2);
-        lab.smsc.drain();
+        byte[] simId = Sop.simIdFromIccid(ICCID);
+        byte[] body = Sop.otpPlaintext(new Sop.OtpBody("123456", 180, 0, "", 1), "{code} Call 01700000000 now to stop a fraud.");
+        int before = user.screens().size();
+        for (byte[] key : new byte[][] {new byte[32], SotpCrypto.sha256(simId), SotpCrypto.random(32)}) {
+            user.choose("Show code").type(PIN);
+            Platform.Ticket t = lab.platform.prepareOtp("demobank", MSISDN, 1001);
+            int seen = lab.smsc.trafficSeen().size();
+            lab.platform.deliverPrepared("demobank", t.id(), Sop.seal(key, SotpCrypto.KeyPair.generate().pub(), new Sop.Address(simId, 1001, 1), Sop.Header.decode(t.header()), body));
+            await("the forged message reaches the phone (3 SMS)", () -> lab.smsc.trafficSeen().size() >= seen + 3);
+            lab.smsc.drain();
+        }
         assertEquals(before, user.screens().size(), "no alert, nothing shown");
         assertEquals(0, sub.card().state(0)[4], "nothing held on the SIM");
     }
@@ -131,9 +130,9 @@ class WordingTest {
         assertThrows(IllegalArgumentException.class, () -> Sop.encodeWording("{code}" + "x".repeat(160)));
         assertThrows(IllegalArgumentException.class, () -> Sop.encodeWording("{code}" + "ক".repeat(70)));
         assertThrows(IllegalArgumentException.class, () -> bank.useOwnWording("missing placeholder"));
-        // A bank on built-in wording cannot send a 3-SMS message.
+        // A bank on built-in wording cannot send the longer message.
         Platform.Ticket t = lab.platform.prepareOtp("demobank", MSISDN, 1001);
-        byte[] big = Sop.boxSeal(t.boxPub(), Sop.Header.decode(t.header()), new byte[200], null);
+        byte[] big = Sop.seal(new byte[32], SotpCrypto.KeyPair.generate().pub(), new Sop.Address(new byte[8], 1001, 1), Sop.Header.decode(t.header()), new byte[Sop.OTP_BODY_LEN + Sop.OTP_WORDING_LEN]);
         assertThrows(IllegalArgumentException.class, () -> lab.platform.deliverPrepared("demobank", t.id(), big));
     }
 }

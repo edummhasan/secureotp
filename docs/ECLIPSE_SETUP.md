@@ -46,7 +46,7 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 |---|---|
 | `sotp-protocol` | Message formats, crypto, SMS/OTA/ENVELOPE codecs (Java 17) |
 | `sotp-applet` | The SIM applet. Java Card code only (Java 8 level, no `int`/`String`/`long`) |
-| `sotp-platform` | The SecureOTP platform: registration, sealing, SMPP client, HSM interface |
+| `sotp-platform` | The SecureOTP platform: registration, sealing, SMPP client, key file |
 | `sotp-mockbank` | A fictional bank: setup code, signs activations, checks the proof, sends OTPs |
 | `sotp-smpp-sim` | Lab SMSC (real SMPP 3.4 server) and virtual handsets |
 | `sotp-cluster` | The high-availability platform: 3 or 5 nodes, Raft in core Java ([CLUSTER.md](CLUSTER.md)) |
@@ -55,16 +55,17 @@ select all, tick **Force Update of Snapshots/Releases**, **OK**.
 ## 4. Run the tests
 
 - All of them: right-click `secureotp-parent` > **Run As > Maven build...**, Goals `install`, **Run**.
-  The Console ends with `BUILD SUCCESS`. 86 tests run (`Pkcs11HsmTest` is skipped unless SoftHSM2 is installed, and `VirtualGsmTest` unless the virtual GSM network is running):
-  - `VectorsTest` (15): the Java port reproduces the Python reference's 2.0 and 2.1 test vectors.
-  - `AppletTest` (20): the real applet in jCardSim, driven through a virtual phone like a real handset drives
-    a SIM. It opens the Python reference's 2.1 sealed code byte for byte.
+  The Console ends with `BUILD SUCCESS`. About 140 tests run (`VirtualGsmTest` is skipped unless the virtual GSM network is running):
+  - `VectorsTest`: every key and message against the frozen values in `testvectors/classic384.json`, and P-384 against published RFC values.
+  - `AppletTest` (30): the real applet in jCardSim, driven through a virtual phone like a real handset drives
+    a SIM.
   - `EndToEndTest` (7), `HandoverTest` (4) and `WordingTest` (6): bank, platform, SMPP, SMSC, phone and applet
     together.
-  - `RaftTest` (11), `FileStorageTest` (4), `TcpClusterTest` (2), `JsonTest` (2): the cluster's consensus,
+  - `RaftTest` (11), `FileStorageTest` (4), `TcpClusterTest` (2), `LinkSecurityTest` (4), `JsonTest` (2): the cluster's consensus,
     snapshots, membership changes, reads, disk log, TCP and TLS, and the bank API's JSON.
   - `ClusterEndToEndTest` (6): the real applet against a 3-node platform cluster: leaders killed, a wiped node
     rebuilt from a snapshot, a node added and one removed, and a bank using the HTTP/JSON API.
+  - `RedTeamTest` (11), `RedTeamInfraTest` (4) and `InsiderTest` (5): the attacks of the December review; each passes only if the attack fails.
 - One class: open it (for example `sotp-tests/src/test/java/bd/secureotp/lab/EndToEndTest.java`),
   right-click in the editor > **Run As > JUnit Test**. The JUnit view shows each test.
 - One test: in the JUnit view, right-click a test > **Run**. Or put the cursor in a test method and run.
@@ -91,7 +92,7 @@ lib/ant-javacard.jar   download https://github.com/martinpaljak/ant-javacard/rel
 sdks/                  git clone https://github.com/martinpaljak/oracle_javacard_sdks sdks
 ```
 
-`ant lab-cap` builds `build/SecureOtpLab.cap` (tested 9 Dec 2026 with JDK 21). `ant cap` builds the SIM version
+`ant lab-cap` builds `build/SecureOtpClassic384Lab.cap` (tested 22 Dec 2026 with JDK 21). `ant cap` builds the SIM version
 with the toolkit shell and also needs the official `uicc.toolkit` export files in `exports/` (in Eclipse the shell
 compiles against the simulator's copy in `sotp-uicc-sim`; see [STK_SIMULATOR.md](STK_SIMULATOR.md)). These folders
 are in `.gitignore`. Loading and testing a card is in [LAB_SETUP.md](LAB_SETUP.md).

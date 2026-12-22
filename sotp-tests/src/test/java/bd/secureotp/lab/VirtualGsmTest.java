@@ -50,7 +50,8 @@ class VirtualGsmTest {
         u.typeWhenKnown(code::get).type(pin).type(pin);
         int before = bank.log().size();
         code.set(bank.enableSecureOtp(account));
-        await("bank decides on the setup", () -> bank.log().stream().skip(before).anyMatch(l -> l.startsWith("setup.")));
+        await("bank decides on the setup", FieldLab.SETUP_SECONDS, () -> bank.log().stream().skip(before)
+                .anyMatch(l -> l.startsWith("setup.confirmed") || l.startsWith("setup.rejected")));
     }
 
     @Test
@@ -97,7 +98,7 @@ class VirtualGsmTest {
             }
         }
         assertTrue(sawData && sawText && sawCpi);
-        // The setup proof is 2 concatenated MO SMS from the SIM, reassembled by the platform after the MSC's SMPP deliver_sm.
+        // The setup proof (with the SIM's two public keys) is 2 concatenated MO SMS from the SIM, reassembled by the platform after the MSC's SMPP deliver_sm.
         assertTrue(lab.moSeen.stream().map(Tpdu::parseSubmit).anyMatch(s -> s.concat() != null && s.concat()[1] == 2));
         assertTrue(lab.moSeen.stream().map(Tpdu::parseSubmit).allMatch(s -> FieldLab.SHORT_CODE.equals(s.destination())));
     }

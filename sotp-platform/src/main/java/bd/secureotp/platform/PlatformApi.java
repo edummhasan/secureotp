@@ -2,8 +2,6 @@ package bd.secureotp.platform;
 
 import java.util.List;
 
-import bd.secureotp.protocol.Sop;
-
 /**
  * What banks, the operator and the lab call on the SecureOTP platform.
  *
@@ -14,7 +12,8 @@ import bd.secureotp.protocol.Sop;
  */
 public interface PlatformApi {
     // ------------------------------------------------------------------ banks and catalog
-    void registerSender(String senderId, String displayName, byte[] institutionPub, List<Long> serviceIds,
+    /** @param entrySignature the bank's signature over its catalog entry (Sop.entrySigningMessage) */
+    void registerSender(String senderId, String displayName, byte[] institutionPub, byte[] entrySignature, List<Long> serviceIds,
                         Platform.Webhook webhook);
 
     void setWordingMode(String senderId, Platform.WordingMode mode);
@@ -23,12 +22,13 @@ public interface PlatformApi {
 
     byte[][] signedCatalog();
 
+    /** Each bank's own signature over its entry, in catalog order, for the card issuer to check. */
+    List<byte[]> entrySignatures();
+
     byte[] rootPublicKey();
 
     // ------------------------------------------------------------------ operator
     void provisionSim(String msisdn, byte[] simId);
-
-    byte[] personalisationPsk(byte[] simId);
 
     byte[] currentSim(String msisdn);
 
@@ -37,40 +37,38 @@ public interface PlatformApi {
 
     long startRegistration(String senderId, String msisdn, long serviceId, String accountRef);
 
-    byte[] activationToSign(long regId, String hint, int policy);
+    byte[] activationToSign(String senderId, long regId, String hint, int policy);
 
-    byte[] registrationSim(long regId);
+    byte[] registrationSim(String senderId, long regId);
 
     void institutionConfirm(String senderId, long regId, byte[] signature, String hint, int policy);
 
-    Platform.SlotState confirmSlot(String senderId, String msisdn, long serviceId);
+    Platform.SlotState confirmSlot(String senderId, String msisdn, long serviceId, byte[] confirmTag);
 
-    Platform.SlotState confirmSlot(String senderId, byte[] simId, long serviceId);
+    Platform.SlotState confirmSlot(String senderId, byte[] simId, long serviceId, byte[] confirmTag);
 
-    void rejectSlot(String senderId, String msisdn, long serviceId);
+    void rejectSlot(String senderId, String msisdn, long serviceId, byte[] tag);
 
-    void rejectSlot(String senderId, byte[] simId, long serviceId);
+    void rejectSlot(String senderId, byte[] simId, long serviceId, byte[] tag);
 
-    void confirmEndpointChange(String senderId, byte[] simId, long serviceId);
+    Platform.Ticket prepareHandover(String senderId, byte[] simId, long serviceId);
+
+    void confirmEndpointChange(String senderId, byte[] simId, long serviceId, byte[] movedTag);
 
     // ------------------------------------------------------------------ codes and slot management
     Platform.Ticket prepareOtp(String senderId, String msisdn, long serviceId);
 
     void deliverPrepared(String senderId, long ticketId, byte[] message);
 
-    void sealPrepared(String senderId, long ticketId, byte[] body);
+    void revoke(String senderId, String msisdn, long serviceId, byte[] tag);
 
-    void sendOtp(String senderId, String msisdn, long serviceId, Sop.OtpBody otp);
+    Platform.Ticket prepareUnlock(String senderId, String msisdn, long serviceId);
 
-    void revoke(String senderId, String msisdn, long serviceId);
-
-    Object[] unlockToSign(String senderId, String msisdn, long serviceId);
-
-    void sendUnlock(String senderId, String msisdn, long serviceId, long counter, byte[] signature);
-
-    void sendInboxText(String from, String msisdn, String text);
+    void sendInboxText(String senderId, String msisdn, String text);
 
     // ------------------------------------------------------------------ queries
+    boolean ownsService(String senderId, long serviceId);
+
     Platform.SlotState slotState(String msisdn, long serviceId);
 
     Platform.SlotState slotState(byte[] simId, long serviceId);
